@@ -1,0 +1,67 @@
+name: Build Custom App ID
+# Push to default branch (e.g. Sync fork) auto-builds; remove the push trigger below to disable.
+on:
+  workflow_dispatch:
+    inputs:
+      target_package:
+        description: Custom applicationId (your own package name)
+        required: true
+        default: com.btao.neriplayer
+        type: string
+      publish_release:
+        description: Publish signed APK to GitHub Releases
+        required: true
+        default: false
+        type: boolean
+  push:
+    branches: [master, main]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      TARGET_PACKAGE: ${{ inputs.target_package || vars.CUSTOM_APP_ID || 'com.btao.neriplayer' }}
+    steps:
+      - uses: actions/checkout@v5
+        with: {submodules: recursive}
+      - uses: actions/setup-java@v5
+        with: {distribution: temurin, java-version: 21}
+      - uses: gradle/actions/setup-gradle@v5
+      - uses: ./.github/actions/android-ndk
+      - name: Patch applicationId only
+        run: |
+          python3 .github/scripts/patch_app_id.py "$TARGET_PACKAGE"
+          git diff
+      - name: Decode keystore (outside repo tree is not possible in CI; file is ephemeral and never committed)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          test -n "$KEYSTORE_BASE64" || { echo "::error::Missing KEYSTORE_BASE64 secret"; exit 1; }
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/neriplayer-custom.jks"
+      - name: Build signed release
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease --no-daemon \
+            -PKEYSTORE_FILE="$RUNNER_TEMP/neriplayer-custom.jks" \
+            -PKEYSTORE_PASSWORD="$KEYSTORE_PASSWORD" \
+            -PKEY_ALIAS="$KEY_ALIAS" \
+            -PKEY_PASSWORD="$KEY_PASSWORD"
+      - name: Rename APK
+        run: |
+          mkdir -p dist
+          apk=$(find app/build/outputs/apk/release -name '*.apk' | head -1)
+          short=$(git rev-parse --short HEAD)
+          cp "$apk" "dist/NeriPlayer-${TARGET_PACKAGE}-${short}.apk"
+          ls -lh dist
+      - uses: actions/upload-artifact@v4
+        with: {name: neriplayer-custom-apk, path: dist/*.apk}
+      - name: Publish release
+        if: ${{ inputs.publish_release }}
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: gh release create "custom-${GITHUB_RUN_ID}" dist/*.apk --title "NeriPlayer custom ${TARGET_PACKAGE}" --notes "Custom applicationId build ${GITHUB_SHA}"
