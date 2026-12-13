@@ -1,22 +1,41 @@
 name: Build Custom App ID
-# Push to default branch (e.g. Sync fork) auto-builds; remove the push trigger below to disable.
+# Push to default branch (e.g. Sync fork), workflow_call (from sync-upstream), or manual dispatch auto-builds and publishes a Release APK.
 on:
   workflow_dispatch:
     inputs:
       target_package:
-        description: Custom applicationId (your own package name)
-        required: true
-        default: com.btao.neriplayer
+        description: Custom applicationId (leave empty to use vars.CUSTOM_APP_ID)
+        required: false
+        default: ''
         type: string
       publish_release:
         description: Publish signed APK to GitHub Releases
-        required: true
-        default: false
+        required: false
+        default: true
+        type: boolean
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref or commit SHA to build (defaults to current commit)
+        required: false
+        default: ''
+        type: string
+      target_package:
+        description: Custom applicationId (leave empty to use vars.CUSTOM_APP_ID)
+        required: false
+        default: ''
+        type: string
+      publish_release:
+        description: Publish signed APK to GitHub Releases
+        required: false
+        default: true
         type: boolean
   push:
     branches: [master, main]
+
 permissions:
   contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -25,9 +44,13 @@ jobs:
       TARGET_PACKAGE: ${{ inputs.target_package || vars.CUSTOM_APP_ID || 'com.btao.neriplayer' }}
     steps:
       - uses: actions/checkout@v5
-        with: {submodules: recursive}
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          submodules: recursive
       - uses: actions/setup-java@v5
-        with: {distribution: temurin, java-version: 21}
+        with:
+          distribution: temurin
+          java-version: 21
       - uses: gradle/actions/setup-gradle@v5
       - uses: ./.github/actions/android-ndk
       - name: Patch applicationId only
@@ -53,15 +76,50 @@ jobs:
             -PKEY_ALIAS="$KEY_ALIAS" \
             -PKEY_PASSWORD="$KEY_PASSWORD"
       - name: Rename APK
+        id: apk
         run: |
+          set -euo pipefail
           mkdir -p dist
           apk=$(find app/build/outputs/apk/release -name '*.apk' | head -1)
+          test -n "$apk" || { echo "::error::Release APK not found"; exit 1; }
           short=$(git rev-parse --short HEAD)
-          cp "$apk" "dist/NeriPlayer-${TARGET_PACKAGE}-${short}.apk"
+          full=$(git rev-parse HEAD)
+          build_date=$(TZ=Asia/Shanghai date +%Y-%m-%d)
+          tag_date=$(TZ=Asia/Shanghai date +%Y%m%d)
+          apk_name="NeriPlayer-${TARGET_PACKAGE}-${short}.apk"
+          cp "$apk" "dist/${apk_name}"
           ls -lh dist
-      - uses: actions/upload-artifact@v4
-        with: {name: neriplayer-custom-apk, path: dist/*.apk}
-      - name: Publish release
-        if: ${{ inputs.publish_release }}
-        env: {GH_TOKEN: "${{ github.token }}"}
-        run: gh release create "custom-${GITHUB_RUN_ID}" dist/*.apk --title "NeriPlayer custom ${TARGET_PACKAGE}" --notes "Custom applicationId build ${GITHUB_SHA}"
+          {
+            echo "short_sha=${short}"
+            echo "full_sha=${full}"
+            echo "build_date=${build_date}"
+            echo "tag_date=${tag_date}"
+            echo "apk_name=${apk_name}"
+          } >> "$GITHUB_OUTPUT"
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: neriplayer-custom-apk
+          path: dist/*.apk
+      - name: Publish GitHub Release
+        if: ${{ github.event_name == 'push' || (inputs.publish_release != false && inputs.publish_release != 'false') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHORT_SHA: ${{ steps.apk.outputs.short_sha }}
+          FULL_SHA: ${{ steps.apk.outputs.full_sha }}
+          BUILD_DATE: ${{ steps.apk.outputs.build_date }}
+          TAG_DATE: ${{ steps.apk.outputs.tag_date }}
+          APK_NAME: ${{ steps.apk.outputs.apk_name }}
+        run: |
+          set -euo pipefail
+          tag="custom-r${GITHUB_RUN_NUMBER}-${SHORT_SHA}"
+          if gh release view "$tag" >/dev/null 2>&1 || gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" >/dev/null 2>&1; then
+            tag="custom-${TAG_DATE}-r${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ID}-${SHORT_SHA}"
+          fi
+          title="NeriPlayer Custom #${GITHUB_RUN_NUMBER} (${BUILD_DATE} · ${SHORT_SHA})"
+          notes=$(printf -- '- **applicationId**: `%s`\n- **Commit**: `%s`\n- **APK**: `%s`\n- **Trigger**: `%s` (run #%s)\n' \
+            "$TARGET_PACKAGE" "$FULL_SHA" "$APK_NAME" "$GITHUB_EVENT_NAME" "$GITHUB_RUN_NUMBER")
+          gh release create "$tag" dist/*.apk \
+            --target "$FULL_SHA" \
+            --title "$title" \
+            --notes "$notes"
