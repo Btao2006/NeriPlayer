@@ -75,7 +75,7 @@ jobs:
             -PKEYSTORE_PASSWORD="$KEYSTORE_PASSWORD" \
             -PKEY_ALIAS="$KEY_ALIAS" \
             -PKEY_PASSWORD="$KEY_PASSWORD"
-      - name: Rename APK
+      - name: Extract version & rename APK
         id: apk
         run: |
           set -euo pipefail
@@ -86,7 +86,29 @@ jobs:
           full=$(git rev-parse HEAD)
           build_date=$(TZ=Asia/Shanghai date +%Y-%m-%d)
           tag_date=$(TZ=Asia/Shanghai date +%Y%m%d)
-          apk_name="NeriPlayer-${TARGET_PACKAGE}-${short}.apk"
+
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          AAPT2="$(ls "$SDK"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -1 || true)"
+          version_name=""
+          version_code=""
+          if [ -n "$AAPT2" ]; then
+            pkg_line=$("$AAPT2" dump badging "$apk" | grep "^package:" | head -1 || true)
+            echo "$pkg_line"
+            version_name=$(printf '%s' "$pkg_line" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
+            version_code=$(printf '%s' "$pkg_line" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p")
+          fi
+          safe_ver=$(printf '%s' "$version_name" | tr ' /' '--' | sed 's/[^A-Za-z0-9._+-]//g')
+          if [ -n "$safe_ver" ]; then
+            case "$safe_ver" in
+              v*|V*) ver_tag="$safe_ver" ;;
+              *) ver_tag="v${safe_ver}" ;;
+            esac
+            apk_name="NeriPlayer-${ver_tag}-${TARGET_PACKAGE}-${short}.apk"
+          else
+            ver_tag=""
+            apk_name="NeriPlayer-${TARGET_PACKAGE}-${short}.apk"
+          fi
+
           cp "$apk" "dist/${apk_name}"
           ls -lh dist
           {
@@ -95,6 +117,9 @@ jobs:
             echo "build_date=${build_date}"
             echo "tag_date=${tag_date}"
             echo "apk_name=${apk_name}"
+            echo "version_name=${version_name}"
+            echo "version_code=${version_code}"
+            echo "ver_tag=${ver_tag}"
           } >> "$GITHUB_OUTPUT"
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -110,15 +135,22 @@ jobs:
           BUILD_DATE: ${{ steps.apk.outputs.build_date }}
           TAG_DATE: ${{ steps.apk.outputs.tag_date }}
           APK_NAME: ${{ steps.apk.outputs.apk_name }}
+          VERSION_NAME: ${{ steps.apk.outputs.version_name }}
+          VERSION_CODE: ${{ steps.apk.outputs.version_code }}
+          VER_TAG: ${{ steps.apk.outputs.ver_tag }}
         run: |
           set -euo pipefail
           tag="custom-r${GITHUB_RUN_NUMBER}-${SHORT_SHA}"
           if gh release view "$tag" >/dev/null 2>&1 || gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" >/dev/null 2>&1; then
             tag="custom-${TAG_DATE}-r${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ID}-${SHORT_SHA}"
           fi
-          title="NeriPlayer Custom #${GITHUB_RUN_NUMBER} (${BUILD_DATE} · ${SHORT_SHA})"
-          notes=$(printf -- '- **applicationId**: `%s`\n- **Commit**: `%s`\n- **APK**: `%s`\n- **Trigger**: `%s` (run #%s)\n' \
-            "$TARGET_PACKAGE" "$FULL_SHA" "$APK_NAME" "$GITHUB_EVENT_NAME" "$GITHUB_RUN_NUMBER")
+          if [ -n "$VER_TAG" ]; then
+            title="NeriPlayer ${VER_TAG} (#${GITHUB_RUN_NUMBER} · ${BUILD_DATE} · ${SHORT_SHA})"
+          else
+            title="NeriPlayer Custom #${GITHUB_RUN_NUMBER} (${BUILD_DATE} · ${SHORT_SHA})"
+          fi
+          notes=$(printf -- '- **Version**: `%s` (code `%s`)\n- **applicationId**: `%s`\n- **Commit**: `%s`\n- **APK**: `%s`\n- **Trigger**: `%s` (run #%s)\n' \
+            "${VERSION_NAME:-unknown}" "${VERSION_CODE:-unknown}" "$TARGET_PACKAGE" "$FULL_SHA" "$APK_NAME" "$GITHUB_EVENT_NAME" "$GITHUB_RUN_NUMBER")
           gh release create "$tag" dist/*.apk \
             --target "$FULL_SHA" \
             --title "$title" \
