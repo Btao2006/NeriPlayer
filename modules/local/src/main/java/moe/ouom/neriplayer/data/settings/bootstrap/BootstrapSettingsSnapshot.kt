@@ -23,6 +23,8 @@ package moe.ouom.neriplayer.data.settings.bootstrap
  * Updated: 2026/4/5
  */
 
+import moe.ouom.neriplayer.common.logging.NPLogger
+import moe.ouom.neriplayer.common.logging.logFailure
 import moe.ouom.neriplayer.data.settings.playback.sanitized
 import moe.ouom.neriplayer.data.model.settings.bootstrap.BootstrapSettingsSnapshot
 import moe.ouom.neriplayer.data.settings.SettingsKeys
@@ -49,6 +51,7 @@ import moe.ouom.neriplayer.data.model.settings.download.DEFAULT_DOWNLOAD_PARALLE
 import moe.ouom.neriplayer.core.download.policy.settings.normalizeDownloadParallelism
 import java.util.concurrent.atomic.AtomicBoolean
 
+private const val TAG = "BootstrapSettings"
 private const val BOOTSTRAP_SNAPSHOT_PREFS = "bootstrap_settings_snapshot"
 private const val BOOTSTRAP_SNAPSHOT_READY_KEY = "ready"
 private const val BOOTSTRAP_BYPASS_PROXY_KEY = "bypass_proxy"
@@ -77,6 +80,7 @@ fun readBootstrapSettingsSnapshotSync(context: Context): BootstrapSettingsSnapsh
     }
 
     if (Looper.myLooper() == Looper.getMainLooper()) {
+        NPLogger.i(TAG, "No cached bootstrap settings yet, using default proxy, YouTube and download settings until they load")
         warmBootstrapSettingsSnapshot(context)
         return BootstrapSettingsSnapshot()
     }
@@ -85,7 +89,7 @@ fun readBootstrapSettingsSnapshotSync(context: Context): BootstrapSettingsSnapsh
         runBlocking {
             synchronizeBootstrapSettingsSnapshot(context)
         }
-    }.getOrElse {
+    }.logFailure(TAG) { "Failed to load bootstrap settings, using defaults" }.getOrElse {
         BootstrapSettingsSnapshot()
     }
 }
@@ -99,8 +103,9 @@ fun warmBootstrapSettingsSnapshot(context: Context) {
             persistWarmedBootstrapSettingsSnapshot(appContext, snapshot)
         } catch (cancellation: CancellationException) {
             throw cancellation
-        } catch (_: Exception) {
+        } catch (error: Exception) {
             // a later caller can retry after a transient DataStore failure
+            NPLogger.w(TAG, "Failed to warm bootstrap settings, startup keeps using the cached or default values", error)
         } finally {
             bootstrapSnapshotWarmupRunning.set(false)
         }
@@ -147,6 +152,7 @@ fun persistBootstrapSettingsSnapshot(
                     .putString(AutoSettingsSchema.network.proxyEndpoint.key, normalizedSnapshot.proxyEndpoint)
                     .putString(AutoSettingsSchema.network.dohEndpoint.key, normalizedSnapshot.dohEndpoint)
                     .putBoolean(BOOTSTRAP_YOUTUBE_ENABLED_KEY, normalizedSnapshot.youtubeEnabled)
+                    .putBoolean(AutoSettingsSchema.general.localOnlyMode.key, normalizedSnapshot.localOnlyMode)
                     .putBoolean(
                         BOOTSTRAP_PREFER_HIGH_REFRESH_RATE_KEY,
                         normalizedSnapshot.preferHighRefreshRate
@@ -199,7 +205,8 @@ fun Preferences.toBootstrapSettingsSnapshot(): BootstrapSettingsSnapshot {
         bypassProxy = this[SettingsKeys.BYPASS_PROXY] ?: true,
         proxyEndpoint = valueOf(AutoSettingsSchema.network.proxyEndpoint),
         dohEndpoint = valueOf(AutoSettingsSchema.network.dohEndpoint),
-        youtubeEnabled = this[SettingsKeys.YOUTUBE_ENABLED] ?: true,
+        youtubeEnabled = (this[SettingsKeys.YOUTUBE_ENABLED] ?: true) && this[SettingsKeys.LOCAL_ONLY_MODE] != true,
+        localOnlyMode = this[SettingsKeys.LOCAL_ONLY_MODE] == true,
         preferHighRefreshRate = valueOf(AutoSettingsSchema.general.preferHighRefreshRate),
         downloadDirectoryUri = this[SettingsKeys.DOWNLOAD_DIRECTORY_URI],
         downloadDirectoryLabel = this[SettingsKeys.DOWNLOAD_DIRECTORY_LABEL],
@@ -256,6 +263,7 @@ private fun readCachedBootstrapSettingsSnapshot(context: Context): BootstrapSett
         proxyEndpoint = prefs.getString(AutoSettingsSchema.network.proxyEndpoint.key, "").orEmpty(),
         dohEndpoint = prefs.getString(AutoSettingsSchema.network.dohEndpoint.key, "").orEmpty(),
         youtubeEnabled = prefs.getBoolean(BOOTSTRAP_YOUTUBE_ENABLED_KEY, true),
+        localOnlyMode = prefs.getBoolean(AutoSettingsSchema.general.localOnlyMode.key, false),
         preferHighRefreshRate = prefs.getBoolean(
             BOOTSTRAP_PREFER_HIGH_REFRESH_RATE_KEY,
             BootstrapSettingsSnapshot().preferHighRefreshRate

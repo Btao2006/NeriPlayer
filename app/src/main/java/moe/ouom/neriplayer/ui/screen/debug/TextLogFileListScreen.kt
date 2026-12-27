@@ -31,12 +31,12 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import moe.ouom.neriplayer.ui.component.control.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import moe.ouom.neriplayer.ui.component.control.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -66,6 +66,7 @@ import kotlinx.coroutines.withContext
 import moe.ouom.neriplayer.common.R as CoreCommonR
 import moe.ouom.neriplayer.ui.component.overlay.DensityScaledAlertDialog as AlertDialog
 import moe.ouom.neriplayer.ui.component.overlay.DialogActionTextButton
+import moe.ouom.neriplayer.ui.component.overlay.DialogMessage
 import moe.ouom.neriplayer.ui.feedback.NeriSnackbarHost
 import moe.ouom.neriplayer.ui.feedback.showNeriSnackbar
 import moe.ouom.neriplayer.ui.navigation.LocalMiniPlayerHeight
@@ -87,16 +88,19 @@ internal fun TextLogFileListScreen(
     onBack: () -> Unit,
     onLogFileClick: (String) -> Unit,
     fileIcon: ImageVector,
-    fileHue: Color
+    fileHue: Color,
+    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
+    listFiles: () -> List<File> = { listTextLogFiles(resolveDirectory()) },
+    clearFiles: () -> Int = { deleteTextLogFiles(resolveDirectory()) },
+    remainingFiles: () -> List<File> = { emptyList() }
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val snackbarHostState = remember { SnackbarHostState() }
     val showClearConfirmDialog = remember { mutableStateOf(false) }
     // listing touches the disk; doing it during composition stalled the enter transition
     val logFilesState = remember { mutableStateOf<List<File>?>(null) }
     LaunchedEffect(Unit) {
-        logFilesState.value = withContext(Dispatchers.IO) { listTextLogFiles(resolveDirectory()) }
+        logFilesState.value = withContext(Dispatchers.IO) { listFiles() }
     }
 
     if (showClearConfirmDialog.value) {
@@ -105,9 +109,8 @@ internal fun TextLogFileListScreen(
             onConfirm = {
                 showClearConfirmDialog.value = false
                 coroutineScope.launch {
-                    val directory = resolveDirectory()
-                    val clearedCount = withContext(Dispatchers.IO) { deleteTextLogFiles(directory) }
-                    logFilesState.value = emptyList()
+                    val (clearedCount, remaining) = withContext(Dispatchers.IO) { clearFiles() to remainingFiles() }
+                    logFilesState.value = remaining
                     snackbarHostState.showNeriSnackbar(
                         context.resources.getQuantityString(clearedCountRes, clearedCount, clearedCount)
                     )
@@ -169,7 +172,7 @@ private fun TextLogClearConfirmDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(AppR.string.dialog_confirm_clear)) },
-        text = { Text(stringResource(messageRes)) },
+        text = { DialogMessage(stringResource(messageRes)) },
         confirmButton = {
             DialogActionTextButton(onClick = onConfirm, destructive = true) {
                 Text(stringResource(CoreCommonR.string.common_clear_all))

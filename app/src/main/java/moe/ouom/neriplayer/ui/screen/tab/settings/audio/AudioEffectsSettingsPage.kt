@@ -1,5 +1,6 @@
 package moe.ouom.neriplayer.ui.screen.tab.settings.audio
 
+import moe.ouom.neriplayer.ui.component.overlay.DialogMessage
 import moe.ouom.neriplayer.ui.theme.NeriDesign
 import moe.ouom.neriplayer.ui.component.common.CleanSegmentedTabs
 import moe.ouom.neriplayer.ui.component.common.NeriChoiceChip
@@ -23,9 +24,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material3.FilterChip
+import moe.ouom.neriplayer.ui.component.control.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import moe.ouom.neriplayer.ui.component.control.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -119,7 +120,7 @@ internal fun AudioEffectsSettingsPage(usbExclusive: Boolean, modifier: Modifier 
         }
         CompositionLocalProvider(LocalAudioEffectsSectionEnabled provides sectionEnabled) {
             key(output, settings.perOutputEnabled, output.deviceKey in settings.deviceProfiles) {
-                AudioEffectsSectionContent(section, settings, profile, route, soundState, usbExclusive, editor)
+                AudioEffectsSectionContent(section, settings, profile, output, soundState, usbExclusive, editor)
             }
         }
         if (section.resettable) {
@@ -136,7 +137,7 @@ internal fun AudioEffectsSettingsPage(usbExclusive: Boolean, modifier: Modifier 
         MiuixSettingsDialog(
             onDismissRequest = { confirmReset = null },
             title = { Text(stringResource(AppR.string.audio_effects_section_reset)) },
-            text = { Text(stringResource(AppR.string.audio_effects_section_reset_confirm, name)) },
+            text = { DialogMessage(stringResource(AppR.string.audio_effects_section_reset_confirm, name)) },
             confirmButton = {
                 MiuixSettingsTextButton(onClick = {
                     editor.resetSection(target)
@@ -159,7 +160,7 @@ private fun AudioEffectsSectionContent(
     section: AudioEffectsSection,
     settings: AudioEffectsSettings,
     profile: AudioEffectsProfile,
-    route: AudioOutputRoute,
+    output: AudioEffectsOutput,
     soundState: PlaybackSoundState,
     usbExclusive: Boolean,
     editor: AudioEffectsEditor
@@ -169,7 +170,10 @@ private fun AudioEffectsSectionContent(
         AudioEffectsSection.PRESETS -> MiuixSettingsSectionCard { AudioEffectsPresetCard(settings, profile, editor) }
         AudioEffectsSection.EQUALIZER -> {
             MiuixSettingsSectionCard { AudioEffectsEqualizerCard(sound, settings, editor) }
-            MiuixSettingsSectionCard { AudioEffectsCorrectionCard(sound, editor) }
+            MiuixSettingsSectionCard {
+                val name = output.displayName?.let { deviceBindingLabel(output.route, it) }.orEmpty()
+                AudioEffectsCorrectionCard(sound, editor, name)
+            }
         }
         AudioEffectsSection.TONE -> {
             MiuixSettingsSectionCard { AudioEffectsToneCard(sound, editor) }
@@ -179,7 +183,7 @@ private fun AudioEffectsSectionContent(
         AudioEffectsSection.DYNAMICS -> MiuixSettingsSectionCard { AudioEffectsDynamicsCard(sound, editor) }
         AudioEffectsSection.SPEAKER -> MiuixSettingsSectionCard { AudioEffectsSpeakerCard(settings, editor) }
         AudioEffectsSection.SPEED -> MiuixSettingsSectionCard { AudioEffectsSpeedCard(soundState, settings, usbExclusive, editor) }
-        AudioEffectsSection.ADVANCED -> MiuixSettingsSectionCard { AudioEffectsAdvancedCard(settings, route, editor) }
+        AudioEffectsSection.ADVANCED -> MiuixSettingsSectionCard { AudioEffectsAdvancedCard(settings, output.route, editor) }
     }
 }
 
@@ -329,6 +333,14 @@ private fun AudioEffectsOverview(
         }
         AudioEffectsNote(stringResource(AppR.string.audio_effects_editing_route, if (bound) deviceLabel else routeLabel))
     }
+    AudioEffectsStatusLine(stats)
+    if (stats.active) {
+        AudioEffectsLimiterLine(stats = stats, limiterEnabled = profile.sound.effective().limiterEnabled)
+    }
+}
+
+@Composable
+internal fun AudioEffectsStatusLine(stats: AudioEffectsRuntimeStats) {
     val statusText = when (val status = resolveAudioEffectsStatus(stats)) {
         is AudioEffectsStatus.Processing -> if (status.sampleRateKhz != null) {
             stringResource(AppR.string.audio_effects_status_active_rate, status.sampleRateKhz, status.cpuLoad)
@@ -347,9 +359,6 @@ private fun AudioEffectsOverview(
         maxLines = 1,
         overflow = TextOverflow.Ellipsis
     )
-    if (stats.active) {
-        AudioEffectsLimiterLine(stats = stats, limiterEnabled = profile.sound.effective().limiterEnabled)
-    }
 }
 
 private const val LIMITER_NOTICE_HOLD_MS = 4_000L
@@ -390,21 +399,17 @@ private fun AudioEffectsLimiterLine(stats: AudioEffectsRuntimeStats, limiterEnab
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun AudioEffectsPresetCard(
+internal fun AudioEffectsPresetPicker(
     settings: AudioEffectsSettings,
     profile: AudioEffectsProfile,
-    editor: AudioEffectsEditor
+    editor: AudioEffectsEditor,
+    presetActions: (@Composable (AudioEffectsUserPreset) -> Unit)? = null
 ) {
-    val context = LocalContext.current
-    val resources = LocalResources.current
-    var tabIndex by remember { mutableIntStateOf(0) }
-    var showSave by remember { mutableStateOf(false) }
-    var showImport by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf<AudioEffectsUserPreset?>(null) }
-    AudioEffectsCardIntro(
-        title = stringResource(AppR.string.audio_effects_presets_title),
-        description = stringResource(AppR.string.audio_effects_presets_desc)
-    )
+    var tabIndex by remember {
+        val category = AudioEffectsBuiltInPresets.find { it.id == profile.presetId }?.category
+        val personal = settings.userPresets.any { it.id == profile.presetId }
+        mutableIntStateOf(if (category != null || personal) AudioEffectsPresetTabs.indexOf(category) else 0)
+    }
     MiuixSettingsSegmentedTabs(
         labels = AudioEffectsPresetTabs.map { stringResource(it.tabLabelRes()) },
         selectedIndex = tabIndex,
@@ -433,8 +438,7 @@ internal fun AudioEffectsPresetCard(
             presets = settings.userPresets,
             selectedId = profile.presetId.takeIf { profile.enabled },
             onApply = { preset -> editor.profile { it.applyUserPreset(preset) } },
-            onShare = { preset -> copyPresetCode(context, preset) },
-            onDelete = { deleting = it }
+            presetActions = presetActions
         )
     }
     if (profile.presetId == AudioEffectsPresetIds.CUSTOM && profile.enabled) {
@@ -445,7 +449,35 @@ internal fun AudioEffectsPresetCard(
             )
         )
     }
-    Row(
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun AudioEffectsPresetCard(
+    settings: AudioEffectsSettings,
+    profile: AudioEffectsProfile,
+    editor: AudioEffectsEditor
+) {
+    val context = LocalContext.current
+    val resources = LocalResources.current
+    var showSave by remember { mutableStateOf(false) }
+    var showImport by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf<AudioEffectsUserPreset?>(null) }
+    AudioEffectsCardIntro(
+        title = stringResource(AppR.string.audio_effects_presets_title),
+        description = stringResource(AppR.string.audio_effects_presets_desc)
+    )
+    AudioEffectsPresetPicker(settings, profile, editor) { preset ->
+        Row {
+            IconButton(onClick = { copyPresetCode(context, preset) }) {
+                Icon(Icons.Outlined.Share, contentDescription = stringResource(AppR.string.audio_effects_share_preset))
+            }
+            IconButton(onClick = { deleting = preset }) {
+                Icon(Icons.Outlined.Delete, contentDescription = stringResource(AppR.string.audio_effects_delete_preset))
+            }
+        }
+    }
+    FlowRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -491,7 +523,7 @@ internal fun AudioEffectsPresetCard(
         MiuixSettingsDialog(
             onDismissRequest = { deleting = null },
             title = { Text(stringResource(AppR.string.audio_effects_delete_preset)) },
-            text = { Text(stringResource(AppR.string.audio_effects_delete_preset_confirm, preset.name)) },
+            text = { DialogMessage(stringResource(AppR.string.audio_effects_delete_preset_confirm, preset.name)) },
             confirmButton = {
                 MiuixSettingsTextButton(onClick = {
                     editor.settings { it.deleteUserPreset(preset.id) }
@@ -514,11 +546,15 @@ private fun UserPresetList(
     presets: List<AudioEffectsUserPreset>,
     selectedId: String?,
     onApply: (AudioEffectsUserPreset) -> Unit,
-    onShare: (AudioEffectsUserPreset) -> Unit,
-    onDelete: (AudioEffectsUserPreset) -> Unit
+    presetActions: (@Composable (AudioEffectsUserPreset) -> Unit)?
 ) {
     if (presets.isEmpty()) {
-        AudioEffectsNote(stringResource(AppR.string.audio_effects_user_presets_empty))
+        AudioEffectsNote(
+            stringResource(
+                if (presetActions == null) AppR.string.audio_quick_presets_empty
+                else AppR.string.audio_effects_user_presets_empty
+            )
+        )
         return
     }
     presets.forEach { preset ->
@@ -531,16 +567,7 @@ private fun UserPresetList(
                     color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                 )
             },
-            trailingContent = {
-                Row {
-                    IconButton(onClick = { onShare(preset) }) {
-                        Icon(Icons.Outlined.Share, contentDescription = stringResource(AppR.string.audio_effects_share_preset))
-                    }
-                    IconButton(onClick = { onDelete(preset) }) {
-                        Icon(Icons.Outlined.Delete, contentDescription = stringResource(AppR.string.audio_effects_delete_preset))
-                    }
-                }
-            },
+            trailingContent = presetActions?.let { actions -> { actions(preset) } },
             colors = ListItemDefaults.colors(containerColor = Color.Transparent)
         )
     }

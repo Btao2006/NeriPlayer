@@ -3,12 +3,13 @@ package moe.ouom.neriplayer.core.player.usb.device
 import android.hardware.usb.UsbDevice
 import android.media.AudioDeviceInfo
 import moe.ouom.neriplayer.data.model.settings.usb.DEFAULT_USB_EXCLUSIVE_DEVICE_KEY
+import java.util.Locale
 
-internal fun UsbDevice.usbExclusiveDeviceKey(): String {
+internal fun UsbDevice.usbExclusiveDeviceKey(product: String? = productName): String {
     return buildUsbExclusiveDeviceKey(
         vendorId = vendorId,
         productId = productId,
-        label = stableUsbDeviceLabel()
+        label = stableUsbDeviceLabel(product)
     )
 }
 
@@ -17,7 +18,7 @@ internal fun UsbDevice.matchesUsbExclusiveDeviceKey(deviceKey: String): Boolean 
     val selection = parseUsbExclusiveDeviceKey(deviceKey) ?: return false
     return vendorId == selection.vendorId &&
         productId == selection.productId &&
-        normalizeUsbExclusiveDeviceLabel(stableUsbDeviceLabel()) == selection.label
+        normalizeUsbExclusiveDeviceLabel(stableUsbDeviceLabel(productName)) == selection.label
 }
 
 internal fun AudioDeviceInfo.matchesUsbExclusiveDeviceKey(deviceKey: String): Boolean {
@@ -37,6 +38,12 @@ internal fun usbExclusiveDeviceLabelFromKey(deviceKey: String): String? {
         ?.replace('_', ' ')
         ?.takeIf(String::isNotBlank)
 }
+
+/** 没有产品名的 USB 声卡由内核按 VID 和 PID 命名，格式与 usb_audio_make_shortname 一致 */
+internal fun usbExclusiveDeviceIdName(deviceKey: String): String? =
+    parseUsbExclusiveDeviceKey(deviceKey)?.let { selection ->
+        String.format(Locale.ROOT, "USB Device 0x%02x:0x%02x", selection.vendorId, selection.productId)
+    }
 
 internal enum class UsbExclusiveDeviceSelectionOutcome {
     SELECTED,
@@ -132,16 +139,20 @@ private fun usbExclusiveDeviceKeyMatchesLabel(
     return normalizedProduct.isNotBlank() && normalizedProduct == selection.label
 }
 
-private fun UsbDevice.stableUsbDeviceLabel(): String {
-    return productName
+private fun UsbDevice.stableUsbDeviceLabel(product: String?): String {
+    return product
         ?.takeIf(String::isNotBlank)
         ?: manufacturerName?.takeIf(String::isNotBlank)
         ?: deviceName
 }
 
+private val asciiLabelSeparator = Regex("[^a-z0-9]+")
+private val unicodeLabelSeparator = Regex("[^\\p{L}\\p{N}]+")
+
 internal fun normalizeUsbExclusiveDeviceLabel(value: String): String {
-    return value.trim()
-        .lowercase()
-        .replace(Regex("[^a-z0-9]+"), "_")
-        .trim('_')
+    val lower = value.trim().lowercase()
+    // 保留已保存的混合语言设备键，旧规则没有留下任何字符时才使用原文
+    return lower.replace(asciiLabelSeparator, "_").trim('_').ifEmpty {
+        lower.replace(unicodeLabelSeparator, "_").trim('_')
+    }
 }

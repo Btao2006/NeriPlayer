@@ -1,11 +1,15 @@
 package moe.ouom.neriplayer.core.player.lyrics
 
+import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.core.player.lan.LanSharedPresentationStore
 import moe.ouom.neriplayer.core.player.lan.track.isLanTemporaryServerSong
 import moe.ouom.neriplayer.core.player.metadata.BiliSubtitleLyricsOptions
 import moe.ouom.neriplayer.core.player.metadata.PlayerLyricsProvider
 import moe.ouom.neriplayer.core.player.metadata.PreferredLyricSourceResult
+import moe.ouom.neriplayer.core.player.metadata.changedByMods
 import moe.ouom.neriplayer.data.model.SongItem
+import moe.ouom.neriplayer.data.model.extension.ModAudioProvider
+import moe.ouom.neriplayer.data.model.extension.ModLyricKind
 import moe.ouom.neriplayer.data.model.lyrics.LyricEntry
 import moe.ouom.neriplayer.data.model.settings.lyrics.LyricSourcePreference
 import moe.ouom.neriplayer.core.player.lifecycle.runtime.PlayerEngineHandles
@@ -31,7 +35,8 @@ internal class LyricsLoader(
     private val youtubeMusicClient: () -> YouTubeMusicClient,
     private val lrcLibClient: () -> LrcLibLyricsRepository,
     private val amllTtmlClient: () -> AmllLyricsRepository,
-    private val editableLyricsMatcher: () -> EditableLyricsMatcher
+    private val editableLyricsMatcher: () -> EditableLyricsMatcher,
+    private val modAudio: () -> ModAudioProvider? = { null }
 ) {
     suspend fun getNeteaseLyrics(songId: Long): List<LyricEntry> {
         return PlayerLyricsProvider.getNeteaseLyrics(songId, neteaseClient(), lyricsCaches.netease)
@@ -98,10 +103,15 @@ internal class LyricsLoader(
                 preferredLanguage = playerPreferences.lyricSource.biliCcSubtitleLanguage,
                 aiSubtitleAllowed = playerPreferences.lyricSource.biliCcSubtitleAiOnlyEnabled
             )
-        )
+        ).changedByMods(modAudio(), song, ModLyricKind.Translation)
     }
 
-    suspend fun getRomanizedLyrics(song: SongItem, useLanPresentation: Boolean = true): List<LyricEntry> {
+    /** 音译只有文字时跟着 [original] 取时间；已经读过原文的调用方直接传进来，免得再查一遍 */
+    suspend fun getRomanizedLyrics(
+        song: SongItem,
+        useLanPresentation: Boolean = true,
+        original: (suspend () -> List<LyricEntry>)? = null
+    ): List<LyricEntry> {
         lanPresentationForLyrics(song, useLanPresentation)?.let { shared ->
             return shared.romanized.map { moe.ouom.neriplayer.core.player.lan.restoreLanLyricLine(it) }
         }
@@ -114,8 +124,9 @@ internal class LyricsLoader(
             editableLyricsMatcher = editableLyricsMatcher(),
             preferWordTimedLyrics = playerPreferences.lyricSource.preferWordTimedLyrics,
             defaultLyricSource = playerPreferences.lyricSource.defaultLyricSource,
-            amllLyricsEnabled = playerPreferences.lyricSource.amllLyricsEnabled
-        )
+            amllLyricsEnabled = playerPreferences.lyricSource.amllLyricsEnabled,
+            original = original ?: { getLyrics(song, useLanPresentation = useLanPresentation) }
+        ).changedByMods(modAudio(), song, ModLyricKind.Romanization)
     }
 
     suspend fun getLyrics(
@@ -127,6 +138,7 @@ internal class LyricsLoader(
             return shared.lyrics.map { moe.ouom.neriplayer.core.player.lan.restoreLanLyricLine(it) }
         }
         if (isLanTemporaryServerSong(song)) return emptyList()
+        val startedAtMs = System.currentTimeMillis()
         return PlayerLyricsProvider.getLyrics(
             song = song,
             application = engine.application,
@@ -151,7 +163,14 @@ internal class LyricsLoader(
                 preferredLanguage = playerPreferences.lyricSource.biliCcSubtitleLanguage,
                 aiSubtitleAllowed = playerPreferences.lyricSource.biliCcSubtitleAiOnlyEnabled
             )
-        )
+        ).changedByMods(modAudio(), song, ModLyricKind.Original).also { lines ->
+            NPLogger.d(
+                "NERI-PlayerManager",
+                "lyrics loaded: id=${song.id}, song=${song.name}, lines=${lines.size}, " +
+                    "defaultSource=${playerPreferences.lyricSource.defaultLyricSource}, skipPreferred=$skipPreferredSource, " +
+                    "elapsedMs=${System.currentTimeMillis() - startedAtMs}"
+            )
+        }
     }
 
     suspend fun getPreferredLyricSourceResult(

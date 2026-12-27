@@ -6,7 +6,6 @@ import kotlinx.serialization.decodeFromByteArray
 import kotlinx.serialization.encodeToByteArray
 import kotlinx.serialization.protobuf.ProtoBuf
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import moe.ouom.neriplayer.data.sync.archive.v4.SyncArchiveV4Format
 import moe.ouom.neriplayer.data.sync.archive.v4.SyncArchiveV4Ref
@@ -30,7 +29,7 @@ internal class SyncArchiveCache(private val directory: File) {
         require(ref.rawHash == rawHash)
         require(ref.index == index)
         require(ref.rawBytes == rawBytes)
-        SyncArchiveCodec.decodeObject(ref, readCompressed(ref))
+        val _ = SyncArchiveCodec.decodeObject(ref, readCompressed(ref))
         ref
     }.getOrNull()
 
@@ -44,7 +43,7 @@ internal class SyncArchiveCache(private val directory: File) {
     }.getOrNull()
 
     fun save(ref: SyncArchiveRef, compressed: ByteArray) {
-        SyncArchiveCodec.decodeObject(ref, compressed)
+        val _ = SyncArchiveCodec.decodeObject(ref, compressed)
         writeAtomic(File(directory, ref.path), compressed)
         File(directory, ref.path).setLastModified(System.currentTimeMillis())
         // 下载块也建立已校验的原始内容索引，首次本地发布即可复用
@@ -66,7 +65,8 @@ internal class SyncArchiveCache(private val directory: File) {
     private fun writeAtomic(target: File, bytes: ByteArray) {
         val temp = File.createTempFile("sync-", ".tmp", directory)
         try {
-            FileOutputStream(temp).use { stream -> stream.write(bytes); stream.fd.sync() }
+            // 内容每次读取都按哈希核对，断电写坏的缓存会当作不存在，不必逐个落盘
+            temp.writeBytes(bytes)
             if (!temp.renameTo(target)) throw IOException("Unable to commit sync cache object")
         } finally { temp.delete() }
     }

@@ -20,7 +20,6 @@ import android.text.SpannableString
 import android.text.Spanned
 import android.text.TextPaint
 import android.text.style.TtsSpan
-import android.util.Log
 import androidx.annotation.VisibleForTesting
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -35,7 +34,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.ouom.neriplayer.common.R
+import moe.ouom.neriplayer.common.appicon.AppIconStore
 import moe.ouom.neriplayer.common.locale.LanguageManager
+import moe.ouom.neriplayer.common.logging.NPLogger
+import moe.ouom.neriplayer.common.logging.logFallback
+import moe.ouom.neriplayer.common.logging.playbackLogReference
 import moe.ouom.neriplayer.core.player.host.PlayerDependencies
 import moe.ouom.neriplayer.core.player.service.AudioPlayerService
 
@@ -66,7 +69,8 @@ internal interface LiveUpdatePromotionPort {
 internal class AndroidLiveUpdatePromotionPort(private val manager: NotificationManager) : LiveUpdatePromotionPort {
     override fun canPostPromoted(): Boolean? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) return false
-        return runCatching { manager.canPostPromotedNotifications() }.getOrNull()
+        return runCatching { manager.canPostPromotedNotifications() }
+            .logFallback(LiveLyricNotificationBridge.TAG) { "query promoted notification permission failed, assume allowed" }.getOrNull()
     }
 
     override fun isPromoted(notificationId: Int): Boolean? {
@@ -154,6 +158,7 @@ internal class LiveLyricNotificationBridge @VisibleForTesting internal construct
         val clockAnchor: LiveUpdateClockAnchor?,
         val artwork: Bitmap?,
         val accentColor: Int?,
+        val iconRes: Int,
     )
 
     private val appContext = context.applicationContext
@@ -228,6 +233,7 @@ internal class LiveLyricNotificationBridge @VisibleForTesting internal construct
     private fun setEnabledImpl(enabled: Boolean) {
         if (this.enabled == enabled) return
         this.enabled = enabled
+        NPLogger.i(TAG, "Live Update enabled=$enabled")
         // 重新开启视为用户重新选择，清掉划掉与未提升的记忆以便重试
         dismissedSongKey = null
         systemDeclinedPromotion = false
@@ -255,6 +261,8 @@ internal class LiveLyricNotificationBridge @VisibleForTesting internal construct
         if (current?.songKey == songKey && current.bitmap === bitmap && current.coverSource == coverSource) {
             // 取色可能因收起被取消，同一封面再次到达时补上
             ensureAccentColor()
+            // 换应用图标后服务会重交同一封面，暂停时没有新的帧，要在这里补发
+            if (lastPosted?.let { it.iconRes != AppIconStore.notificationIconRes(appContext) } == true) onArtworkChanged(songKey)
             return
         }
         val retainedAccent = current?.accentColor?.takeIf { coverSource != null && current.coverSource == coverSource }
@@ -293,6 +301,7 @@ internal class LiveLyricNotificationBridge @VisibleForTesting internal construct
         accentJob = scope.launch {
             val color = withContext(Dispatchers.IO) {
                 runCatching { PlayerDependencies.presentation.loadCoverAccentColor(appContext, coverSource) }
+                    .logFallback(TAG) { "load cover accent color failed: ${playbackLogReference(coverSource)}" }
                     .getOrNull()
             }
             accentAttemptedCover = coverSource
@@ -322,6 +331,7 @@ internal class LiveLyricNotificationBridge @VisibleForTesting internal construct
         // 划掉的是旧歌而新歌已经发出时，不能把新歌算作被划掉
         if (!enabled || songKey == null || songKey != lastPosted?.content?.songKey) return
         dismissedSongKey = songKey
+        NPLogger.i(TAG, "Live Update dismissed by user; stay hidden until the next track")
         cancelPendingDispatch()
         cancelPausedDismiss()
         mainHandler.removeCallbacks(progressTick)
@@ -397,6 +407,7 @@ internal class LiveLyricNotificationBridge @VisibleForTesting internal construct
             clockAnchor = clockAnchor,
             artwork = currentArtwork?.bitmap,
             accentColor = currentArtwork?.accentColor,
+            iconRes = AppIconStore.notificationIconRes(appContext),
         )
         updatePausedDismiss(frame.playing)
         // 重发时系统保存的是更早的内容，与上次发布相同也必须再发
@@ -434,7 +445,7 @@ internal class LiveLyricNotificationBridge @VisibleForTesting internal construct
             armPromotionCheck(firstPost = previous == null)
             recordPublication(LiveUpdatePublication(sequence, postedElapsedMs))
         } catch (securityException: SecurityException) {
-            Log.w(TAG, "Unable to post Live Update notification", securityException)
+            NPLogger.w(TAG, "Unable to post Live Update notification", securityException)
         }
     }
 
@@ -461,7 +472,7 @@ internal class LiveLyricNotificationBridge @VisibleForTesting internal construct
         if (promotion.canPostPromoted() != false) return true
         if (!permissionDeniedLogged) {
             permissionDeniedLogged = true
-            Log.i(TAG, "Live Update promotion is not allowed for this app; skip posting")
+            NPLogger.i(TAG, "Live Update promotion is not allowed for this app; skip posting")
         }
         return false
     }
@@ -486,14 +497,18 @@ internal class LiveLyricNotificationBridge @VisibleForTesting internal construct
         promotionCheckPending = false
         if (lastPosted == null) return
         when (promotion.isPromoted(NOTIFICATION_ID)) {
-            true -> promotionVerified = true
+            true -> {
+                promotionVerified = true
+                NPLogger.d(TAG, "Live Update promotion confirmed")
+            }
             // 内容不变时不会再发布，重试不能依赖下一次发布，自行排下一次核对
             null -> {
                 promotionUnknownChecks++
+                NPLogger.d(TAG, "Live Update promotion state unknown: check=$promotionUnknownChecks/$PROMOTION_CHECK_MAX_UNKNOWN")
                 armPromotionCheck(firstPost = false)
             }
             false -> {
-                Log.i(TAG, "System did not promote the Live Update; withdraw it to avoid a duplicate notification")
+                NPLogger.i(TAG, "System did not promote the Live Update; withdraw it to avoid a duplicate notification")
                 systemDeclinedPromotion = true
                 LiveUpdateNotificationStatus.report(true)
                 clearImpl()
@@ -549,11 +564,11 @@ internal class LiveLyricNotificationBridge @VisibleForTesting internal construct
         if (shown == null) return cancelPublicationCheck()
         if (shown >= settled.sequence) return confirmPublicationsUpTo(shown)
         if (publicationResends >= PUBLICATION_MAX_RESENDS) {
-            Log.w(TAG, "Live Update still shows publication $shown instead of ${settled.sequence}; stop re-sending")
+            NPLogger.w(TAG, "Live Update still shows publication $shown instead of ${settled.sequence}; stop re-sending")
             return cancelPublicationCheck()
         }
         publicationResends++
-        Log.w(TAG, "System dropped Live Update publication ${settled.sequence} (showing $shown); re-sending")
+        NPLogger.w(TAG, "System dropped Live Update publication ${settled.sequence} (showing $shown); re-sending")
         // 重发带着最新内容，之前的发布都被它取代；不清掉的话下一次核对会立即拿旧发布再判一次丢失
         unconfirmedPublications.clear()
         dispatchLatest(resend = true)
@@ -660,7 +675,7 @@ internal fun buildLiveUpdateNotification(
     val localized = LanguageManager.applyLanguage(context)
     val progressColor = resolveLiveUpdateAccentColor(accentColor) ?: liveUpdateSystemAccentColor(context)
     val builder = NotificationCompat.Builder(context, LiveLyricNotificationBridge.CHANNEL_ID)
-        .setSmallIcon(R.drawable.ic_notification_small)
+        .setSmallIcon(AppIconStore.notificationIconRes(context))
         .setContentTitle(content.title)
         .setContentText(content.text)
         .setSubText(content.subText)

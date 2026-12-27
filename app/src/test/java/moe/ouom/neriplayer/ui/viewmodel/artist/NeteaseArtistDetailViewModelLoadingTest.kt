@@ -16,6 +16,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import moe.ouom.neriplayer.R as AppR
 import moe.ouom.neriplayer.common.R as CoreCommonR
 import moe.ouom.neriplayer.core.player.PlayerManager
 import moe.ouom.neriplayer.data.model.NeteaseArtistSummary
@@ -131,19 +132,19 @@ class NeteaseArtistDetailViewModelLoadingTest {
 
         val state = fixture.viewModel.uiState.value
         assertFalse(state.loading)
-        assertEquals(UiText.Resource(CoreCommonR.string.artist_load_failed, listOf("API code 500")), state.error)
+        assertEquals(UiText.Resource(CoreCommonR.string.artist_load_failed, listOf(UiText.Literal("API code 500"))), state.error)
         assertEquals("Broken", state.header!!.name)
     }
 
     @Test
-    fun `exceptions without a message fall back to the exception type`() = runTest {
+    fun `exceptions without a message are reported as an unknown error`() = runTest {
         val fixture = fixture()
         fixture.detailFailure = IOException()
 
         fixture.viewModel.start(NeteaseArtistSummary(5L, "Offline"))
         advanceUntilIdle()
 
-        assertEquals(UiText.Resource(CoreCommonR.string.artist_load_failed, listOf("IOException")), fixture.viewModel.uiState.value.error)
+        assertEquals(UiText.Resource(CoreCommonR.string.artist_load_failed, listOf(UiText.Resource(AppR.string.failure_unknown))), fixture.viewModel.uiState.value.error)
     }
 
     @Test
@@ -227,6 +228,26 @@ class NeteaseArtistDetailViewModelLoadingTest {
         fixture.viewModel.loadMoreSongs()
         advanceUntilIdle()
         verify(fixture.client, never()).getArtistSongs(3L, "hot", 2, 50)
+    }
+
+    @Test
+    fun `rows the server repeats across pages are listed once`() = runTest {
+        val fixture = fixture()
+        fixture.songs = """{"code":200,"more":true,"songs":[{"id":1,"name":"One"},{"id":1,"name":"One"}]}"""
+        fixture.albums = """{"code":200,"more":true,"hotAlbums":[{"id":5,"name":"Album"},{"id":5,"name":"Album"}]}"""
+        fixture.viewModel.start(NeteaseArtistSummary(3L, "Artist"))
+        advanceUntilIdle()
+        assertEquals(listOf(1L), fixture.viewModel.uiState.value.songs.map { it.id })
+        assertEquals(listOf(5L), fixture.viewModel.uiState.value.albums.map { it.id })
+        fixture.songs = """{"code":200,"more":false,"songs":[{"id":1,"name":"One"},{"id":2,"name":"Two"}]}"""
+        fixture.albums = """{"code":200,"more":false,"hotAlbums":[{"id":5,"name":"Album"},{"id":6,"name":"New"}]}"""
+
+        fixture.viewModel.loadMoreSongs()
+        fixture.viewModel.loadMoreAlbums()
+        advanceUntilIdle()
+
+        assertEquals(listOf(1L, 2L), fixture.viewModel.uiState.value.songs.map { it.id })
+        assertEquals(listOf(5L, 6L), fixture.viewModel.uiState.value.albums.map { it.id })
     }
 
     @Test
@@ -465,7 +486,7 @@ class NeteaseArtistDetailViewModelLoadingTest {
 
         val state = fixture.viewModel.uiState.value
         assertEquals(1, fixture.addedFavorites.size)
-        assertEquals(UiText.Resource(CoreCommonR.string.artist_follow_failed, listOf("Artist follow change could not be saved")), state.error)
+        assertEquals(UiText.Resource(CoreCommonR.string.artist_follow_failed, listOf(UiText.Literal("Artist follow change could not be saved"))), state.error)
         assertFalse(state.followUpdating)
     }
 

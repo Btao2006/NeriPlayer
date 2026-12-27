@@ -1,5 +1,6 @@
 package moe.ouom.neriplayer.ui.viewmodel.artist
 
+import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.ui.i18n.UiText
 import moe.ouom.neriplayer.ui.viewmodel.feedbackText
 import android.app.Application
@@ -12,7 +13,6 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -31,6 +31,9 @@ import moe.ouom.neriplayer.platform.youtube.api.transport.buildYouTubeMusicMedia
 import moe.ouom.neriplayer.platform.youtube.api.transport.stableYouTubeMusicId
 import moe.ouom.neriplayer.platform.youtube.api.transport.youtubeMusicThumbnailUrl
 import moe.ouom.neriplayer.ui.viewmodel.tab.YouTubeMusicPlaylist
+import moe.ouom.neriplayer.ui.i18n.failureReason
+
+private const val TAG = "NERI-YTCreatorVM"
 
 data class YouTubeMusicCreatorDetailUiState(
     val loading: Boolean = true,
@@ -52,11 +55,10 @@ class YouTubeMusicCreatorDetailViewModel(
         { endpoint, fallbackTitle -> client.getCreatorItems(endpoint, fallbackTitle) }
     internal var fetchCreatorItemsContinuation: suspend (String) -> YouTubeMusicCreatorItemsPage =
         { continuation -> client.getCreatorItemsContinuation(continuation) }
-    private val _uiState = MutableStateFlow(YouTubeMusicCreatorDetailUiState())
-    val uiState: StateFlow<YouTubeMusicCreatorDetailUiState> = _uiState
-    private val _playbackRequests = MutableSharedFlow<YouTubeMusicCreatorPlaybackQueue>()
-    internal val playbackRequests: SharedFlow<YouTubeMusicCreatorPlaybackQueue> =
-        _playbackRequests.asSharedFlow()
+    val uiState: StateFlow<YouTubeMusicCreatorDetailUiState>
+        field = MutableStateFlow(YouTubeMusicCreatorDetailUiState())
+    internal val playbackRequests: SharedFlow<YouTubeMusicCreatorPlaybackQueue>
+        field = MutableSharedFlow<YouTubeMusicCreatorPlaybackQueue>()
 
     private var currentCatalogKey: String? = null
     private var currentCreator: YouTubeMusicCreatorSummary? = null
@@ -70,7 +72,7 @@ class YouTubeMusicCreatorDetailViewModel(
         if (
             sameCatalog && !forceRefresh &&
             creator.browseId == currentCreator?.browseId &&
-            _uiState.value.detail != null
+            uiState.value.detail != null
         ) {
             return
         }
@@ -79,9 +81,9 @@ class YouTubeMusicCreatorDetailViewModel(
         currentCreator = creator
         loadJob?.cancel()
         playbackQueueJob?.cancel()
-        _uiState.value = YouTubeMusicCreatorDetailUiState(
+        uiState.value = YouTubeMusicCreatorDetailUiState(
             loading = true,
-            detail = _uiState.value.detail?.takeIf {
+            detail = uiState.value.detail?.takeIf {
                 sameCatalog && it.header.browseId == creator.browseId
             }
         )
@@ -93,18 +95,19 @@ class YouTubeMusicCreatorDetailViewModel(
                 if (!isCurrentRequest(creator.browseId, request)) {
                     return@launch
                 }
-                _uiState.update { it.copy(detail = detail, loading = false, error = null) }
+                uiState.update { it.copy(detail = detail, loading = false, error = null) }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 if (!isCurrentRequest(creator.browseId, request)) {
                     return@launch
                 }
-                _uiState.value = _uiState.value.copy(
+                NPLogger.w(TAG, "load creator failed: browseId=${creator.browseId}, force=$forceRefresh", error)
+                uiState.value = uiState.value.copy(
                     loading = false,
                     error = feedbackText(
                         CoreCommonR.string.youtube_creator_load_failed,
-                        error.message ?: error.javaClass.simpleName
+                        failureReason(error)
                     )
                 )
             }
@@ -139,13 +142,14 @@ class YouTubeMusicCreatorDetailViewModel(
                 if (!isCurrentRequest(creatorBrowseId, request)) {
                     return@launch
                 }
-                _playbackRequests.emit(queue)
+                playbackRequests.emit(queue)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 if (!isCurrentRequest(creatorBrowseId, request)) {
                     return@launch
                 }
+                NPLogger.w(TAG, "load creator playback queue failed: browseId=$creatorBrowseId, section=$sectionKey", error)
                 publishPlaybackQueueError(sectionKey, section.title, error)
             } finally {
                 clearPlaybackQueueLoading(creatorBrowseId, request)
@@ -164,7 +168,7 @@ class YouTubeMusicCreatorDetailViewModel(
         sectionKey: String,
         request: RequestGeneration.Ticket
     ) {
-        _uiState.update { current ->
+        uiState.update { current ->
             if (!isCurrentRequest(creatorBrowseId, request)) {
                 current
             } else {
@@ -178,7 +182,7 @@ class YouTubeMusicCreatorDetailViewModel(
     }
 
     private fun publishPlaybackQueueError(sectionKey: String, sectionTitle: String, error: Exception) {
-        _uiState.update { current ->
+        uiState.update { current ->
             current.copy(
                 playbackQueueErrorSectionKey = sectionKey,
                 playbackQueueError = creatorItemsError(sectionTitle, error)
@@ -188,7 +192,7 @@ class YouTubeMusicCreatorDetailViewModel(
 
     private fun clearPlaybackQueueLoading(creatorBrowseId: String, request: RequestGeneration.Ticket) {
         if (isCurrentRequest(creatorBrowseId, request)) {
-            _uiState.update { current ->
+            uiState.update { current ->
                 current.copy(playbackQueueLoadingSectionKey = null)
             }
         }
@@ -198,7 +202,7 @@ class YouTubeMusicCreatorDetailViewModel(
         return feedbackText(
             CoreCommonR.string.youtube_creator_items_load_failed,
             sectionTitle,
-            error.message ?: error.javaClass.simpleName
+            failureReason(error)
         )
     }
 }

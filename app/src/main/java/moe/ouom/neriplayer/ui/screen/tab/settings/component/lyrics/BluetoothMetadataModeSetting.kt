@@ -6,7 +6,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.launch
@@ -19,23 +18,18 @@ import moe.ouom.neriplayer.ui.screen.tab.settings.component.AutoSettingSpecListI
 import moe.ouom.neriplayer.ui.screen.tab.settings.miuix.MiuixSettingsChoiceRow
 import moe.ouom.neriplayer.ui.screen.tab.settings.miuix.MiuixSettingsDialog
 import moe.ouom.neriplayer.ui.screen.tab.settings.miuix.MiuixSettingsTextButton
+import moe.ouom.neriplayer.ui.util.rememberStorageSafeScope
 
 @Composable
 internal fun BluetoothMetadataModeSetting(
-    repository: SettingsRepository,
-    highlightTargetId: String? = null,
-    highlightPulse: Int = 0,
-    onHighlightFinished: (() -> Unit)? = null,
+    repository: SettingsRepository
 ) {
     val mode by repository.bluetoothMetadataModeFlow.collectAsState(initial = BluetoothMetadataMode.SongAndLyrics)
-    val scope = rememberCoroutineScope()
+    val scope = rememberStorageSafeScope()
     var showDialog by remember { mutableStateOf(false) }
     AutoSettingSpecListItem(
         setting = AutoSettingsSchema.lyrics.bluetoothMetadataMode,
         supportingContent = { Text(stringResource(bluetoothMetadataModeLabel(mode))) },
-        highlightTargetId = highlightTargetId,
-        highlightPulse = highlightPulse,
-        onHighlightFinished = onHighlightFinished,
         onClick = { showDialog = true },
     )
     if (!showDialog) return

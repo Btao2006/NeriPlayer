@@ -1,6 +1,7 @@
 package moe.ouom.neriplayer.core.player.usb.sink
 
 import moe.ouom.neriplayer.common.R as CoreCommonR
+import moe.ouom.neriplayer.core.player.policy.usb.shouldSuppressSystemFallbackForUsbExclusiveFailure
 import moe.ouom.neriplayer.core.player.usb.transport.isRecoverableTransportFailure
 import moe.ouom.neriplayer.core.player.usb.transport.requiresFreshNativeOpen
 import moe.ouom.neriplayer.core.player.usb.transport.usbRuntimeMetrics
@@ -212,7 +213,40 @@ class UsbExclusiveAudioSinkDecisionsTest {
             CoreCommonR.string.settings_usb_exclusive_issue_device,
             nativeFormatWarningMessageResId("channel_count_unsupported:8")
         )
+        assertEquals(
+            CoreCommonR.string.settings_usb_exclusive_issue_device,
+            nativeFormatWarningMessageResId("no_compatible_usb_audio_format:uac1={} uac2={}")
+        )
+        assertEquals(
+            CoreCommonR.string.settings_usb_exclusive_issue_sample_rate,
+            nativeFormatWarningMessageResId("sample_rate_negotiation_failed:uac2_sample_rate_unsupported_by_range")
+        )
         assertNull(nativeFormatWarningMessageResId("native_open_failed"))
+    }
+
+    @Test
+    fun `a format warning is never followed by a stop that shows a second dialog`() {
+        listOf(
+            "sample_rate_unsupported:requested=44100",
+            "bit_depth_unsupported:requested=8 native=16,24,32",
+            "channel_count_unsupported:input=6 supported=[2]",
+            "no_compatible_usb_audio_format:uac1={} uac2={}",
+            "sample_rate_negotiation_failed:uac2_sample_rate_unsupported_by_range"
+        ).forEach { reason ->
+            assertTrue(reason, nativeFormatWarningMessageResId(reason) != null)
+            assertFalse(reason, shouldSuppressSystemFallbackForUsbExclusiveFailure(true, reason))
+            assertFalse(reason, shouldRetryNativeFailure(reason))
+        }
+    }
+
+    @Test
+    fun `a dac the system cannot reach is held instead of playing from the phone speaker`() {
+        val mismatch = "no_compatible_usb_audio_format:uac1={} uac2={}"
+        assertEquals(mismatch, mismatch.heldWithoutSystemUsbOutput { true })
+        val held = mismatch.heldWithoutSystemUsbOutput { false }
+        assertTrue(shouldSuppressSystemFallbackForUsbExclusiveFailure(true, held))
+        assertNull(nativeFormatWarningMessageResId(held))
+        assertEquals("native_open_failed", "native_open_failed".heldWithoutSystemUsbOutput { false })
     }
 
     private fun legacyFullQueueReport(): String =

@@ -8,8 +8,9 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
-import android.util.Log
 import androidx.core.content.ContextCompat
+import moe.ouom.neriplayer.common.logging.NPLogger
+import moe.ouom.neriplayer.common.logging.logFallback
 
 /**
  * Owns the HyperOS Focus notification as a separate special-use foreground service.
@@ -46,7 +47,8 @@ internal class XiaomiSuperIslandLyricService : Service() {
                 } else {
                     ContextCompat.startForegroundService(context, intent)
                 }
-            }.recoverCatching {
+            }.recoverCatching { error ->
+                NPLogger.fallback(TAG, "Super Island lyric service rejected the update, restart it in foreground", error)
                 // A ROM may have stopped the service between two lyric ticks. Re-enter through
                 // the foreground path instead of dropping the island update.
                 serviceRunning = false
@@ -54,7 +56,7 @@ internal class XiaomiSuperIslandLyricService : Service() {
             }
             if (result.isFailure) {
                 result.exceptionOrNull()?.let { error ->
-                    Log.w(TAG, "Unable to start Super Island lyric foreground service", error)
+                    NPLogger.w(TAG, "Unable to start Super Island lyric foreground service", error)
                 }
                 (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
                     .notify(NOTIFICATION_ID, notification)
@@ -70,7 +72,7 @@ internal class XiaomiSuperIslandLyricService : Service() {
             val intent = Intent(context, XiaomiSuperIslandLyricService::class.java)
                 .setAction(ACTION_STOP)
             runCatching { context.startService(intent) }
-                .onFailure { error -> Log.w(TAG, "Unable to stop Super Island lyric service", error) }
+                .onFailure { error -> NPLogger.w(TAG, "Unable to stop Super Island lyric service", error) }
         }
     }
 
@@ -94,16 +96,22 @@ internal class XiaomiSuperIslandLyricService : Service() {
                     // Started through startForegroundService() but cleared before delivery. The
                     // FGS contract still requires startForeground(), otherwise the system kills
                     // the process with ForegroundServiceDidNotStartInTimeException.
-                    Log.d(TAG, "Super Island lyric was cleared before the service started")
+                    NPLogger.d(TAG, "Super Island lyric was cleared before the service started")
                     ensureForeground(buildWarmNotification())
-                    stopLyricForeground()
+                    stopLyricForeground(startId)
                 }
             }
-            ACTION_STOP -> stopLyricForeground()
+            ACTION_STOP -> if (pendingNotification == null) {
+                stopLyricForeground(startId)
+            } else {
+                // 停止指令送达前又来了新歌词，后面还排着一次前台启动，这时停掉服务会被系统判为违约并杀进程
+                NPLogger.d(TAG, "Super Island lyric resumed before the stop request arrived")
+                serviceRunning = true
+            }
             else -> {
                 if (!foregroundStarted) {
                     ensureForeground(buildWarmNotification())
-                    stopLyricForeground()
+                    stopLyricForeground(startId)
                 }
             }
         }
@@ -116,7 +124,7 @@ internal class XiaomiSuperIslandLyricService : Service() {
             startForegroundWithType(notification)
             foregroundStarted = true
         }.onFailure { error ->
-            Log.w(TAG, "Unable to enter Super Island lyric foreground service", error)
+            NPLogger.w(TAG, "Unable to enter Super Island lyric foreground service", error)
         }
     }
 
@@ -128,8 +136,8 @@ internal class XiaomiSuperIslandLyricService : Service() {
                 // made SystemUI inflate the same island twice on its first appearance.
                 startForegroundWithType(notification)
                 foregroundStarted = true
-                Log.d(TAG, "Super Island lyric foreground service started with Focus payload")
-            }.isSuccess
+                NPLogger.d(TAG, "Super Island lyric foreground service started with Focus payload")
+            }.logFallback(TAG) { "Focus payload rejected by startForeground, try warm payload" }.isSuccess
             if (!startedWithLyric) {
                 // Preserve the previous best-effort rendering path if this particular ROM rejects
                 // a Focus payload during startForeground. The fallback still keeps the island alive,
@@ -139,9 +147,11 @@ internal class XiaomiSuperIslandLyricService : Service() {
                     stopSelf()
                     return
                 }
-                Log.d(TAG, "Super Island lyric foreground service started with warm payload")
+                NPLogger.d(TAG, "Super Island lyric foreground service started with warm payload")
             }
         }
+        // 前一次停止可能没停掉服务，状态不改回来，之后的停止请求会被当成服务没在运行
+        serviceRunning = true
         // Keep an explicit notify() after startForeground(). Some HyperOS builds accept the
         // foreground notification but do not pass its Focus extras to SystemUI until the same
         // notification is updated through NotificationManager.
@@ -175,12 +185,12 @@ internal class XiaomiSuperIslandLyricService : Service() {
             }
             .build()
 
-    private fun stopLyricForeground() {
+    private fun stopLyricForeground(startId: Int) {
         foregroundStarted = false
         serviceRunning = false
-        pendingNotification = null
         stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        // 之后还有启动请求时服务会留下来，由那次请求重新进入前台
+        stopSelfResult(startId)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

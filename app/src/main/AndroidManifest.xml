@@ -6,10 +6,18 @@
     <uses-feature
         android:name="android.hardware.usb.host"
         android:required="false" />
+    <!-- 电视和部分车机没有触摸屏，不声明时应用商店会把它们全部排除 -->
+    <uses-feature
+        android:name="android.hardware.touchscreen"
+        android:required="false" />
+    <uses-feature
+        android:name="android.software.leanback"
+        android:required="false" />
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission
@@ -36,8 +44,26 @@
     <!-- 仅在用户确认安装应用内更新时使用，系统会再弹出自己的确认页 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="content" android:mimeType="application/vnd.android.package-archive" />
+        </intent>
+        <!-- 电视搜索页的语音输入 -->
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
+        <!-- 电视和车机上有没有能选文件的应用，没有就不显示那个按钮 -->
+        <intent>
+            <action android:name="android.intent.action.OPEN_DOCUMENT" />
+            <category android:name="android.intent.category.OPENABLE" />
+            <data android:mimeType="*/*" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="false"
+        android:banner="@drawable/tv_banner"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:enableOnBackInvokedCallback="true"
         android:fullBackupContent="@xml/backup_rules"
@@ -51,6 +77,28 @@
         android:name=".NeriPlayerApplication"
         tools:targetApi="33">
 
+        <!-- 只有原生车机系统有这个类库，别的设备照样能安装 -->
+        <uses-library
+            android:name="android.car"
+            android:required="false" />
+
+        <!-- 主界面通过 configChanges 自行切换外屏/内屏布局，向 HyperOS 等系统声明支持应用接续 -->
+        <meta-data
+            android:name="android.supports_size_changes"
+            android:value="true" />
+        <meta-data
+            android:name="miui.supportAppContinuity"
+            android:value="true" />
+        <!-- 大屏横屏已有侧栏和分栏布局，让小米平板/折叠屏内屏直接使用，不进入平行窗口的横屏模式 -->
+        <meta-data
+            android:name="LandscapeForPad"
+            android:value="true" />
+
+        <service
+            android:name=".core.mcp.ListeningMcpService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
         <provider
             android:name="androidx.startup.InitializationProvider"
             android:authorities="${applicationId}.androidx-startup"
@@ -62,19 +110,14 @@
                 tools:node="remove" />
         </provider>
 
+        <!-- 主界面本体，桌面入口在下方的别名里，换图标只启停别名，不影响外部打开音频和邀请链接。
+             relinquishTaskIdentity 让任务能改记到别的入口名下，停用旧入口时才不用重开界面 -->
         <activity
-            android:name=".activity.MainActivity"
-            android:configChanges="uiMode|locale|layoutDirection|orientation|screenSize|smallestScreenSize|screenLayout"
+            android:name=".activity.AppHostActivity"
+            android:configChanges="uiMode|locale|layoutDirection|orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|touchscreen"
             android:exported="true"
+            android:relinquishTaskIdentity="true"
             tools:targetApi="33">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-            <meta-data
-                android:name="android.app.shortcuts"
-                android:resource="@xml/shortcuts" />
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <action android:name="android.intent.action.SEND" />
@@ -92,6 +135,11 @@
                     android:host="listen-together"
                     android:pathPrefix="/join" />
             </intent-filter>
+            <!-- 车机媒体中心和系统应用信息页据此显示“设置”按钮 -->
+            <intent-filter>
+                <action android:name="android.intent.action.APPLICATION_PREFERENCES" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
         <activity
             android:name=".activity.car.BluetoothMediaValidationActivity"
@@ -105,12 +153,176 @@
                     android:pathPrefix="/internal/audio/media/" android:mimeType="audio/*" />
             </intent-filter>
         </activity>
+        <!-- 默认入口沿用旧版的组件名，桌面按组件名记住图标，改名会让老用户升级后丢失桌面图标 -->
+        <activity-alias
+            android:name=".activity.MainActivity"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:targetActivity=".activity.AppHostActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <!-- 可选图标，每个 AppIconPreset 对应一个，同一时刻只启用一个入口，由 LauncherIconEntries 切换 -->
+        <activity-alias
+            android:name=".activity.launcher.Sakura"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_sakura"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_sakura"
+            android:targetActivity=".activity.AppHostActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias
+            android:name=".activity.launcher.Minimal"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_minimal"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_minimal"
+            android:targetActivity=".activity.AppHostActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias
+            android:name=".activity.launcher.Wave"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_wave"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_wave"
+            android:targetActivity=".activity.AppHostActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias
+            android:name=".activity.launcher.Ribbon"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_ribbon"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_ribbon"
+            android:targetActivity=".activity.AppHostActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias
+            android:name=".activity.launcher.Gold"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_gold"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_gold"
+            android:targetActivity=".activity.AppHostActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias
+            android:name=".activity.launcher.Vinyl"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_vinyl"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_vinyl"
+            android:targetActivity=".activity.AppHostActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias
+            android:name=".activity.launcher.Cassette"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_cassette"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_cassette"
+            android:targetActivity=".activity.AppHostActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <activity-alias
+            android:name=".activity.launcher.Ink"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_ink"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_ink"
+            android:targetActivity=".activity.AppHostActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
         <activity-alias
             android:name=".activity.UsbDeviceAttachedActivityAlias"
             android:enabled="true"
             android:exported="true"
             android:label="@string/app_name"
-            android:targetActivity=".activity.MainActivity">
+            android:targetActivity=".activity.AppHostActivity">
             <intent-filter>
                 <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
             </intent-filter>
@@ -121,31 +333,43 @@
         <activity
             android:name=".activity.auth.NeteaseWebLoginActivity"
             android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode|keyboard|keyboardHidden"
             android:process=":netease_login"
             android:theme="@style/Theme.Material3.DayNight.NoActionBar"
         />
         <activity
             android:name=".activity.auth.NeteaseQrLoginActivity"
             android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode|keyboard|keyboardHidden"
             android:process=":netease_login"
             android:theme="@style/Theme.Material3.DayNight.NoActionBar"
         />
         <activity
             android:name=".activity.auth.BiliWebLoginActivity"
             android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode|keyboard|keyboardHidden"
             android:process=":bili_web_login"
             android:theme="@style/Theme.Material3.DayNight.NoActionBar"
             />
         <activity
             android:name=".activity.auth.BiliQrLoginActivity"
             android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode|keyboard|keyboardHidden"
             android:process=":bili_web_login"
             android:theme="@style/Theme.Material3.DayNight.NoActionBar"
             />
         <activity
             android:name=".activity.auth.YouTubeWebLoginActivity"
             android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode|keyboard|keyboardHidden"
             android:process=":youtube_web_login"
+            android:theme="@style/Theme.Material3.DayNight.NoActionBar"
+            />
+        <activity
+            android:name=".activity.auth.mod.ModWebLoginActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|layoutDirection|locale"
+            android:exported="false"
+            android:process=":mod_web_login"
             android:theme="@style/Theme.Material3.DayNight.NoActionBar"
             />
 
@@ -231,7 +455,7 @@
                 android:resource="@xml/widget_playback_transparent_4x1_info" />
         </receiver>
 
-        <!-- FileProvider for sharing downloaded music files -->
+        <!-- 只向接收方临时授权选中的文件 -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

@@ -3,6 +3,7 @@ package moe.ouom.neriplayer.data.sync.store.secure
 import android.content.SharedPreferences
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.common.storage.SecurePreferencesOpener
 import moe.ouom.neriplayer.data.sync.store.state.KEY_CONFIGURATION_GENERATION
 import moe.ouom.neriplayer.data.sync.store.state.KEY_SYNC_MUTATION_VERSION
@@ -54,10 +55,13 @@ internal class RecoverableSyncPreferences(private val open: () -> SharedPreferen
         } catch (error: Exception) {
             current?.let { previous ->
                 session++
-                listeners.forEach { listener -> runCatching { previous.unregisterOnSharedPreferenceChangeListener(listener) } }
+                listeners.forEach { listener -> val _ = runCatching { previous.unregisterOnSharedPreferenceChangeListener(listener) } }
             }
             current = null
-            throw if (error is SyncStorageUnavailableException) error else SyncStorageUnavailableException(error)
+            throw if (error is SyncStorageUnavailableException) error else {
+                NPLogger.w("NERI-SyncSecureStorage", "Secure sync storage access failed, will reopen on next use, session=$session", error)
+                SyncStorageUnavailableException(error)
+            }
         }
     }
 
@@ -108,7 +112,13 @@ internal class RecoverableSyncPreferences(private val open: () -> SharedPreferen
         override fun putBoolean(key: String?, value: Boolean) = stage { putBoolean(key, value) }
         override fun remove(key: String?) = stage { remove(key) }
         override fun clear() = stage { clear() }
-        override fun commit(): Boolean = use { editor.commit() }
+
+        // 磁盘写满时 commit 只返回 false，和密钥不可用一样属于暂时存不下，调用方按同一种失败处理
+        override fun commit(): Boolean {
+            if (!use { editor.commit() }) throw SyncStorageUnavailableException()
+            return true
+        }
+
         override fun apply() = use { editor.apply() }
     }
 }

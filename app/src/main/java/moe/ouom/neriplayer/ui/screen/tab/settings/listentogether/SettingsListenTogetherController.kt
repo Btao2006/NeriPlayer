@@ -1,5 +1,7 @@
 package moe.ouom.neriplayer.ui.screen.tab.settings.listentogether
 
+import kotlinx.coroutines.CancellationException
+import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.data.ltw.validation.format
 
 import android.content.ClipboardManager
@@ -13,7 +15,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -34,6 +35,9 @@ import moe.ouom.neriplayer.api.ltw.http.ListenTogetherApi
 import moe.ouom.neriplayer.data.model.ltw.ListenTogetherServerTestResult
 import moe.ouom.neriplayer.data.model.ltw.session.ListenTogetherSessionState
 import moe.ouom.neriplayer.data.ltw.validation.validateListenTogetherNickname
+import moe.ouom.neriplayer.ui.i18n.describeFailure
+import moe.ouom.neriplayer.activity.listenTogetherDisplayMessage
+import moe.ouom.neriplayer.ui.util.rememberStorageSafeScope
 
 internal fun isDefaultListenTogetherSettingsServer(input: String): Boolean =
     input.isBlank() || configuredListenTogetherBaseUrlOrNull(input)
@@ -84,7 +88,7 @@ internal fun rememberSettingsListenTogetherController(
 ): SettingsListenTogetherController {
     val context = LocalContext.current
     val resources = LocalResources.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberStorageSafeScope()
     val observed = collectSettingsListenTogetherValues(preferences, sessionManager)
     val drafts = rememberSettingsListenTogetherDrafts()
     val currentOnMessage = rememberUpdatedState(onMessage)
@@ -152,6 +156,8 @@ private fun SyncSettingsListenTogetherDrafts(
         controller.syncNicknameInput()
     }
 }
+
+private const val TAG = "ListenTogetherSettings"
 
 internal class SettingsListenTogetherController(
     private val context: Context,
@@ -259,6 +265,7 @@ internal class SettingsListenTogetherController(
         joining = true
         inviteError = null
         try {
+            preferences.requireConfirmedServer(invite.baseUrl, workerBaseUrlInput.value, workerBaseUrl.value)
             val joinBaseUrl = resolveListenTogetherInviteJoinBaseUrl(
                 invite = invite,
                 savedBaseUrlInput = workerBaseUrlInput.value,
@@ -272,14 +279,25 @@ internal class SettingsListenTogetherController(
                 joinSecret = invite.joinSecret
             )
             sessionManager.connectWebSocket()
+            logJoined(joinBaseUrl)
             showJoinDialog = false
             inviteInput = ""
         } catch (error: Exception) {
-            inviteError = error.message ?: error.javaClass.simpleName
+            logJoinFailure(error)
+            inviteError = context.listenTogetherDisplayMessage(resources.describeFailure(error))
         } finally {
             joining = false
         }
     }
+
+    private fun logJoined(joinBaseUrl: String) =
+        NPLogger.i(TAG, "Joined listen together room from settings: usesSavedServer=${joinBaseUrl == workerBaseUrl.value}")
+
+    private fun logJoinFailure(error: Exception) {
+        if (error !is CancellationException) NPLogger.w(TAG, "Join listen together room from settings failed", error)
+    }
+
+    private fun logServerSaved(endpoint: String) = NPLogger.i(TAG, "Server saved: default=${endpoint.isEmpty()}")
 
     fun openServerDialog() {
         serverTestMessage = null
@@ -315,6 +333,7 @@ internal class SettingsListenTogetherController(
         serverTesting = true
         try {
             val result = serverProbe(request.endpoint)
+            NPLogger.i(TAG, "Server test finished: ok=${result.ok}, message=${result.message}, default=${request.usingDefaultServer}")
             serverTestMessage = formatServerTestResult(result, request.usingDefaultServer)
         } finally {
             serverTesting = false
@@ -333,8 +352,8 @@ internal class SettingsListenTogetherController(
     fun applyServer() {
         scope.launch {
             val normalized = validatedServerInput() ?: return@launch
-            preferences.setWorkerBaseUrl(normalized)
-            preferences.setWorkerBaseUrlInput(normalized)
+            preferences.saveConfirmedServer(normalized)
+            logServerSaved(normalized)
             serverInput = normalized
             showServerDialog = false
             serverTestMessage = null

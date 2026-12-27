@@ -5,6 +5,7 @@ import android.util.LruCache
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.core.player.host.PlayerDependencies
 import moe.ouom.neriplayer.data.identity.stableKey
 import moe.ouom.neriplayer.data.model.SongItem
@@ -58,7 +59,7 @@ internal class ServerLyricsResolver(private val clockNanos: () -> Long = System:
         preferWordTimed: Boolean,
         cacheGeneration: Long,
         profileRevision: Long?,
-        serverLyrics: suspend () -> List<LyricEntry>,
+        catalogLyrics: suspend () -> ServerLyricsResult,
         matchLyrics: suspend (EditableLyricMatchRequest) -> List<RankedEditableLyricMatch>,
         reuseExpiredEntry: Boolean = false
     ): ServerLyricsResult {
@@ -71,15 +72,16 @@ internal class ServerLyricsResolver(private val clockNanos: () -> Long = System:
         }
         var serverFailure: Exception? = null
         val original = try {
-            serverLyrics()
+            catalogLyrics()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             serverFailure = error
-            emptyList()
+            NPLogger.fallback(TAG, "server lyrics request failed, try online match: id=${song.id}, song=${song.name}", error)
+            ServerLyricsResult(emptyList())
         }
-        val result = if (original.any { it.text.isNotBlank() }) {
-            ServerLyricsResult(original)
+        val result = if (original.lyrics.any { it.text.isNotBlank() }) {
+            original
         } else {
             val online = match(song, preferWordTimed, matchLyrics)
             if (online?.matchedOnline != true) serverFailure?.let { throw it }
@@ -119,7 +121,8 @@ internal class ServerLyricsResolver(private val clockNanos: () -> Long = System:
             loader(request)
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            NPLogger.fallback(TAG, "online lyrics match failed: id=${song.id}, song=${song.name}", error)
             return null
         }
         val accepted = PlayerLyricsProvider.selectFirstUsableAutomaticExternalLyrics(
@@ -133,6 +136,8 @@ internal class ServerLyricsResolver(private val clockNanos: () -> Long = System:
             matchedOnline = true, neteaseSongId = accepted.neteaseSongId, matchedSource = accepted.source)
     }
 }
+
+private const val TAG = "NERI-ServerLyrics"
 
 private val sharedServerLyricsResolver = ServerLyricsResolver()
 
@@ -180,7 +185,7 @@ internal suspend fun resolveServerLyrics(
         preferWordTimed,
         PlayerLyricsProvider.currentLyricsCacheGeneration(),
         ref?.let { repository?.accounts?.profile(it.profileId)?.revision },
-        serverLyrics = { repository?.lyrics(song).orEmpty() },
+        catalogLyrics = { loadExternalCatalogLyrics(song) },
         matchLyrics = matcher::matchLyrics,
         reuseExpiredEntry = reuseExpiredEntry
     )
@@ -206,7 +211,8 @@ internal suspend fun resolveServerTranslatedLyrics(
         resolveServerLyrics(song, preferWordTimed, matcher, reuseExpiredEntry = true).translatedLyrics
     } catch (cancelled: CancellationException) {
         throw cancelled
-    } catch (_: Exception) {
+    } catch (error: Exception) {
+        NPLogger.fallback(TAG, "translated lyrics unavailable: id=${song.id}, song=${song.name}", error)
         emptyList()
     }
 }
@@ -225,7 +231,8 @@ internal suspend fun resolveServerRomanizedLyrics(
         resolveServerLyrics(song, preferWordTimed, matcher, reuseExpiredEntry = true)
     } catch (cancelled: CancellationException) {
         throw cancelled
-    } catch (_: Exception) {
+    } catch (error: Exception) {
+        NPLogger.fallback(TAG, "romanized lyrics unavailable: id=${song.id}, song=${song.name}", error)
         return emptyList()
     }
     if (resolved.romanizedLyrics.isNotEmpty() || !resolved.matchedOnline) {

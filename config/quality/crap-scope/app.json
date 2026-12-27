@@ -12,11 +12,11 @@
     "moe/ouom/neriplayer/ui/onboarding/StartupOnboardingSharedComponents.kt",
     "moe/ouom/neriplayer/ui/onboarding/StartupBackupRestoreStep.kt",
     "moe/ouom/neriplayer/ui/screen/tab/explore/ExploreSearchResultRows.kt",
+    "moe/ouom/neriplayer/ui/screen/tab/explore/BilibiliVideoSearchRow.kt",
     "moe/ouom/neriplayer/ui/screen/tab/explore/ExploreBrowseContent.kt",
     "moe/ouom/neriplayer/ui/screen/tab/explore/ExploreGlassPillSurface.kt",
     "moe/ouom/neriplayer/ui/navigation/MainTabNavigationMotion.kt",
     "moe/ouom/neriplayer/ui/screen/tab/settings/playback/SettingsPlaybackControlLayout.kt",
-    "moe/ouom/neriplayer/ui/screen/tab/settings/appearance/SettingsPersonalizationContent.kt",
     "moe/ouom/neriplayer/ui/screen/tab/settings/appearance/SettingsPersonalizationContentHome.kt",
     "moe/ouom/neriplayer/ui/screen/tab/settings/listentogether/SettingsListenTogetherController.kt",
     "moe/ouom/neriplayer/ui/screen/tab/settings/listentogether/SettingsListenTogetherDialogs.kt",
@@ -88,6 +88,11 @@
     "moe/ouom/neriplayer/ui/screen/nowplaying/lyrics/NowPlayingLyricsBackgroundStage.kt",
     "moe/ouom/neriplayer/ui/screen/nowplaying/lyrics/NowPlayingLyricsResolution.kt",
     "moe/ouom/neriplayer/ui/component/lyrics/AdvancedLyricsPreparation.kt",
+    "moe/ouom/neriplayer/ui/component/lyrics/WordAlignmentStatus.kt",
+    "moe/ouom/neriplayer/ui/screen/nowplaying/lyrics/NowPlayingWordAlignment.kt",
+    "moe/ouom/neriplayer/ui/screen/nowplaying/lyrics/LyricBehaviorPreview.kt",
+    "moe/ouom/neriplayer/ui/screen/nowplaying/lyrics/LyricOffsetRuler.kt",
+    "moe/ouom/neriplayer/ui/screen/nowplaying/lyrics/LyricSettingsPanel.kt",
     "moe/ouom/neriplayer/ui/settings/route/AppSettingsRoute.kt",
     "moe/ouom/neriplayer/ui/settings/route/AppSettingsRouteOwners.kt",
     "moe/ouom/neriplayer/ui/settings/route/AppSettingsRouteActions.kt",
@@ -118,7 +123,10 @@
     "moe/ouom/neriplayer/ui/settings/owner/AppUsbExclusiveSettingsActions.kt",
     "moe/ouom/neriplayer/core/di/player/**/*.kt",
     "moe/ouom/neriplayer/core/di/ltw/**/*.kt",
-    "moe/ouom/neriplayer/core/integration/download/**/*.kt"
+    "moe/ouom/neriplayer/core/integration/download/**/*.kt",
+    "moe/ouom/neriplayer/ui/screen/playlist/completion/SongCompletionModels.kt",
+    "moe/ouom/neriplayer/ui/screen/playlist/completion/SongCompletionPolicy.kt",
+    "moe/ouom/neriplayer/ui/screen/tab/library/lyrics/LibraryLyricSearch.kt"
   ],
   "method_scopes": [
     {
@@ -192,7 +200,7 @@
       "class": "moe.ouom.neriplayer.ui.NeriAppKt",
       "methods": [
         "NeriAppContent",
-        "NeriAppContent$lambda$24"
+        "NeriAppContent$lambda$26"
       ]
     },
     {
@@ -231,28 +239,17 @@
       "source": "moe/ouom/neriplayer/ui/screen/nowplaying/NowPlayingScreen.kt",
       "class": "moe.ouom.neriplayer.ui.screen.nowplaying.NowPlayingScreenKt",
       "methods": [
-        "NowPlayingScreen",
-        "NowPlayingImmersivePortraitLayout-EUb7tLY",
         "resolveNowPlayingCoverPagePresentation",
-        "NowPlayingScreen$lambda$157$0$2$0$1",
-        "NowPlayingScreen$lambda$157$0$2$0$1$22",
-        "NowPlayingScreen$lambda$157$0$2$0$1$23",
-        "NowPlayingScreen$lambda$157$0$2$0$1$24",
-        "NowPlayingScreen$lambda$157$0$2$0$1$25",
-        "NowPlayingScreen$lambda$157$0$2$0$1$26",
-        "NowPlayingScreen$lambda$157$0$2$0$1$27",
-        "NowPlayingScreen$lambda$157$0$2$0$1$28",
-        "NowPlayingScreen$lambda$157$0$2$0$1$29",
-        "NowPlayingScreen$lambda$157$0$2$0$1$30",
-        "NowPlayingScreen$lambda$157$0$2$0$1$24$0"
-      ]
-    },
-    {
-      "source": "moe/ouom/neriplayer/ui/screen/nowplaying/NowPlayingScreen.kt",
-      "class": "moe.ouom.neriplayer.ui.screen.nowplaying.NowPlayingScreenKt$NowPlayingImmersivePortraitLayout$1$1",
-      "methods": [
-        "measure-3p2s80s",
-        "measure_3p2s80s$lambda$0"
+        "NowPlayingScreen$lambda$152$0$2$0$1$21",
+        "NowPlayingScreen$lambda$152$0$2$0$1$22",
+        "NowPlayingScreen$lambda$152$0$2$0$1$23",
+        "NowPlayingScreen$lambda$152$0$2$0$1$24",
+        "NowPlayingScreen$lambda$152$0$2$0$1$25",
+        "NowPlayingScreen$lambda$152$0$2$0$1$26",
+        "NowPlayingScreen$lambda$152$0$2$0$1$27",
+        "NowPlayingScreen$lambda$152$0$2$0$1$28",
+        "NowPlayingScreen$lambda$152$0$2$0$1$29",
+        "NowPlayingScreen$lambda$152$0$2$0$1$23$0"
       ]
     },
     {

@@ -20,6 +20,7 @@ package moe.ouom.neriplayer.ui.screen.tab.settings.component.lyrics
  * If not, see <https://www.gnu.org/licenses/>.
  */
 
+import moe.ouom.neriplayer.ui.settings.LocalSettingsHighlight
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Column
@@ -37,7 +38,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -60,6 +60,7 @@ import moe.ouom.neriplayer.ui.screen.tab.settings.miuix.MiuixSettingsDialog
 import moe.ouom.neriplayer.ui.screen.tab.settings.miuix.MiuixSettingsSwitch
 import moe.ouom.neriplayer.ui.screen.tab.settings.miuix.MiuixSettingsTextButton
 import moe.ouom.neriplayer.ui.screen.tab.settings.page.settingsHighlightTarget
+import moe.ouom.neriplayer.ui.util.rememberStorageSafeScope
 
 /**
  * 来源偏好卡片里的 CC 字幕二级折叠菜单。
@@ -68,12 +69,9 @@ import moe.ouom.neriplayer.ui.screen.tab.settings.page.settingsHighlightTarget
  */
 @Composable
 internal fun SettingsBiliCcSubtitleGroup(
-    repository: SettingsRepository,
-    highlightTargetId: String? = null,
-    highlightPulse: Int = 0,
-    onHighlightFinished: (() -> Unit)? = null
+    repository: SettingsRepository
 ) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberStorageSafeScope()
     val enabled by repository.biliCcSubtitleLyricsEnabledFlow.collectAsState(initial = true)
     val language by repository.biliCcSubtitleLanguageFlow.collectAsState(
         initial = BILI_SUBTITLE_LANGUAGE_AUTO
@@ -95,8 +93,9 @@ internal fun SettingsBiliCcSubtitleGroup(
         )
     }
 
-    LaunchedEffect(highlightTargetId, highlightPulse) {
-        if (highlightTargetId in groupTargets) expanded = true
+    val highlight = LocalSettingsHighlight.current
+    LaunchedEffect(highlight.targetId, highlight.pulse) {
+        if (highlight.targetId in groupTargets) expanded = true
     }
     val arrowRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
@@ -105,12 +104,7 @@ internal fun SettingsBiliCcSubtitleGroup(
 
     ListItem(
         modifier = Modifier
-            .settingsHighlightTarget(
-                targetId = switchTarget,
-                highlightTargetId = highlightTargetId,
-                highlightPulse = highlightPulse,
-                onHighlightFinished = onHighlightFinished
-            )
+            .settingsHighlightTarget(switchTarget)
             .settingsItemClickable { expanded = !expanded },
         leadingContent = {
             Icon(
@@ -158,9 +152,6 @@ internal fun SettingsBiliCcSubtitleGroup(
                         }
                     )
                 },
-                highlightTargetId = highlightTargetId,
-                highlightPulse = highlightPulse,
-                onHighlightFinished = onHighlightFinished,
                 onClick = {
                     scope.launch { repository.setBiliCcSubtitleLyricsEnabled(!enabled) }
                 }
@@ -179,9 +170,6 @@ internal fun SettingsBiliCcSubtitleGroup(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 },
-                highlightTargetId = highlightTargetId,
-                highlightPulse = highlightPulse,
-                onHighlightFinished = onHighlightFinished,
                 onClick = { showTrackDialog = true }
             )
 
@@ -197,9 +185,6 @@ internal fun SettingsBiliCcSubtitleGroup(
                         }
                     )
                 },
-                highlightTargetId = highlightTargetId,
-                highlightPulse = highlightPulse,
-                onHighlightFinished = onHighlightFinished,
                 onClick = {
                     scope.launch { repository.setBiliCcSubtitleAiOnlyEnabled(!aiOnlyEnabled) }
                 }

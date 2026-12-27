@@ -7,6 +7,7 @@ import java.io.IOException
 import java.lang.reflect.Type
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import moe.ouom.neriplayer.common.logging.logFailure
 import moe.ouom.neriplayer.data.model.playback.PersistedPlaybackState
 import moe.ouom.neriplayer.data.model.playback.PersistedState
 import moe.ouom.neriplayer.core.player.persistence.withPlaybackState
@@ -35,7 +36,7 @@ internal class PlaybackQueueLegacyStore(
                 this,
                 PersistedPlaybackState::class.java
             )
-        }?.getOrNull()
+        }?.logFailure("NERI-PlayerManager") { "legacy playback state is unreadable, position and mode will be lost" }?.getOrNull()
         return playbackState?.let(legacyData::withPlaybackState) ?: legacyData
     }
 
@@ -78,6 +79,7 @@ internal suspend fun persistPlaybackQueueWithRoomFallback(
     legacyStore: PlaybackQueueLegacyStore,
     queueState: PersistedState?,
     playbackState: PersistedPlaybackState,
+    shuffleRestoreIndex: Int?,
     shouldWriteQueueState: Boolean,
     shouldWritePlaybackState: Boolean,
     onRoomFailure: (Throwable) -> Unit = {},
@@ -100,7 +102,7 @@ internal suspend fun persistPlaybackQueueWithRoomFallback(
             roomStore.replaceSnapshot(resolvedQueueState, now)
         }
         if (shouldWritePlaybackState && !shouldWriteQueueState) {
-            roomStore.updatePlaybackState(playbackState, now)
+            roomStore.updatePlaybackState(playbackState, shuffleRestoreIndex, now)
         }
         currentCoroutineContext().ensureActive()
         // 回切成功后清除旧 JSON，避免相同时间戳或时钟回拨让旧快照再次胜出

@@ -29,7 +29,7 @@ fun refresh() {
 - Tickets are distinguished by object identity, never reuse numbers, and are not serialized to disk or the network.
 - Ticket reads are visible across threads, but checking `isCurrent` and then writing state is not atomic. State commits must stay on the main thread or under a lock.
 - The helper only checks generations. It does not cancel coroutines, deduplicate requests, or commit state.
-- Use `SongMetadataRequestCoordinator` for per-song grouping and manual priority, and `ManualSearchRequestCoordinator` for search deduplication.
+- Use `ManualSearchRequestCoordinator` for search deduplication.
 
 For call sites, see [`CommentViewModel`](../app/src/main/java/moe/ouom/neriplayer/ui/viewmodel/CommentViewModel.kt) and [`NowPlayingViewModel`](../app/src/main/java/moe/ouom/neriplayer/ui/viewmodel/NowPlayingViewModel.kt).
 
@@ -127,10 +127,11 @@ To add a condition:
 2. Return the reason through `pcmAudioRequirements`.
 3. Add a test for that reason.
 
-Existing reasons include `AUDIO_EFFECTS` and `OFFLOAD_STALL_FALLBACK`:
+Existing reasons include `AUDIO_EFFECTS`, `OFFLOAD_STALL_FALLBACK` and `COMPATIBLE_PLAYBACK`:
 
 - `AUDIO_EFFECTS`: the caller passes `audioEffectsActive` to say whether effects actually take effect.
 - `OFFLOAD_STALL_FALLBACK`: keeps PCM active after a silent offload recovery in the current playback session. Recomputing from user settings alone must not clear it.
+- `COMPATIBLE_PLAYBACK`: keeps PCM active while the user has compatible playback on. AAC, MP3, Opus and Vorbis are decoded by the bundled FFmpeg at the same time.
 
 ## JSON object array mapping
 

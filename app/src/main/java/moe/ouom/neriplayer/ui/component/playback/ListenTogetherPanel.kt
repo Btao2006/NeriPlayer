@@ -31,8 +31,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import moe.ouom.neriplayer.common.R as CoreR
 import moe.ouom.neriplayer.core.di.AppContainer
 import moe.ouom.neriplayer.core.player.PlayerManager
-import moe.ouom.neriplayer.data.model.server.isServerSong
-import moe.ouom.neriplayer.ui.component.common.CleanSegmentedTabs
+import moe.ouom.neriplayer.data.model.extension.isExternalCatalogSong
+import moe.ouom.neriplayer.ui.component.common.NeriSegmentedTabs
 import moe.ouom.neriplayer.ui.component.playback.lan.LanRoomPanel
 import moe.ouom.neriplayer.ui.screen.debug.ListenTogetherRoomPanel
 import moe.ouom.neriplayer.ui.theme.NeriMotion
@@ -83,7 +83,7 @@ internal fun ListenTogetherPanel(
         initialTab = initialTab,
         modifier = modifier,
         cloudContent = {
-            if (currentSong?.isServerSong() == true && cloudState.roomId.isNullOrBlank()) {
+            if (currentSong?.isExternalCatalogSong() == true && cloudState.roomId.isNullOrBlank()) {
                 Text(
                     text = stringResource(CoreR.string.server_listen_together_unavailable),
                     modifier = Modifier.padding(16.dp),
@@ -128,7 +128,7 @@ internal fun ListenTogetherTabs(
         requestedTab?.let { selectedTab = it }
     }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        CleanSegmentedTabs(
+        NeriSegmentedTabs(
             labels = listOf(
                 stringResource(CoreR.string.listen_together_tab_cloud),
                 stringResource(CoreR.string.listen_together_tab_lan)

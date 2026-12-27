@@ -73,9 +73,7 @@ class SettingsHomeCardInternationalizationTest {
                         homeStartAvailable = true,
                         state = AppHomeCardsSettingsState(true, true, true, true, checked),
                         actions = actions,
-                        highlightTargetId = null,
-                        highlightPulse = 0,
-                        onHighlightFinished = null
+                        mods = HomeModSettings()
                     )
                 }
             }

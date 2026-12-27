@@ -1,10 +1,15 @@
 package moe.ouom.neriplayer.ui.screen.playlist.sort
 
 import moe.ouom.neriplayer.ui.screen.playlist.PlaylistSegmentedToggle
+import moe.ouom.neriplayer.ui.screen.playlist.PlaylistSortAction
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.getValue
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.animateColorAsState
@@ -32,9 +37,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.outlined.Album
+import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DragHandle
+import androidx.compose.material.icons.outlined.FormatListNumbered
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Person
@@ -72,6 +79,7 @@ import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import moe.ouom.neriplayer.data.local.library.localSongFileName
 import moe.ouom.neriplayer.data.local.playlist.sort.PlaylistOrderMatch
 import moe.ouom.neriplayer.R as AppR
 import moe.ouom.neriplayer.data.model.SongItem
@@ -82,6 +90,7 @@ import moe.ouom.neriplayer.ui.component.sheet.bottomSheetScrollGuard
 import moe.ouom.neriplayer.ui.feedback.launchOrShowUnavailable
 import moe.ouom.neriplayer.ui.haptic.HapticTextButton
 import moe.ouom.neriplayer.ui.haptic.performHapticFeedback
+import moe.ouom.neriplayer.ui.theme.NeriMotion.spring
 import moe.ouom.neriplayer.util.format.formatTotalDuration
 
 @StringRes
@@ -90,6 +99,8 @@ internal fun LocalPlaylistSortField.labelRes(): Int = when (this) {
     LocalPlaylistSortField.TITLE -> AppR.string.playlist_sort_field_title
     LocalPlaylistSortField.ARTIST -> AppR.string.playlist_sort_field_artist
     LocalPlaylistSortField.ALBUM -> AppR.string.playlist_sort_field_album
+    LocalPlaylistSortField.TRACK_NUMBER -> AppR.string.playlist_sort_field_track_number
+    LocalPlaylistSortField.FILE_NAME -> AppR.string.playlist_sort_field_file_name
     LocalPlaylistSortField.DURATION -> AppR.string.playlist_sort_field_duration
     LocalPlaylistSortField.DATE_ADDED -> AppR.string.playlist_sort_field_date_added
     LocalPlaylistSortField.PLAY_COUNT -> AppR.string.playlist_sort_field_play_count
@@ -100,9 +111,10 @@ internal fun LocalPlaylistSortField.labelRes(): Int = when (this) {
 /** 方向文案跟着字段变化，"最多在前"比"降序"更容易理解 */
 @StringRes
 internal fun LocalPlaylistSortField.directionLabelRes(descending: Boolean): Int = when (this) {
-    LocalPlaylistSortField.CUSTOM ->
+    LocalPlaylistSortField.CUSTOM, LocalPlaylistSortField.TRACK_NUMBER ->
         if (descending) AppR.string.playlist_sort_direction_custom_desc else AppR.string.playlist_sort_direction_custom_asc
-    LocalPlaylistSortField.TITLE, LocalPlaylistSortField.ARTIST, LocalPlaylistSortField.ALBUM ->
+    LocalPlaylistSortField.TITLE, LocalPlaylistSortField.ARTIST, LocalPlaylistSortField.ALBUM,
+    LocalPlaylistSortField.FILE_NAME ->
         if (descending) AppR.string.playlist_sort_direction_text_desc else AppR.string.playlist_sort_direction_text_asc
     LocalPlaylistSortField.DURATION ->
         if (descending) AppR.string.playlist_sort_direction_duration_desc else AppR.string.playlist_sort_direction_duration_asc
@@ -119,6 +131,8 @@ private fun LocalPlaylistSortField.icon(): ImageVector = when (this) {
     LocalPlaylistSortField.TITLE -> Icons.Outlined.SortByAlpha
     LocalPlaylistSortField.ARTIST -> Icons.Outlined.Person
     LocalPlaylistSortField.ALBUM -> Icons.Outlined.Album
+    LocalPlaylistSortField.TRACK_NUMBER -> Icons.Outlined.FormatListNumbered
+    LocalPlaylistSortField.FILE_NAME -> Icons.Outlined.AudioFile
     LocalPlaylistSortField.DURATION -> Icons.Outlined.Timer
     LocalPlaylistSortField.DATE_ADDED -> Icons.Outlined.CalendarToday
     LocalPlaylistSortField.PLAY_COUNT -> Icons.Outlined.Replay
@@ -126,10 +140,11 @@ private fun LocalPlaylistSortField.icon(): ImageVector = when (this) {
     LocalPlaylistSortField.LAST_PLAYED -> Icons.Outlined.History
 }
 
-private val SongInfoFields = listOf(
+internal val PlaylistSongInfoFields = listOf(
     LocalPlaylistSortField.TITLE,
     LocalPlaylistSortField.ARTIST,
     LocalPlaylistSortField.ALBUM,
+    LocalPlaylistSortField.TRACK_NUMBER,
     LocalPlaylistSortField.DURATION,
     LocalPlaylistSortField.DATE_ADDED
 )
@@ -164,7 +179,9 @@ internal fun localPlaylistSortHint(
         LocalPlaylistSortField.TITLE,
         LocalPlaylistSortField.ARTIST,
         LocalPlaylistSortField.DURATION -> null
-        LocalPlaylistSortField.ALBUM -> albumOf(song).takeIf { it.isNotBlank() }
+        LocalPlaylistSortField.ALBUM,
+        LocalPlaylistSortField.TRACK_NUMBER -> albumOf(song).takeIf { it.isNotBlank() }
+        LocalPlaylistSortField.FILE_NAME -> localSongFileName(song)
         LocalPlaylistSortField.DATE_ADDED -> song.playlistAddedAtMs().takeIf { it > 0L }?.let {
             DateUtils.formatDateTime(context, it, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_NUMERIC_DATE)
         }
@@ -194,7 +211,8 @@ internal fun LocalPlaylistSortStatusChip(
     order: LocalPlaylistSortOrder,
     onClick: () -> Unit,
     onReset: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    resetDescription: String = stringResource(AppR.string.playlist_sort_reset)
 ) {
     val context = LocalContext.current
     val accent = playlistReadableAccentColor()
@@ -225,7 +243,6 @@ internal fun LocalPlaylistSortStatusChip(
             Spacer(Modifier.width(6.dp))
             Text(label, style = MaterialTheme.typography.labelLarge, color = accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        val resetDescription = stringResource(AppR.string.playlist_sort_reset)
         Icon(
             imageVector = Icons.Outlined.Close,
             contentDescription = null,
@@ -243,16 +260,49 @@ internal fun LocalPlaylistSortStatusChip(
     }
 }
 
+/** 播放栏加上排序入口；按钮高亮和下面的提示条都表示现在不是 [defaultOrder] */
+@Composable
+internal fun PlaylistSortablePlaybackBar(
+    order: LocalPlaylistSortOrder,
+    defaultOrder: LocalPlaylistSortOrder,
+    onOpenSheet: () -> Unit,
+    onReset: () -> Unit,
+    resetDescription: String = stringResource(AppR.string.playlist_sort_reset),
+    playbackActions: @Composable (PlaylistSortAction) -> Unit
+) {
+    val label = stringResource(
+        AppR.string.playlist_sort_chip_label,
+        stringResource(order.field.labelRes()),
+        stringResource(order.field.directionLabelRes(order.descending))
+    )
+    Column {
+        playbackActions(
+            PlaylistSortAction(
+                contentDescription = stringResource(AppR.string.playlist_sort_content_description, label),
+                active = order != defaultOrder,
+                onClick = onOpenSheet
+            )
+        )
+        AnimatedVisibility(
+            visible = order != defaultOrder,
+            enter = fadeIn(tween(160)) + expandVertically(tween(200)),
+            exit = fadeOut(tween(120)) + shrinkVertically(tween(180))
+        ) {
+            LocalPlaylistSortStatusChip(order, onClick = onOpenSheet, onReset = onReset, resetDescription = resetDescription)
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LocalPlaylistSortSheet(
     sort: LocalPlaylistSortBinding,
     songs: List<SongItem>,
     canOrganize: Boolean,
-    onDismissRequest: () -> Unit
+    onDismissRequest: () -> Unit,
+    songInfoFields: List<LocalPlaylistSortField> = PlaylistSongInfoFields
 ) {
     val order = sort.order
-    val statsLoading = !sort.statsReady
     val onOrderChange = sort.onOrderChange
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -318,7 +368,7 @@ internal fun LocalPlaylistSortSheet(
                     select(LocalPlaylistSortField.CUSTOM)
                 }
                 SortSectionLabel(stringResource(AppR.string.playlist_sort_section_song))
-                SortFieldGrid(SongInfoFields, order.field, ::select)
+                SortFieldGrid(songInfoFields, order.field, ::select)
                 SortSectionLabel(stringResource(AppR.string.playlist_sort_section_stats))
                 SortFieldGrid(PlayStatsFields, order.field, ::select)
             }
@@ -335,10 +385,10 @@ internal fun LocalPlaylistSortSheet(
                 icon = Icons.Outlined.Save,
                 title = stringResource(AppR.string.playlist_sort_save_custom),
                 summary = stringResource(
-                    if (statsLoading) AppR.string.playlist_sort_save_waiting_stats
+                    if (!sort.saveReady && order.field.usesPlaybackStats) AppR.string.playlist_sort_save_waiting_stats
                     else AppR.string.playlist_sort_save_custom_summary
                 ),
-                enabled = canOrganize && !order.isCustomOrder && !statsLoading,
+                enabled = canOrganize && !order.isCustomOrder && sort.saveReady,
                 onClick = { dismissThen(sort.onSaveAsCustomOrder) }
             )
 

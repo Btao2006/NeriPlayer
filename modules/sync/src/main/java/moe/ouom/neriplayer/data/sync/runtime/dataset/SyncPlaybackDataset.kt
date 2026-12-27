@@ -4,6 +4,7 @@ import moe.ouom.neriplayer.data.model.sync.SyncData
 import moe.ouom.neriplayer.data.model.sync.SyncPlaybackStatBucket
 import moe.ouom.neriplayer.data.model.sync.SyncResult
 import moe.ouom.neriplayer.data.model.sync.SyncTrackStat
+import moe.ouom.neriplayer.data.model.sync.forPublication
 import java.io.Closeable
 
 const val SYNC_PLAYBACK_PAGE_RECORDS = 256
@@ -31,7 +32,10 @@ class SyncDataset(
     val data: SyncData,
     val playback: SyncPlaybackSource,
     val capturedPlaybackRevision: Long? = null,
-    val playbackMatchesCaptured: Boolean = false
+    /** 收听统计和截取时一样，不必再写回本地 */
+    val playbackMatchesCaptured: Boolean = false,
+    /** 里面有这台设备还没有的情绪。统计没变时也可能有 */
+    val playbackOffersMoods: Boolean = !playbackMatchesCaptured
 ) : Closeable {
     init {
         require(data.playbackStats.isEmpty()) { "Playback tracks must use the disk dataset" }
@@ -47,7 +51,17 @@ data class SyncDatasetRemoteSnapshot<TVersion>(
     val requiresMigrationUpload: Boolean = false
 )
 
-data class SyncDatasetMergeResult(val dataset: SyncDataset, val syncResult: SyncResult)
+data class SyncDatasetMergeResult(val dataset: SyncDataset, val syncResult: SyncResult) {
+    // 上传和变更检测共用同一视图，播放数据仍由本地应用使用的 dataset 负责释放
+    internal val publication: SyncDataset = publicationView()
+
+    private fun publicationView(): SyncDataset {
+        val data = syncResult.forPublication(dataset.data)
+        if (data === dataset.data) return dataset
+        return SyncDataset(data, dataset.playback,
+            dataset.capturedPlaybackRevision, dataset.playbackMatchesCaptured, dataset.playbackOffersMoods)
+    }
+}
 
 interface SyncPlaybackDatasetStore {
     fun newSink(): SyncPlaybackSink

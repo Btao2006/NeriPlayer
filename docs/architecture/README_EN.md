@@ -8,11 +8,12 @@ A single entry page for maintainers and AI agents: where a change goes, which ch
 | --- | --- |
 | Module dependencies (generated) | [module-graph.md](./module-graph.md) |
 | Module responsibilities, dependency rules, ownership | [Implementation notes · Module layout](../implementation_EN.md#module-layout) |
-| Standard recipes for platforms, settings, USB, sync | [Contribution guide · Extension Paths](../../CONTRIBUTING_EN.md#extension-paths) |
+| Standard recipes for existing platforms, settings, USB, sync | [Contribution guide · Extension Paths](../../CONTRIBUTING_EN.md#extension-paths) |
 | Gate definitions and commands | [Quality checks](../../tools_pub/quality/README_EN.md) |
 | Clear-downloads stages and invariants | [Download runtime README](../../modules/download/runtime/README.md) |
 | `PlayerManager` owner map and conventions | [PlayerManager and its owners](./player-manager_EN.md) |
 | `GlobalDownloadManager` owner map and conventions | [GlobalDownloadManager and its owners](./global-download-manager_EN.md) |
+| Design, security boundary and measured cost of the mod system | [Mod system](./mod-system_EN.md) |
 | Maintainability score, audit findings and split roadmap | [Maintainability score](./maintainability_EN.md) |
 
 ## 1. Where changes go
@@ -84,6 +85,6 @@ Native, DSP and Worker commands are listed under "Pre-submit checks" in the cont
 
 ## 5. Environment
 
-- Only the `np-submodule/accompanist-lyrics-core` and `accompanist-lyrics-ui` submodules take part in the build.
+- The `np-submodule/NeriPlayer-Core`, `accompanist-lyrics-core` and `accompanist-lyrics-ui` submodules take part in the build.
 - Command-line builds need `ANDROID_HOME`; run the full suite on JDK 21 with a discoverable JDK 17.
 - Gradle paths drop the `modules/` prefix: `modules/playback/runtime` is `:playback:runtime`.

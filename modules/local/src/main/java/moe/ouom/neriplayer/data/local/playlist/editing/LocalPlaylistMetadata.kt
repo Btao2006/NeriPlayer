@@ -13,6 +13,8 @@ import moe.ouom.neriplayer.data.identity.sameIdentityAs
 import moe.ouom.neriplayer.data.local.audioimport.hydrateLocalSongCoverMetadataResult
 import moe.ouom.neriplayer.data.local.audioimport.hydrateLocalSongDurationMetadata
 import moe.ouom.neriplayer.data.local.audioimport.hydrateLocalSongMetadata
+import moe.ouom.neriplayer.data.local.audioimport.withEditsSince
+import moe.ouom.neriplayer.data.local.audioimport.withMatchedLyricsOf
 import moe.ouom.neriplayer.data.local.audioimport.hydrateLocalSongTextMetadata
 import moe.ouom.neriplayer.data.local.audioimport.hydrateScannedSongRawIdentity
 import moe.ouom.neriplayer.data.local.media.LocalSongSupport
@@ -28,6 +30,7 @@ import moe.ouom.neriplayer.data.local.playlist.persistence.LocalPlaylistPublicat
 import moe.ouom.neriplayer.data.local.playlist.system.FavoritesPlaylist
 import moe.ouom.neriplayer.data.local.playlist.system.LocalFilesPlaylist
 import moe.ouom.neriplayer.data.model.SongItem
+import moe.ouom.neriplayer.data.model.extension.SongLabels
 import moe.ouom.neriplayer.data.model.music.MusicPlatform
 import moe.ouom.neriplayer.data.model.playlist.DISPLAY_ORDER_SONG_ORDER_VERSION
 import moe.ouom.neriplayer.data.model.playlist.LocalPlaylist
@@ -41,6 +44,7 @@ import moe.ouom.neriplayer.data.sync.store.github.SecureTokenStorage
 import moe.ouom.neriplayer.lyrics.offset.rebaseLyricUserOffsetMs
 import moe.ouom.neriplayer.lyrics.offset.shouldRebaseLyricOffsetForSource
 
+private const val TAG = "LocalPlaylistRepo"
 private const val LOCAL_METADATA_HYDRATE_BATCH_SIZE = 48
 private const val LOCAL_METADATA_REFRESH_BATCH_SIZE = 48
 private const val LOCAL_METADATA_REFRESH_PARALLELISM = 4
@@ -87,6 +91,7 @@ internal class LocalPlaylistMetadata(
                                     originalSong = originalSong,
                                     newSongInfo =
                                         hydrateLocalSongMetadata(context, originalSong)
+                                            .withMatchedLyricsOf(originalSong)
                                 )
                                 includeLyricContents -> SongMetadataUpdate(
                                     originalSong = originalSong,
@@ -186,50 +191,24 @@ internal class LocalPlaylistMetadata(
         }
     }
 
-    suspend fun updateSongMetadata(
-        originalSong: SongItem,
-        newSongInfo: SongItem,
-        triggerSync: Boolean = false
-    ) {
+    /** 每一对是改之前和改之后的样子 */
+    suspend fun updateSongsMetadata(updates: List<Pair<SongItem, SongItem>>, triggerSync: Boolean) {
         withContext(Dispatchers.IO) {
-            recordLyricSyncState(newSongInfo)
+            recordLyricSyncStates(updates.map { it.second })
             bootstrap.commitPlaylistMutation {
                 val now = System.currentTimeMillis()
-                val modifiedAt = if (triggerSync) now else null
                 var changed = false
                 var syncMutation = LocalPlaylistSyncMutation()
                 val updated = state.playlists.value.map { playlist ->
-                    val songIndex = playlist.songs.indexOfFirst { it.sameIdentityAs(originalSong) }
-                    if (songIndex == -1) {
-                        playlist
-                    } else {
-                        val currentSong = playlist.songs[songIndex]
-                        val metadataUpdate = prepareFavoriteMetadataMembership(
-                            playlist = playlist,
-                            currentSong = currentSong,
-                            mergedSong = mergeSongMetadataForPersistence(currentSong, newSongInfo),
-                            triggerSync = triggerSync,
-                            now = now
-                        )
-                        val mergedSongInfo = metadataUpdate.song
-                        if (currentSong == mergedSongInfo) {
-                            return@map playlist
-                        }
-                        syncMutation += metadataUpdate.syncMutation
-                        saveCoverMapping(context, mergedSongInfo)
-                        val songs = playlist.songs.toMutableList()
-                        songs[songIndex] = mergedSongInfo
-                        changed = true
-                        playlist.copy(
-                            songs = songs,
-                            modifiedAt = if (!metadataUpdate.syncMutation.isEmpty) now else {
-                                modifiedAt ?: playlist.modifiedAt
-                            },
-                            songOrderVersion = DISPLAY_ORDER_SONG_ORDER_VERSION
-                        )
-                    }
+                    val edited = withSongsUpdated(playlist, updates, triggerSync, now) ?: return@map playlist
+                    changed = true
+                    syncMutation += edited.syncMutation
+                    edited.playlist
                 }
                 if (!changed) {
+                    if (triggerSync) {
+                        NPLogger.d(TAG, "Edited song info matches no playlist entry or is unchanged: songs=${updates.map { it.first.id }}")
+                    }
                     return@commitPlaylistMutation
                 }
                 // 普通自动补全不唤醒同步，首次建立收藏关联由同批成员变更推进同步
@@ -243,34 +222,60 @@ internal class LocalPlaylistMetadata(
         }
     }
 
-    suspend fun recordLyricSyncState(song: SongItem) {
-        if (song.lyricSyncEdited == null || song.lyricSyncRevision <= 0L) return
-        withContext(Dispatchers.IO) {
-            SyncSong.fromSongItemOrNull(song, context)
-                ?.let(syncStorage::recordLyricOverride)
-        }
-    }
+    private class EditedPlaylist(val playlist: LocalPlaylist, val syncMutation: LocalPlaylistSyncMutation)
 
-    suspend fun nextUserLyricSyncRevision(song: SongItem): Long = withContext(Dispatchers.IO) {
-        val syncSong = SyncSong.fromSongItemOrNull(song, context)
-        val knownRevision = if (syncSong == null) 0L else {
-            val key = syncSong.stableKey()
-            syncStorage.getLyricOverrides().firstOrNull { it.stableKey() == key }?.lyricSyncRevision ?: 0L
+    /** 这个歌单里没有这些歌，或者改完还是一样时返回 null */
+    private fun withSongsUpdated(
+        playlist: LocalPlaylist,
+        updates: List<Pair<SongItem, SongItem>>,
+        triggerSync: Boolean,
+        now: Long
+    ): EditedPlaylist? {
+        val positions = SongPositions(playlist.songs)
+        val songs = playlist.songs.toMutableList()
+        var changed = false
+        var syncMutation = LocalPlaylistSyncMutation()
+        for ((originalSong, newSongInfo) in updates) {
+            val position = positions.of(originalSong) ?: continue
+            val currentSong = songs[position]
+            val update = prepareFavoriteMetadataMembership(
+                playlist = playlist,
+                currentSong = currentSong,
+                mergedSong = mergeSongMetadataForPersistence(currentSong, SongLabels.original(newSongInfo)),
+                triggerSync = triggerSync,
+                now = now
+            )
+            if (currentSong == update.song) continue
+            changed = true
+            syncMutation += update.syncMutation
+            saveCoverMapping(context, update.song)
+            songs[position] = update.song
         }
-        nextLyricSyncRevision(maxOf(song.lyricSyncRevision, knownRevision), System.currentTimeMillis())
-    }
-
-    suspend fun updateSongMetadata(
-        songId: Long,
-        albumIdentifier: String,
-        newSongInfo: SongItem,
-        triggerSync: Boolean = false
-    ) {
-        updateSongMetadata(
-            originalSong = newSongInfo.copy(id = songId, album = albumIdentifier),
-            newSongInfo = newSongInfo,
-            triggerSync = triggerSync
+        if (!changed) return null
+        val edited = playlist.copy(
+            songs = songs,
+            modifiedAt = if (triggerSync || !syncMutation.isEmpty) now else playlist.modifiedAt,
+            songOrderVersion = DISPLAY_ORDER_SONG_ORDER_VERSION
         )
+        return EditedPlaylist(edited, syncMutation)
+    }
+
+    suspend fun recordLyricSyncStates(songs: List<SongItem>) {
+        val edited = songs.filter { it.lyricSyncEdited != null && it.lyricSyncRevision > 0L }
+        if (edited.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            val records = edited.mapNotNull { SyncSong.fromSongItemOrNull(SongLabels.original(it), context) }
+            if (records.isNotEmpty()) syncStorage.recordLyricOverrides(records)
+        }
+    }
+
+    suspend fun nextUserLyricSyncRevisions(songs: List<SongItem>): List<Long> = withContext(Dispatchers.IO) {
+        val keys = songs.map { SyncSong.fromSongItemOrNull(it, context)?.stableKey() }
+        val known = if (keys.all { it == null }) emptyMap() else {
+            syncStorage.getLyricOverrides().associate { it.stableKey() to it.lyricSyncRevision }
+        }
+        val now = System.currentTimeMillis()
+        songs.zip(keys) { song, key -> nextLyricSyncRevision(maxOf(song.lyricSyncRevision, known[key] ?: 0L), now) }
     }
 
     suspend fun rebaseLyricOffsetsForSource(
@@ -402,7 +407,7 @@ internal class LocalPlaylistMetadata(
                         currentSong = currentSong,
                         mergedSong = mergeSongMetadataForPersistence(
                             currentSong = currentSong,
-                            newSongInfo = update.newSongInfo,
+                            newSongInfo = update.newSongInfo.withEditsSince(update.originalSong, currentSong),
                             clearCoverUrl = update.clearCoverUrl,
                             clearOriginalCoverUrl = update.clearOriginalCoverUrl
                         ),
@@ -615,7 +620,8 @@ internal fun mergeSongMetadataForPersistence(
         sourceStableKey = currentSong.sourceStableKey,
         explicitLocalSourceReference = currentExplicitReference,
         streamUrl = currentSong.streamUrl,
-        neteaseArtists = currentSong.neteaseArtists
+        neteaseArtists = currentSong.neteaseArtists,
+        modInfo = currentSong.modInfo
     )
 }
 

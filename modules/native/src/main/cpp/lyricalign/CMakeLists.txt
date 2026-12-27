@@ -1,0 +1,3 @@
+add_library(neri_lyricalign_android OBJECT neri_lyricalign_jni.cpp)
+neri_configure_owned_native_target(neri_lyricalign_android)
+target_link_libraries(neri_lyricalign_android PRIVATE neri_lyricalign_core)

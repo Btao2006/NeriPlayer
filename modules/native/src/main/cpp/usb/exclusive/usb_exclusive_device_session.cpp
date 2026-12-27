@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "usb/control/usb_sample_rate_readback.h"
+#include "usb/exclusive/usb_exclusive_bus_speed_probe.h"
 #include "usb/exclusive/usb_streaming_interface_lifecycle.h"
 #include "usb/feedback/usb_feedback_rate_math.h"
 
@@ -57,18 +58,19 @@ namespace {
 
 using neri::usb::control::SampleRateReadback;
 
-void acceptSampleRateReadback(
+bool finishSampleRateReadback(
     SampleRateReadback readback,
     int requestedRate,
     int reportedRate,
     int attempt,
     int* negotiatedSampleRate,
-    std::string* status
+    std::string* status,
+    std::string* error
 ) {
     if (readback == SampleRateReadback::Verified) {
         *negotiatedSampleRate = reportedRate;
         *status = attempt == 0 ? "set_cur_verified" : "set_cur_verified_after_settle";
-        return;
+        return true;
     }
     LOGW(
         "sample rate readback differs: requested=%d reported=%d attempts=%d",
@@ -76,8 +78,16 @@ void acceptSampleRateReadback(
         reportedRate,
         attempt + 1
     );
-    *negotiatedSampleRate = requestedRate;
-    *status = "set_cur_unverified_readback=" + std::to_string(reportedRate);
+    *negotiatedSampleRate = 0;
+    if (readback == SampleRateReadback::AcceptUnverified) {
+        *status = "set_cur_unverified_readback=" + std::to_string(reportedRate);
+        return true;
+    }
+    if (error != nullptr) {
+        *error = "sample_rate_readback_mismatch_requested=" + std::to_string(requestedRate) +
+            "/actual=" + std::to_string(reportedRate);
+    }
+    return false;
 }
 
 void waitForClockSettle(int attempt) {
@@ -188,11 +198,12 @@ bool negotiateUac1SampleRate(
             waitForClockSettle(attempt);
             continue;
         }
-        acceptSampleRateReadback(readback, sampleRate, verifiedRate, attempt, negotiatedSampleRate, status);
-        return true;
+        return finishSampleRateReadback(
+            readback, sampleRate, verifiedRate, attempt, negotiatedSampleRate, status, error
+        );
     }
 
-    *negotiatedSampleRate = sampleRate;
+    *negotiatedSampleRate = 0;
     *status = getResult < 0
         ? std::string("set_cur_unverified:") + libusbErrName(getResult)
         : "set_cur_unverified_short_get";
@@ -415,8 +426,9 @@ bool negotiateUac2SampleRate(
             waitForClockSettle(attempt);
             continue;
         }
-        acceptSampleRateReadback(readback, sampleRate, verifiedRate, attempt, negotiatedSampleRate, status);
-        return true;
+        return finishSampleRateReadback(
+            readback, sampleRate, verifiedRate, attempt, negotiatedSampleRate, status, error
+        );
     }
 
     if (getStatus.find("LIBUSB_ERROR_NO_DEVICE") != std::string::npos) {
@@ -425,7 +437,7 @@ bool negotiateUac2SampleRate(
         }
         return false;
     }
-    *negotiatedSampleRate = sampleRate;
+    *negotiatedSampleRate = 0;
     *status = "set_cur_unverified:" + getStatus;
     return true;
 }
@@ -599,6 +611,9 @@ bool activateStreamingAlternate(
     }
 
     std::lock_guard<std::mutex> transitionGuard(g_usbInterfaceTransitionLock);
+    // 重新激活可能改变时钟，上次打开时的回读不能作为本次传输的依据
+    handle->device.negotiatedSampleRate = 0;
+    handle->device.sampleRateControlStatus = "activation_unverified";
     if (handle->device.streamingAlternateActive) {
         const int idleRc = setStreamingAlternateLocked(
             handle,
@@ -663,6 +678,22 @@ bool reconfigureOpenedPlayerPcmOutput(
         }
         return false;
     }
+    // 事件循环因停顿或错误自行退出时 running 已是 false，但等时传输、事件线程和反馈 URB
+    // 可能还没回收；先走完整停止流程，再切换接口和传输计划
+    if (streamResourcesPending(handle) && !stopStreamingInternal(handle)) {
+        if (error != nullptr) {
+            *error = "reconfigure_stream_not_drained";
+        }
+        return false;
+    }
+    // 排空期间最后一个传输可能回报 NO_DEVICE，拔出通知也可能刚好落在这里；
+    // 设备已离线就不再对这个句柄发接口或时钟请求
+    if (!handle->recovery.deviceOnline.load() || handle->recovery.closing.load()) {
+        if (error != nullptr) {
+            *error = "reconfigure_device_offline_after_drain";
+        }
+        return false;
+    }
     if (sampleRate <= 0 || channelCount <= 0 || bitsPerSample <= 0 || subslotBytes <= 0 ||
         bitsPerSample > subslotBytes * 8) {
         if (error != nullptr) {
@@ -723,6 +754,8 @@ bool reconfigureOpenedPlayerPcmOutput(
         }
     }
 
+    handle->device.negotiatedSampleRate = 0;
+    handle->device.sampleRateControlStatus = "reconfigure_unverified";
     int negotiatedSampleRate = 0;
     std::string negotiationStatus;
     std::string negotiationError;
@@ -1040,9 +1073,14 @@ Java_moe_ouom_neriplayer_core_player_usb_transport_UsbExclusiveNativeBridge_nati
             handle->device.channelCount * handle->device.subslotBytes, std::memory_order_release
         );
 
+        if (!reserveDrainSlot(handle)) {
+            rememberLastOpenError("quarantine_capacity_exhausted");
+            return 0L;
+        }
         handle->device.dupFd = dup(fd);
         if (handle->device.dupFd < 0) {
             rememberLastOpenError("dup_failed");
+            closeHandleInternal(handle);
             return 0L;
         }
 
@@ -1100,7 +1138,10 @@ Java_moe_ouom_neriplayer_core_player_usb_transport_UsbExclusiveNativeBridge_nati
         }
 #endif
 
-        handle->device.usbSpeed = libusb_get_device_speed(libusb_get_device(handle->device.devh));
+        const UsbBusSpeedResolution busSpeed = probeUsbBusSpeed(handle->device.devh);
+        handle->device.usbSpeed = busSpeed.speed;
+        handle->device.usbSpeedSource = busSpeed.source;
+        LOGI("nativeOpen usb speed=%d source=%s", busSpeed.speed, busSpeed.source);
         StreamingAltSelection selection;
         std::string selectionFailure;
         if (!findStreamingAlt(

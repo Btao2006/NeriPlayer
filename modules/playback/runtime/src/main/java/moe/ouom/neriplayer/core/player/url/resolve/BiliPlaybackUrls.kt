@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import moe.ouom.neriplayer.common.R as CoreCommonR
 import moe.ouom.neriplayer.common.logging.NPLogger
+import moe.ouom.neriplayer.common.logging.logFailure
 import moe.ouom.neriplayer.common.logging.playbackLogReference
 import moe.ouom.neriplayer.core.player.lifecycle.runtime.PlayerEngineHandles
 import moe.ouom.neriplayer.core.player.lifecycle.runtime.PlayerRuntimeSession
@@ -30,6 +31,7 @@ import moe.ouom.neriplayer.data.model.playback.PlayerEvent
 import moe.ouom.neriplayer.data.model.playback.SongUrlResult
 import moe.ouom.neriplayer.platform.bilibili.api.client.BiliClient
 import moe.ouom.neriplayer.platform.bilibili.playback.BiliPlaybackRepository
+import moe.ouom.neriplayer.platform.bilibili.playback.resolver.BiliStoredPlaybackIds
 import moe.ouom.neriplayer.platform.bilibili.playback.resolver.biliStoredPlaybackIdsOrNull
 import moe.ouom.neriplayer.platform.bilibili.playback.resolver.resolveBiliSong
 import moe.ouom.neriplayer.core.player.url.MAX_LISTEN_TOGETHER_BILI_STREAM_URL_CANDIDATES
@@ -72,6 +74,7 @@ internal class BiliPlaybackUrls(
                 }
             )
             if (streams == null) {
+                NPLogger.w("NERI-PlayerManager", "Bili video info unavailable: id=${song.id}, song=${song.name}, suppressError=$suppressError")
                 if (!suppressError) {
                     sideEffects.emitError {
                         events.postPlayerEvent(
@@ -86,7 +89,11 @@ internal class BiliPlaybackUrls(
             val (availableStreams, audioStream) = streams
 
             if (audioStream?.url != null) {
-                NPLogger.d("NERI-PlayerManager-BiliAudioUrl", playbackLogReference(audioStream.url))
+                NPLogger.d(
+                    "NERI-PlayerManager-BiliAudioUrl",
+                    "id=${song.id}, streams=${availableStreams.size}, selected=${audioStream.id}/${audioStream.qualityTag}/" +
+                        "${audioStream.bitrateKbps}kbps, url=${playbackLogReference(audioStream.url)}"
+                )
                 SongUrlResult.Success(
                     url = audioStream.url,
                     candidateUrls = audioStream.candidateUrls,
@@ -98,6 +105,7 @@ internal class BiliPlaybackUrls(
                     representationIdentity = buildBiliRepresentationIdentity(audioStream)
                 )
             } else {
+                NPLogger.w("NERI-PlayerManager", "Bili returned no playable audio: id=${song.id}, song=${song.name}, streams=${availableStreams.size}")
                 if (!suppressError) {
                     sideEffects.emitError {
                         events.postPlayerEvent(PlayerEvent.ShowError(events.getLocalizedString(CoreCommonR.string.error_no_play_url)))
@@ -107,7 +115,7 @@ internal class BiliPlaybackUrls(
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            NPLogger.e("NERI-PlayerManager", "Failed to get Bili play url", e)
+            NPLogger.e("NERI-PlayerManager", "Failed to get Bili play url: id=${song.id}, song=${song.name}", e)
             if (!suppressError && isPlaybackNetworkUsable(engine.application)) {
                 sideEffects.emitError {
                     events.postPlayerEvent(
@@ -122,6 +130,31 @@ internal class BiliPlaybackUrls(
             }
             SongUrlResult.Failure
         }
+    }
+
+    /** 最低音质的地址，取不到时为空 */
+    internal suspend fun lowestQualityUrls(song: SongItem): List<String> = withContext(Dispatchers.IO) {
+        val resolved = resolveBiliSong(song, biliClient())?.takeIf { it.cid != 0L }
+        if (resolved == null) emptyList() else lowestQualityUrls(BiliStoredPlaybackIds(resolved.videoInfo.bvid, resolved.cid))
+    }
+
+    internal suspend fun lowestQualityUrls(ids: BiliStoredPlaybackIds): List<String> = withContext(Dispatchers.IO) {
+        val (streams, _) = biliRepo().getAudioWithDecision(ids.bvid, ids.cid, preferredKeyOverride = "low")
+        lowestBitrateStream(streams)?.let { stream -> (listOf(stream.url) + stream.candidateUrls).distinct() }.orEmpty()
+    }
+
+    /** 平台现在按用户选的音质能给到哪一档；认不出视频时为空 */
+    internal suspend fun availableQuality(song: SongItem): String? = withContext(Dispatchers.IO) {
+        val ids = song.biliStoredPlaybackIdsOrNull() ?: resolveBiliSong(song, biliClient())
+            ?.takeIf { it.cid != 0L }
+            ?.let { BiliStoredPlaybackIds(it.videoInfo.bvid, it.cid) }
+            ?: return@withContext null
+        val (_, stream) = biliRepo().getAudioWithDecision(
+            ids.bvid,
+            ids.cid,
+            preferredKeyOverride = trafficAwarePlaybackQuality.effectiveBiliQuality()
+        )
+        stream?.let(::inferBiliQualityKey)
     }
 
     /** 跳过片段只认 view 的解析结果，不认歌曲里保存的可能已失效的 id */
@@ -195,7 +228,8 @@ internal class BiliPlaybackUrls(
                 cid = resolvedSong.cid,
                 preferredKeyOverride = trafficAwarePlaybackQuality.effectiveBiliQuality()
             ).first
-        }.getOrElse { emptyList() }
+        }.logFailure("NERI-PlayerManager") { "resolve shareable Bili streams failed: id=${song.id}, cid=${resolvedSong.cid}" }
+            .getOrElse { emptyList() }
         val streamUrls = buildBiliListenTogetherStreamUrls(
             selectedStreams = selectBiliListenTogetherShareableStreams(
                 availableStreams = availableStreams,
@@ -208,6 +242,11 @@ internal class BiliPlaybackUrls(
         )
     }
 }
+
+/** 杜比和无损不能当最低音质用；码率读不出来的排在最后 */
+internal fun lowestBitrateStream(streams: List<BiliAudioStreamInfo>): BiliAudioStreamInfo? = streams
+    .filter { it.url.isNotBlank() && it.qualityTag.isNullOrBlank() }
+    .minByOrNull { stream -> stream.bitrateKbps.takeIf { it > 0 } ?: Int.MAX_VALUE }
 
 internal fun selectBiliListenTogetherShareableStreams(
     availableStreams: List<BiliAudioStreamInfo>,

@@ -61,6 +61,26 @@ class CarControllerTrustPackageChecksTest {
     }
 
     @Test
+    fun `controllers the system trusts for media control are trusted for session artwork only`() {
+        packagesFor(OTHER_APP_UID, "com.example.helper", "com.example.car")
+        `when`(sessionManager.isTrustedForMediaControl(any())).thenReturn(true)
+
+        assertTrue(CarControllerTrust.isSessionArtworkTrusted(context, OTHER_APP_UID))
+        assertFalse(CarControllerTrust.isArtworkTrusted(context, OTHER_APP_UID))
+        assertFalse(CarControllerTrust.isSessionArtworkTrusted(context, UNKNOWN_UID))
+    }
+
+    @Test
+    fun `session artwork stays closed when the media control check is unavailable or fails`() {
+        packagesFor(OTHER_APP_UID, "com.example.car")
+        `when`(sessionManager.isTrustedForMediaControl(any())).thenThrow(SecurityException("denied"))
+        assertFalse(CarControllerTrust.isSessionArtworkTrusted(context, OTHER_APP_UID))
+
+        `when`(context.getSystemService(MediaSessionManager::class.java)).thenReturn(null)
+        assertFalse(CarControllerTrust.isSessionArtworkTrusted(context, OTHER_APP_UID))
+    }
+
+    @Test
     fun `missing google services makes android auto untrusted`() {
         packagesFor(AUTO_UID, ANDROID_AUTO_PACKAGE)
         signAutoLikeGoogleServices()

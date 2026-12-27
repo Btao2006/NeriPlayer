@@ -15,7 +15,9 @@ internal data class PendingCastRequest(
     val song: SongItem,
     val startPositionMs: Long,
     val autoPlay: Boolean,
-    val trackGen: Long
+    val trackGen: Long,
+    /** 设备连上以后，开始投送前再问一次能不能放 */
+    val admit: suspend () -> Boolean = { true }
 )
 
 internal data class PendingVolumeCommand(
@@ -95,6 +97,16 @@ internal data class QueuedNextTrack(
             rejectedByRenderer = true
         )
     }
+}
+
+/** 主动切到预取下一首的结果 */
+internal enum class DlnaCutoverResult {
+    /** 没有可用的预取曲目，渲染器状态未被改动 */
+    NOT_READY,
+    SWITCHED,
+
+    /** 已经停掉旧曲目，但中途失败或被更新的操作取代 */
+    INTERRUPTED
 }
 
 internal sealed interface DlnaUrlResolution {

@@ -15,7 +15,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
@@ -31,8 +30,10 @@ import kotlinx.coroutines.withContext
 import moe.ouom.neriplayer.R as AppR
 import moe.ouom.neriplayer.common.R as CoreCommonR
 import moe.ouom.neriplayer.common.logging.NPLogger
+import moe.ouom.neriplayer.common.logging.logFailure
 import moe.ouom.neriplayer.core.di.AppContainer
 import moe.ouom.neriplayer.core.download.GlobalDownloadManager
+import moe.ouom.neriplayer.core.download.storage.root.DownloadDirectoryGrants
 import moe.ouom.neriplayer.data.model.playback.PlayerEvent
 import moe.ouom.neriplayer.data.model.playback.StoragePermissionFallback
 import moe.ouom.neriplayer.data.model.playback.StoragePermissionScope
@@ -45,6 +46,7 @@ import moe.ouom.neriplayer.ui.screen.tab.settings.download.directory.DownloadDir
 import moe.ouom.neriplayer.ui.screen.tab.settings.download.directory.probeConfiguredDownloadRoot
 import moe.ouom.neriplayer.ui.screen.tab.settings.download.directory.resolveDownloadDirectoryAvailability
 import moe.ouom.neriplayer.ui.screen.tab.settings.download.directory.resolveDownloadDirectoryPermissionLost
+import moe.ouom.neriplayer.ui.util.rememberStorageSafeScope
 
 private const val STORAGE_PERMISSION_TAG = "NERI-StoragePermission"
 private const val READ_WRITE_FLAGS =
@@ -62,7 +64,7 @@ private class PersistableOpenDocumentTree : ActivityResultContracts.OpenDocument
 internal fun StoragePermissionLostDialogHost(state: StoragePermissionPromptState) {
     val context = LocalContext.current
     val resources = LocalResources.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberStorageSafeScope()
     var verifying by remember { mutableStateOf(false) }
     // 选择器打开期间 Activity 或进程可能被重建，弹窗状态不会保留，授权目标要单独存进 saved state
     var pendingRequest by rememberSaveable(stateSaver = StoragePermissionPromptSaver) {
@@ -179,18 +181,21 @@ private suspend fun reauthorizeStorageTree(
     return outcome
 }
 
-private fun takePersistableGrant(context: Context, scope: StoragePermissionScope, picked: Uri): Int? {
+internal fun takePersistableGrant(context: Context, scope: StoragePermissionScope, picked: Uri): Int? {
     val resolver = context.contentResolver
-    if (runCatching { resolver.takePersistableUriPermission(picked, READ_WRITE_FLAGS) }.isSuccess) {
-        return READ_WRITE_FLAGS
+    fun take(flags: Int): Int? = flags.takeIf {
+        runCatching { resolver.takePersistableUriPermission(picked, flags) }.isSuccess
     }
     // 本地导入只需要读取；下载目录必须可写，不能降级
-    if (scope == StoragePermissionScope.LOCAL_MEDIA &&
-        runCatching { resolver.takePersistableUriPermission(picked, Intent.FLAG_GRANT_READ_URI_PERMISSION) }.isSuccess
-    ) {
-        return Intent.FLAG_GRANT_READ_URI_PERMISSION
+    return if (scope == StoragePermissionScope.LOCAL_MEDIA) {
+        runCatching {
+            DownloadDirectoryGrants.takeForLibrary(context, picked) {
+                take(READ_WRITE_FLAGS) ?: take(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }.logFailure(STORAGE_PERMISSION_TAG) { "Reauthorize library folder failed" }.getOrNull()
+    } else {
+        take(READ_WRITE_FLAGS)
     }
-    return null
 }
 
 private suspend fun verifyRestoredAccess(context: Context, prompt: StoragePermissionPrompt): Boolean {

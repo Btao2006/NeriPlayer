@@ -19,6 +19,7 @@ import moe.ouom.neriplayer.core.player.service.usb.shouldReassertUsbExclusiveFor
 import moe.ouom.neriplayer.core.player.service.usb.usbExclusiveKeepAliveIntervalMs
 import android.media.AudioManager
 import android.media.session.PlaybackState
+import android.support.v4.media.session.PlaybackStateCompat
 import androidx.lifecycle.Lifecycle
 import moe.ouom.neriplayer.core.player.audio.focus.shouldPauseUsbExclusiveForFocusChange
 import moe.ouom.neriplayer.core.player.audio.focus.shouldSuppressUsbExclusiveForFocusChange
@@ -236,6 +237,14 @@ class AudioPlayerServicePolicyTest {
     }
 
     @Test
+    fun `media session actions advertise explicit shuffle and repeat control`() {
+        val actions = mediaSessionPlaybackActions()
+
+        assertTrue(actions and PlaybackStateCompat.ACTION_SET_SHUFFLE_MODE != 0L)
+        assertTrue(actions and PlaybackStateCompat.ACTION_SET_REPEAT_MODE != 0L)
+    }
+
+    @Test
     fun `media session fallback wraps a single repeat room position`() {
         val roomState = ListenTogetherRoomState(
             roomId = "room-1",
@@ -275,9 +284,9 @@ class AudioPlayerServicePolicyTest {
     }
 
     @Test
-    fun `audio focus loss does not pause the independent DAC path`() {
-        assertFalse(shouldPauseUsbExclusiveForFocusChange(AudioManager.AUDIOFOCUS_LOSS))
-        assertFalse(
+    fun `audio focus loss pauses the independent DAC path but ducking does not`() {
+        assertTrue(shouldPauseUsbExclusiveForFocusChange(AudioManager.AUDIOFOCUS_LOSS))
+        assertTrue(
             shouldPauseUsbExclusiveForFocusChange(
                 AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
             )

@@ -5,6 +5,8 @@ import moe.ouom.neriplayer.data.model.sync.CURRENT_SYNC_METADATA_VERSION
 import moe.ouom.neriplayer.data.model.sync.LEGACY_SYNC_METADATA_VERSION
 import moe.ouom.neriplayer.data.sync.model.SyncCausalToken
 import moe.ouom.neriplayer.data.model.sync.SyncData
+import moe.ouom.neriplayer.data.model.sync.SyncDislikeDeletion
+import moe.ouom.neriplayer.data.model.sync.SyncDislikeEntry
 import moe.ouom.neriplayer.data.model.sync.SyncPlaylist
 import moe.ouom.neriplayer.data.model.sync.SyncPlaylistSongDeletion
 import moe.ouom.neriplayer.data.model.sync.SyncRecentPlay
@@ -95,6 +97,31 @@ class SyncDataChangeDetectorTest {
     }
 
     @Test
+    fun `a later playlist deletion is uploaded while newer edit times alone are not`() {
+        val active = playlist(song(1))
+        val deleted = active.copy(songs = emptyList(), isDeleted = true)
+        fun changed(remote: SyncPlaylist, merged: SyncPlaylist) =
+            SyncDataChangeDetector.hasDataChanged(SyncData(playlists = listOf(remote)), SyncData(playlists = listOf(merged)))
+
+        assertTrue(changed(deleted, deleted.copy(modifiedAt = 2L)))
+        assertFalse(changed(deleted, deleted.copy()))
+        assertFalse(changed(active, active.copy(modifiedAt = 2L)))
+    }
+
+    @Test
+    fun `only the order of playlists that still exist is compared`() {
+        val active = listOf(1L, 2L).map { playlist(song(1)).copy(id = it) }
+        val deleted = listOf(3L, 4L).map { playlist(song(1)).copy(id = it, isDeleted = true) }
+        fun changed(merged: List<SyncPlaylist>) =
+            SyncDataChangeDetector.hasDataChanged(SyncData(playlists = active + deleted), SyncData(playlists = merged))
+
+        assertFalse(changed(active + deleted.reversed()))
+        assertTrue(changed(active.reversed() + deleted))
+        assertTrue(changed(active + deleted.take(1)))
+        assertTrue(changed(active + deleted.first() + deleted.last().copy(id = 5L)))
+    }
+
+    @Test
     fun `detects sync metadata version upgrade`() {
         val remote = syncData(
             playlists = listOf(
@@ -108,6 +135,37 @@ class SyncDataChangeDetectorTest {
         )
 
         assertTrue(SyncDataChangeDetector.hasDataChanged(remote, merged))
+    }
+
+    @Test
+    fun `B1 detects dislike entry and deletion changes`() {
+        val remote = syncData(
+            dislikeEntries = listOf(dislikeEntry(1, suppressUsed = 0)),
+            dislikeDeletions = listOf(dislikeDeletion(2, deletedAt = 100L)),
+        )
+        val mergedEntries = remote.copy(
+            dislikeEntries = listOf(remote.dislikeEntries.single().copy(suppressUsed = 1)),
+        )
+        val mergedDeletions = remote.copy(
+            dislikeDeletions = listOf(remote.dislikeDeletions.single().copy(deletedAt = 200L)),
+        )
+
+        assertTrue(SyncDataChangeDetector.hasDataChanged(remote, mergedEntries))
+        assertTrue(SyncDataChangeDetector.hasDataChanged(remote, mergedDeletions))
+        assertFalse(SyncDataChangeDetector.hasDataChanged(remote, remote.copy()))
+    }
+
+    @Test
+    fun `detects dislike title and subtitle changes without a new policy revision`() {
+        val entry = dislikeEntry(1, suppressUsed = 2)
+        val remote = syncData(dislikeEntries = listOf(entry))
+
+        assertTrue(SyncDataChangeDetector.hasDataChanged(remote, remote.copy(
+            dislikeEntries = listOf(entry.copy(title = "Artist")),
+        )))
+        assertTrue(SyncDataChangeDetector.hasDataChanged(remote, remote.copy(
+            dislikeEntries = listOf(entry.copy(subtitle = "Label")),
+        )))
     }
 
     @Test
@@ -130,7 +188,9 @@ class SyncDataChangeDetectorTest {
         playlists: List<SyncPlaylist> = emptyList(),
         recentPlays: List<SyncRecentPlay> = emptyList(),
         recentPlayDeletions: List<SyncRecentPlayDeletion> = emptyList(),
-        playlistSongDeletions: List<SyncPlaylistSongDeletion> = emptyList()
+        playlistSongDeletions: List<SyncPlaylistSongDeletion> = emptyList(),
+        dislikeEntries: List<SyncDislikeEntry> = emptyList(),
+        dislikeDeletions: List<SyncDislikeDeletion> = emptyList(),
     ): SyncData {
         return SyncData(
             deviceId = "device",
@@ -138,9 +198,22 @@ class SyncDataChangeDetectorTest {
             playlists = playlists,
             recentPlays = recentPlays,
             recentPlayDeletions = recentPlayDeletions,
-            playlistSongDeletions = playlistSongDeletions
+            playlistSongDeletions = playlistSongDeletions,
+            dislikeEntries = dislikeEntries,
+            dislikeDeletions = dislikeDeletions,
         )
     }
+
+    private fun dislikeEntry(index: Int, suppressUsed: Int): SyncDislikeEntry = SyncDislikeEntry(
+        key = "netease:$index",
+        kind = "SONG",
+        suppressCount = 3,
+        suppressUsed = suppressUsed,
+        updatedAtMs = 10L,
+    )
+
+    private fun dislikeDeletion(index: Int, deletedAt: Long): SyncDislikeDeletion =
+        SyncDislikeDeletion(key = "netease:$index", kind = "SONG", deletedAt = deletedAt)
 
     private fun recentPlay(index: Int): SyncRecentPlay {
         val song = song(index)

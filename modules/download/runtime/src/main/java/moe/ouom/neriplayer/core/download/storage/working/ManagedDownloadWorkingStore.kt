@@ -1,5 +1,6 @@
 package moe.ouom.neriplayer.core.download.storage.working
 
+import moe.ouom.neriplayer.common.logging.logFallback
 import moe.ouom.neriplayer.data.identity.stableKey
 
 import moe.ouom.neriplayer.core.download.storage.DOWNLOAD_STAGING_DIR_NAME
@@ -39,6 +40,17 @@ internal object ManagedDownloadWorkingStore {
     private val legacyOperationDirectoryName = Regex(
         "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
     )
+    const val MIGRATION_TEMPORARY_SUFFIX = ".migrating"
+
+    fun isMigrationTemporary(name: String): Boolean {
+        if (!name.endsWith(MIGRATION_TEMPORARY_SUFFIX)) return false
+        val id = name.removeSuffix(MIGRATION_TEMPORARY_SUFFIX).substringAfterLast('.', "")
+        return legacyOperationDirectoryName.matches(id)
+    }
+
+    // 复制中的目录可能已包含完整的恢复清单，但音频只写了一部分
+    private fun stagingEntries(stagingDir: File): Array<out File> =
+        stagingDir.listFiles { _, name -> !isMigrationTemporary(name) }.orEmpty()
 
     fun buildWorkingFileName(
         songKey: String,
@@ -320,7 +332,7 @@ internal object ManagedDownloadWorkingStore {
         }
         val rawJson = runCatching {
             metadataFile.readText(Charsets.UTF_8)
-        }.getOrNull() ?: return null
+        }.logFallback(TAG) { "读取断点元数据失败，跳过该断点: ${metadataFile.name}" }.getOrNull() ?: return null
         val song = parseWorkingResumeMetadataSong(rawJson)
             ?: return null
         val operationId = runCatching {
@@ -342,7 +354,7 @@ internal object ManagedDownloadWorkingStore {
         if (stagingDir.name != DOWNLOAD_STAGING_DIR_NAME) {
             return StartupRecoveryResult()
         }
-        val stagingEntries = stagingDir.listFiles().orEmpty()
+        val stagingEntries = stagingEntries(stagingDir)
         if (stagingEntries.isEmpty()) {
             return StartupRecoveryResult()
         }
@@ -491,7 +503,7 @@ internal object ManagedDownloadWorkingStore {
             ManagedDownloadStorageJsonCodec.workingResumeFingerprintFromJson(
                 metadataFile.readText(Charsets.UTF_8)
             )
-        }.getOrNull()
+        }.logFallback(TAG) { "读取续传指纹失败，将整文件重下: ${metadataFile.name}" }.getOrNull()
     }
 
     private fun readWorkingOperationIdFile(metadataFile: File): String? {
@@ -504,7 +516,7 @@ internal object ManagedDownloadWorkingStore {
     }
 
     private fun listResumeMetadataFiles(stagingDir: File): List<File> {
-        return stagingDir.listFiles().orEmpty().flatMap { entry ->
+        return stagingEntries(stagingDir).flatMap { entry ->
             when {
                 entry.isFile && entry.name.endsWith(DOWNLOAD_STAGING_RESUME_METADATA_SUFFIX) -> {
                     listOf(entry)
@@ -548,7 +560,7 @@ internal object ManagedDownloadWorkingStore {
     }
 
     private fun listManagedStagingFiles(stagingDir: File): List<File> {
-        return stagingDir.listFiles().orEmpty().flatMap { entry ->
+        return stagingEntries(stagingDir).flatMap { entry ->
             when {
                 entry.isFile -> listOf(entry)
                 entry.isDirectory -> entry.listFiles()?.filter(File::isFile).orEmpty()

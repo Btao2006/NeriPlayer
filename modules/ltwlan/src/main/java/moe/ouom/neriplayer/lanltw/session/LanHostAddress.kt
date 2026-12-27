@@ -10,6 +10,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.NetworkInterface
+import moe.ouom.neriplayer.common.logging.NPLogger
 
 private fun Iterable<InetAddress>.lanIpv4(): String? = firstOrNull {
     it is Inet4Address && !it.isLoopbackAddress && !it.isAnyLocalAddress && !it.isMulticastAddress
@@ -17,9 +18,12 @@ private fun Iterable<InetAddress>.lanIpv4(): String? = firstOrNull {
 
 private fun LinkProperties.ipv4() = linkAddresses.map { it.address }.lanIpv4()
 
-internal suspend fun lanHostAddress(connectivity: ConnectivityManager?): String {
+suspend fun lanHostAddress(connectivity: ConnectivityManager?): String {
     if (connectivity != null) {
-        val address = try { connectivity.connectedLanAddress() } catch (_: SecurityException) { null }
+        val address = try { connectivity.connectedLanAddress() } catch (error: SecurityException) {
+            NPLogger.fallback("LAN-Session", "stage=host-address-denied next=TETHER_INTERFACE", error)
+            null
+        }
         if (address != null) return address
     }
     // 热点接口可能未向 ConnectivityManager 注册，避免将蜂窝或隧道地址显示给成员
@@ -28,7 +32,8 @@ internal suspend fun lanHostAddress(connectivity: ConnectivityManager?): String 
         .firstNotNullOfOrNull { it.inetAddresses.toList().lanIpv4() }.orEmpty()
 }
 
-internal fun isLanTetherInterface(name: String): Boolean =
+/** Wi-Fi、有线和热点的接口。蜂窝和隧道的名字都不在里面 */
+fun isLanTetherInterface(name: String): Boolean =
     tetherInterface.matches(name)
 
 private val tetherInterface = Regex("(ap|softap|swlan|wlan|eth|ap_br_wlan)[0-9]+")
@@ -53,7 +58,7 @@ private suspend fun ConnectivityManager.connectedLanAddress(): String? {
     return try { withTimeoutOrNull(1_000) { address.await() } } finally { unregisterNetworkCallback(callback) }
 }
 
-internal fun lanNetworkRequest(): NetworkRequest = NetworkRequest.Builder()
+fun lanNetworkRequest(): NetworkRequest = NetworkRequest.Builder()
     .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
     .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
     .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)

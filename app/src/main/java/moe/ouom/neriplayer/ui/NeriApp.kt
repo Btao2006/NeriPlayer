@@ -37,7 +37,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -46,30 +45,34 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import androidx.navigationevent.compose.rememberNavigationEventDispatcherOwner
 import coil.Coil
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import moe.ouom.neriplayer.common.locale.LanguageManager
 import moe.ouom.neriplayer.core.di.AppContainer
 import moe.ouom.neriplayer.core.player.PlayerManager
 import moe.ouom.neriplayer.core.startup.player.PlayerStartupAudioFocusRefresher
 import moe.ouom.neriplayer.core.startup.theme.StartupThemeResolver
-import moe.ouom.neriplayer.data.model.settings.navigation.StartDestinationSnapshot
+import moe.ouom.neriplayer.data.model.navigation.LauncherShortcutRequest
 import moe.ouom.neriplayer.data.model.settings.appearance.ThemeMode
 import moe.ouom.neriplayer.data.model.settings.appearance.ThemePreferenceSnapshot
-import moe.ouom.neriplayer.data.model.navigation.LauncherShortcutRequest
+import moe.ouom.neriplayer.data.model.settings.appearance.UiStyle
+import moe.ouom.neriplayer.data.model.settings.navigation.StartDestinationSnapshot
+import moe.ouom.neriplayer.ui.animation.SharedCoverFlightState
 import moe.ouom.neriplayer.ui.effect.glass.AdvancedGlassBackdrop
 import moe.ouom.neriplayer.ui.effect.glass.captureAdvancedGlassBackdrop
-import moe.ouom.neriplayer.ui.theme.NeriTheme
-import moe.ouom.neriplayer.ui.theme.rememberActualSystemDarkTheme
-import moe.ouom.neriplayer.common.locale.LanguageManager
-import moe.ouom.neriplayer.ui.network.rememberOfflineModeState
 import moe.ouom.neriplayer.ui.haptic.syncHapticFeedbackSetting
+import moe.ouom.neriplayer.ui.network.rememberOfflineModeState
+import moe.ouom.neriplayer.ui.screen.mod.page.LocalPageSongPlayer
+import moe.ouom.neriplayer.ui.theme.NeriTheme
 import moe.ouom.neriplayer.ui.theme.background.CustomBackground
-import moe.ouom.neriplayer.ui.animation.SharedCoverFlightState
+import moe.ouom.neriplayer.ui.theme.rememberActualSystemDarkTheme
+import moe.ouom.neriplayer.ui.util.rememberStorageSafeScope
+import moe.ouom.neriplayer.util.platform.rememberAppInterface
 
 private val EmptyLauncherShortcutRequestFlow =
     MutableStateFlow<LauncherShortcutRequest?>(null)
@@ -177,7 +180,7 @@ internal fun AppContentMountGate(
 
 @Composable
 internal fun AppUnderlayBackScope(
-    enabled: Boolean,
+    enabled: () -> Boolean,
     content: @Composable () -> Unit
 ) {
     val parentOwner = LocalNavigationEventDispatcherOwner.current
@@ -185,7 +188,7 @@ internal fun AppUnderlayBackScope(
         content()
         return
     }
-    val underlayOwner = rememberNavigationEventDispatcherOwner(enabled = enabled, parent = parentOwner)
+    val underlayOwner = rememberNavigationEventDispatcherOwner(enabled = enabled(), parent = parentOwner)
     CompositionLocalProvider(LocalNavigationEventDispatcherOwner provides underlayOwner, content = content)
 }
 
@@ -248,19 +251,16 @@ private fun NeriAppContent(
     val followSystemDark = themeReveal.resolveFollowSystemDark(prefs.storedFollowSystemDark)
     val forceDark = themeReveal.resolveForceDark(prefs.storedForceDark)
     val themeMode = remember(followSystemDark, forceDark) {
-        ThemeMode.fromPreferenceFlags(
-            forceDark = forceDark,
-            followSystemDark = followSystemDark
-        )
+        ThemeMode.fromPreferenceFlags(forceDark = forceDark, followSystemDark = followSystemDark)
     }
     val effectiveBackgroundImageAlpha = resolveEffectiveBackgroundImageAlpha(
         pendingAlpha = pendingBackgroundImageAlphaState.value,
         storedAlpha = prefs.backgroundImageAlpha
     )
-    val visual = rememberAppPlaybackVisual(coverArtRefreshToken)
+    val visuals = remember { AppPlaybackVisuals() }
 
     // 全局弹窗门控
-    val scope = rememberCoroutineScope()
+    val scope = rememberStorageSafeScope()
     var pendingTrafficRiskDownloadRequest by rememberTrafficRiskDownloadRequestState()
     // 在组合期读取待确认状态，让父级门控随弹窗请求更新
     val globalDialogVisible = usbBackgroundPrompt.blocksGlobalDialogs(
@@ -282,9 +282,9 @@ private fun NeriAppContent(
 
     PendingAppearanceWriteEffects(prefs, themeReveal, pendingBackgroundImageAlphaState)
 
-    PlaybackCoverSeedEffect(
-        visual = visual,
-        coverArtRefreshToken = coverArtRefreshToken,
+    AppPlaybackVisualSource(
+        visuals = visuals,
+        coverArtRefreshToken = { coverArtRefreshToken },
         nowPlaying = nowPlaying,
         prefs = prefs,
         offlineModeState = offlineModeState,
@@ -333,51 +333,64 @@ private fun NeriAppContent(
         AppPlaybackActions(nowPlaying, playbackStartup.scheduleAudioServiceStart)
     }
 
-    val themeSeed = rememberAppThemeSeed(visual, prefs.dynamicColorEnabled, prefs.themeSeedColor)
+    val appInterface = rememberAppInterface()
+    val sceneTheme = AppSceneTheme(
+        isDark = isDark,
+        themeMode = themeMode,
+        themeModeRequester = themeModeRequester,
+        themeReveal = themeReveal,
+        effectiveBackgroundImageAlpha = effectiveBackgroundImageAlpha,
+        palette = themePalette,
+        glass = glass,
+        sharedCoverFlight = sharedCoverFlight
+    )
 
-    NeriTheme(
-        followSystemDark = followSystemDark,
-        forceDark = forceDark,
-        dynamicColor = themeSeed.useSystemDynamic,
-        seedColorHex = themeSeed.seedHex,
-        paletteStyle = themePalette.paletteStyle,
-        colorSpec = themePalette.colorSpec,
-        systemDark = systemDark,
+    AppPlaybackTheme(
+        visuals = visuals,
+        scene = sceneTheme,
         uiStyle = style.uiStyle,
-        liquidGlass = glass.controller.isLiquidGlassEnabled,
-        enhancedEffects = glass.enhancedVisualEffectsActive,
-        // 揭示快照完全遮住界面，颜色直接落到目标值，避免与扩散动画争抢帧
-        animateColors = themeReveal.animatesThemeColors
+        followSystemDark = appInterface.followsSystemDark(followSystemDark),
+        forceDark = appInterface.forcesDark(forceDark),
+        systemDark = systemDark,
+        nowPlaying = nowPlaying
     ) {
-        NeriAppNavigationHost(
+        val startup = AppStartupSnapshots(
+            theme = initialThemeSnapshot,
+            startDestination = initialStartDestinationSnapshot,
+            playbackPreferences = startupPlaybackPreferences
+        )
+        val globalDialogs = AppGlobalDialogs(
+            trafficRiskRequest = pendingTrafficRiskDownloadRequest,
+            onTrafficRiskRequestHandled = { pendingTrafficRiskDownloadRequest = null },
+            usbBackgroundPrompt = usbBackgroundPrompt,
+            canShow = canShowGlobalDialogs
+        )
+        if (!appInterface.isTouch) AppBigScreenHost(
+            car = appInterface.isCar,
+            prefs = prefs,
+            home = home,
+            nowPlaying = nowPlaying,
+            playback = playback,
+            visuals = visuals,
+            globalDialogs = globalDialogs,
+            repo = repo,
+            scope = scope,
+            lifecycleResumed = lifecycleResumed,
+            offlineMode = offlineMode,
+            launcherShortcutRequest = launcherShortcutRequest,
+            playbackBootstrapReady = playbackStartup.bootstrapReady,
+            onLauncherShortcutRequestConsumed = onLauncherShortcutRequestConsumed,
+            onLanguageChanged = onLanguageChanged
+        ) else NeriAppNavigationHost(
             prefs = prefs,
             style = style,
             home = home,
             nowPlaying = nowPlaying,
             playback = playback,
-            visual = visual,
-            sceneTheme = AppSceneTheme(
-                isDark = isDark,
-                themeMode = themeMode,
-                themeModeRequester = themeModeRequester,
-                themeReveal = themeReveal,
-                effectiveBackgroundImageAlpha = effectiveBackgroundImageAlpha,
-                activeCoverSeedHex = themeSeed.activeCoverSeedHex,
-                palette = themePalette,
-                glass = glass,
-                sharedCoverFlight = sharedCoverFlight
-            ),
-            startup = AppStartupSnapshots(
-                theme = initialThemeSnapshot,
-                startDestination = initialStartDestinationSnapshot,
-                playbackPreferences = startupPlaybackPreferences
-            ),
-            globalDialogs = AppGlobalDialogs(
-                trafficRiskRequest = pendingTrafficRiskDownloadRequest,
-                onTrafficRiskRequestHandled = { pendingTrafficRiskDownloadRequest = null },
-                usbBackgroundPrompt = usbBackgroundPrompt,
-                canShow = canShowGlobalDialogs
-            ),
+            visuals = visuals,
+            sceneTheme = sceneTheme,
+            startup = startup,
+            globalDialogs = globalDialogs,
             repo = repo,
             scope = scope,
             context = context,
@@ -393,8 +406,40 @@ private fun NeriAppContent(
             onPhoneLandscapeBack = onPhoneLandscapeBack,
             onLanguageChanged = onLanguageChanged
         )
-        themedOverlay()
+        CompositionLocalProvider(LocalPageSongPlayer provides remember(playback) { playback.pageSongs() }, content = themedOverlay)
     }
+}
+
+/** 封面取色只在这里读，换歌时外层不重组；颜色没变的页面也能整个跳过 */
+@Composable
+private fun AppPlaybackTheme(
+    visuals: AppPlaybackVisuals,
+    scene: AppSceneTheme,
+    uiStyle: UiStyle,
+    followSystemDark: Boolean,
+    forceDark: Boolean,
+    systemDark: Boolean,
+    nowPlaying: AppNowPlayingState,
+    content: @Composable () -> Unit
+) {
+    val seed = visuals.themeSeed
+    NeriTheme(
+        followSystemDark = followSystemDark,
+        forceDark = forceDark,
+        dynamicColor = seed.useSystemDynamic,
+        seedColorHex = seed.seedHex,
+        paletteStyle = scene.palette.paletteStyle,
+        colorSpec = scene.palette.colorSpec,
+        systemDark = systemDark,
+        uiStyle = uiStyle,
+        liquidGlass = scene.glass.controller.isLiquidGlassEnabled,
+        enhancedEffects = scene.glass.enhancedVisualEffectsActive,
+        // 揭示快照完全遮住界面，颜色直接落到目标值，避免与扩散动画争抢帧
+        animateColors = scene.themeReveal.animatesThemeColors,
+        // 播放页展开时主界面被完全盖住，换歌取色直接落到目标值，不再逐帧重组看不见的页面
+        colorsHidden = { nowPlaying.coversApp(scene.sharedCoverFlight) },
+        content = content
+    )
 }
 
 /** 背景层单独采样给玻璃效果；内容层的采样由导航脚手架负责 */
@@ -409,7 +454,10 @@ internal fun AppSceneBackground(
         modifier = Modifier
             .fillMaxSize()
             .captureAdvancedGlassBackdrop(backgroundGlassBackdrop)
-            .background(MaterialTheme.colorScheme.background)
+            // 有背景图时 CustomBackground 自己会铺同样的底色，不用整屏画两遍
+            .then(
+                if (imageUri == null) Modifier.background(MaterialTheme.colorScheme.background) else Modifier
+            )
     ) {
         CustomBackground(
             imageUri = imageUri,

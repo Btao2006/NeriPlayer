@@ -23,18 +23,21 @@ package moe.ouom.neriplayer.activity
  * Created: 2025/8/8
  */
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.layout.BoxScope
+import moe.ouom.neriplayer.common.device.isLandscapeDevice
 import moe.ouom.neriplayer.core.download.MobileDataDownloadInterruptionRequest
 import moe.ouom.neriplayer.data.sync.mapping.toSongItem
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.content.res.Resources
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
 import androidx.activity.ComponentActivity
@@ -60,7 +63,7 @@ import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.CircularProgressIndicator
+import moe.ouom.neriplayer.ui.component.control.CircularProgressIndicator
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -72,6 +75,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -83,7 +88,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
-import moe.ouom.neriplayer.data.settings.appearance.UiDensityScalePreference
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
@@ -97,6 +101,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.navigationevent.NavigationEventTransitionState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -115,7 +120,6 @@ import moe.ouom.neriplayer.core.di.AppContainer
 import moe.ouom.neriplayer.core.download.GlobalDownloadManager
 import moe.ouom.neriplayer.core.player.PlayerManager
 import moe.ouom.neriplayer.core.player.dlna.session.DlnaCastManager
-import moe.ouom.neriplayer.data.model.playback.PlayerEvent
 import moe.ouom.neriplayer.core.player.service.AudioPlayerService
 import moe.ouom.neriplayer.core.player.service.canUseDirectPlaybackServiceStart
 import moe.ouom.neriplayer.core.startup.AppStartupWorkGate
@@ -126,11 +130,11 @@ import moe.ouom.neriplayer.core.startup.shouldKeepSystemSplash
 import moe.ouom.neriplayer.core.startup.shouldShowStartupLoadingIndicator
 import moe.ouom.neriplayer.core.startup.crash.StartupCrashReportManager
 import moe.ouom.neriplayer.core.startup.download.StartupDownloadRecoveryCoordinator
-import moe.ouom.neriplayer.core.startup.logging.StartupLogInitializer
 import moe.ouom.neriplayer.core.startup.player.PlayerPreloadedInitializer
 import moe.ouom.neriplayer.core.startup.safemode.SafeModeRecoveryCoordinator
 import moe.ouom.neriplayer.data.local.audioimport.LocalAudioImportManager
 import moe.ouom.neriplayer.data.local.media.LocalMediaSupport
+import moe.ouom.neriplayer.data.settings.AutoSettingsSchema
 import moe.ouom.neriplayer.data.settings.SettingsRepository
 import moe.ouom.neriplayer.data.settings.bootstrap.readBootstrapSettingsSnapshotSync
 import moe.ouom.neriplayer.data.model.settings.bootstrap.BootstrapSettingsSnapshot
@@ -154,11 +158,16 @@ import moe.ouom.neriplayer.data.ltw.invite.parseListenTogetherInvite
 import moe.ouom.neriplayer.data.ltw.invite.resolveListenTogetherInviteJoinBaseUrl
 import moe.ouom.neriplayer.data.model.navigation.LauncherShortcutRequest
 import moe.ouom.neriplayer.navigation.launcherShortcutActionFromIntentAction
+import moe.ouom.neriplayer.ui.component.focus.focusRing
+import moe.ouom.neriplayer.ui.component.focus.rememberKeyScrollSpec
 import moe.ouom.neriplayer.ui.dialog.MobileDataDownloadInterruptionDialog
 import moe.ouom.neriplayer.ui.dialog.startupDebugBuildWarningPrompt
 import moe.ouom.neriplayer.ui.dialog.startupPreviewThemePrompt
 import moe.ouom.neriplayer.ui.dialog.StartupAppUpdatePrompt
 import moe.ouom.neriplayer.ui.NeriApp
+import moe.ouom.neriplayer.ui.playback.visual.mod.ModContentHost
+import moe.ouom.neriplayer.ui.screen.mod.ModAskHost
+import moe.ouom.neriplayer.ui.screen.mod.ModProposalHost
 import moe.ouom.neriplayer.ui.component.overlay.LocalOverlaySurfaceScale
 import moe.ouom.neriplayer.ui.component.overlay.LocalOverlayNavigationBarHidden
 import moe.ouom.neriplayer.ui.effect.glass.AdvancedGlassOverscrollFactory
@@ -168,27 +177,42 @@ import moe.ouom.neriplayer.ui.dialog.StoragePermissionPromptState
 import moe.ouom.neriplayer.ui.dialog.StoragePermissionStartupAudit
 import moe.ouom.neriplayer.ui.dialog.offerFromEvent
 import moe.ouom.neriplayer.ui.feedback.launchOrShowUnavailable
+import moe.ouom.neriplayer.ui.settings.rememberUiDensityScaleRange
 import moe.ouom.neriplayer.ui.util.ClipboardCopyResult
+import moe.ouom.neriplayer.ui.util.ProvideLaidOutWindowInfo
 import moe.ouom.neriplayer.ui.util.copyPlainTextSafely
 import moe.ouom.neriplayer.ui.onboarding.StartupOnboardingScreen
+import moe.ouom.neriplayer.ui.AppBigScreenCanvas
+import moe.ouom.neriplayer.ui.bigscreen.welcome.BigWelcomePage
 import moe.ouom.neriplayer.ui.screen.safemode.SafeModeScreen
+import moe.ouom.neriplayer.ui.screen.safemode.safeModeReason
 import moe.ouom.neriplayer.ui.sync.upgrade.StartupSyncUpgradePrompt
 import moe.ouom.neriplayer.ui.theme.rememberActualSystemDarkTheme
+import moe.ouom.neriplayer.util.platform.AppInterface
+import moe.ouom.neriplayer.util.platform.DeviceInterface
+import moe.ouom.neriplayer.util.platform.InterfaceChoice
+import moe.ouom.neriplayer.util.platform.rememberAppInterface
 import moe.ouom.neriplayer.util.crash.CrashReportStore
 import moe.ouom.neriplayer.core.crash.ExceptionHandler
+import moe.ouom.neriplayer.ui.effect.LocalSystemPowerPressure
 import moe.ouom.neriplayer.ui.effect.rememberSystemPowerPressure
+import moe.ouom.neriplayer.ui.screen.nowplaying.LocalNowPlayingInteraction
+import moe.ouom.neriplayer.ui.i18n.describeFailure
 import moe.ouom.neriplayer.common.locale.LanguageManager
 import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.util.platform.NightModeHelper
 import moe.ouom.neriplayer.core.startup.safemode.SafeModeManager
 import moe.ouom.neriplayer.util.platform.applyOnePlusHighDensityDisplayCorrection
-import moe.ouom.neriplayer.util.platform.AMBIENT_REFRESH_RATE_IDLE_MS
+import moe.ouom.neriplayer.util.platform.WindowRefreshRateController
 import moe.ouom.neriplayer.util.platform.applyPreferredHighRefreshRate
-import moe.ouom.neriplayer.util.platform.isAmbientRefreshRateIdle
+import moe.ouom.neriplayer.util.platform.usesPhonePortraitLock
+import moe.ouom.neriplayer.util.platform.orientationPolicySmallestWidthDp
 import moe.ouom.neriplayer.util.platform.resolveOnePlusHighDensityUiScale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.milliseconds
 import moe.ouom.neriplayer.R as AppR
+import moe.ouom.neriplayer.ui.screen.mod.place.ModMenuOverlay
+import moe.ouom.neriplayer.ui.util.rememberStorageSafeScope
 
 private const val STARTUP_SETTINGS_READ_TIMEOUT_MS = 3_000L
 private const val STATE_NOW_PLAYING_OPEN = "nowPlayingOpen"
@@ -212,9 +236,7 @@ internal fun AppUiDensityRoot(
 ) {
     val baseContext = LocalContext.current
     val baseDensity = LocalDensity.current
-    val configuration = LocalConfiguration.current
-    val appliedScale = UiDensityScalePreference
-        .forDevice(configuration.smallestScreenWidthDp, configuration.uiMode).normalize(userScale)
+    val appliedScale = rememberUiDensityScaleRange().normalize(userScale)
     val scaledDensity = remember(baseDensity, appliedScale) {
         Density(
             density = baseDensity.density * appliedScale,
@@ -275,28 +297,8 @@ internal fun LocalizedAppContent(
     )
 }
 
-private fun MainActivity.setNeriContent(
-    safeModeActive: Boolean,
-    content: @Composable () -> Unit
-) {
-    setContent {
-        val configuration = LocalConfiguration.current
-        val hideNavigationBar = shouldHideTabletNavigationBar(
-            smallestScreenWidthDp = configuration.smallestScreenWidthDp,
-            isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE,
-            safeModeActive = safeModeActive
-        )
-        CompositionLocalProvider(
-            LocalActivity provides this@setNeriContent,
-            LocalActivityResultRegistryOwner provides this@setNeriContent,
-            LocalOverscrollFactory provides AdvancedGlassOverscrollFactory,
-            LocalOverlayNavigationBarHidden provides hideNavigationBar,
-            content = content
-        )
-    }
-}
-
-class MainActivity : ComponentActivity(), TemporaryOrientationHost {
+/** 主界面，清单里注册的是 [AppHostActivity]，同名组件只是默认图标的桌面入口 */
+abstract class MainActivity : ComponentActivity(), TemporaryOrientationHost {
     private val settingsRepository by lazy { SettingsRepository(applicationContext) }
     private val startupCrashReportManager by lazy { StartupCrashReportManager(applicationContext) }
     private var externalAudioImportJob: Job? = null
@@ -317,18 +319,12 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
         )
     }
     private var safeModeActive = false
+    private val isAutomotive by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE) }
+    private var hideTabletNavigationBar = false
+    private var navigationBarHidden by mutableStateOf(false)
     private var nowPlayingOrientationState = NowPlayingOrientationState()
     private var temporaryOrientation: Int? = null
-    private var preferHighRefreshRate = false
-    private var nowPlayingShownForRefreshRate = false
-    private var powerPressureForRefreshRate = false
-    private val ambientRefreshRateEligible: Boolean
-        get() = nowPlayingShownForRefreshRate || powerPressureForRefreshRate
-    private var ambientRefreshRateActive = false
-    private var touchInProgress = false
-    private var lastTouchAtMs = 0L
-    private val refreshRateHandler = Handler(Looper.getMainLooper())
-    private val refreshRateCheck = Runnable { updateWindowRefreshRate() }
+    private val refreshRate = WindowRefreshRateController(::applyPreferredHighRefreshRate)
 
     override fun attachBaseContext(newBase: Context) {
         val localizedContext = LanguageManager.applyLanguage(newBase, refreshPlatformLocales = true)
@@ -351,9 +347,16 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
         val startup = readStartupSnapshots()
         applyStartupNightMode(startup.theme)
         val startupContentReady = installStartupSplash(startupLoadingStartedAtMs)
-        super.onCreate(savedInstanceState)
-        restoreNowPlayingOrientation(savedInstanceState)
+        val handedOverState = if (savedInstanceState == null) AppIconHandover.take(intent) else null
+        val restoredState = savedInstanceState ?: handedOverState
+        super.onCreate(restoredState)
+        restoreNowPlayingOrientation(restoredState)
         configureMainWindow(startup)
+        followAppIcon(
+            justReopened = handedOverState != null,
+            finishPendingWork = ::finishExternalAudioImport,
+            saveState = { Bundle().also(::onSaveInstanceState) }
+        )
         if (safeModeActive) {
             setSafeModeContent(startup.theme)
             return
@@ -404,11 +407,12 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
     }
 
     private fun configureMainWindow(startup: StartupSnapshots) {
-        preferHighRefreshRate = startup.settings.preferHighRefreshRate
-        updateWindowRefreshRate()
+        refreshRate.onPreferredRate(startup.settings.preferHighRefreshRate)
         observePreferredHighRefreshRate()
         enableNeriEdgeToEdge()
         applyNavigationBarVisibility()
+        observeTabletNavigationBarPreference()
+        observeInterfaceChoice()
         observeImeDismissal()
         window.applyMainWindowBackground(
             StartupThemeResolver.resolveSnapshotUseDark(
@@ -418,8 +422,21 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
         )
     }
 
+    private fun setNeriContent(content: @Composable () -> Unit) {
+        setContent {
+            CompositionLocalProvider(
+                LocalActivity provides this@MainActivity,
+                LocalActivityResultRegistryOwner provides this@MainActivity,
+                LocalOverscrollFactory provides AdvancedGlassOverscrollFactory,
+                LocalOverlayNavigationBarHidden provides navigationBarHidden
+            ) {
+                ProvideLaidOutWindowInfo(content)
+            }
+        }
+    }
+
     private fun setSafeModeContent(startupThemeSnapshot: ThemePreferenceSnapshot) {
-        setNeriContent(safeModeActive = safeModeActive) {
+        setNeriContent {
             val uiDensityScale by settingsRepository.uiDensityScaleFlow
                 .collectAsStateWithLifecycle(initialValue = 1.0f)
             AppUiDensityRoot(uiDensityScale) {
@@ -451,7 +468,7 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
         startupLoadingStartedAtMs: Long,
         startupContentReady: AtomicBoolean
     ) {
-        setNeriContent(safeModeActive = safeModeActive) {
+        setNeriContent {
             MainAppContent(startup, startupLoadingStartedAtMs, startupContentReady)
         }
     }
@@ -464,15 +481,15 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
         startupContentReady: AtomicBoolean
     ) {
         val startupThemeSnapshot = startup.theme
-        var selectedAppLanguage by remember {
+        // 语言也可能是在系统设置里改的，Activity 不会重建
+        val languageChanges by LanguageManager.changes.collectAsStateWithLifecycle()
+        var selectedAppLanguage by remember(languageChanges) {
             mutableStateOf(LanguageManager.getCurrentLanguage(this@MainActivity))
         }
         val uiDensityScale by settingsRepository.uiDensityScaleFlow
             .collectAsStateWithLifecycle(initialValue = 1.0f)
         AppUiDensityRoot(uiDensityScale) {
             LocalizedAppContent(language = selectedAppLanguage) {
-                StartupLogSyncEffect()
-
                 val dynamicColor by settingsRepository.dynamicColorFlow.collectAsStateWithLifecycle(
                     initialValue = startupThemeSnapshot.dynamicColor
                 )
@@ -484,19 +501,13 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
                 )
                 val startupDisclaimerFlow = remember(settingsRepository) {
                     settingsRepository.disclaimerAcceptedFlow.catch { error ->
-                        NPLogger.w(
-                            "MainActivity",
-                            "启动免责声明状态读取失败，回退到未同意: ${error.message}"
-                        )
+                        NPLogger.w("MainActivity", "启动免责声明状态读取失败，回退到未同意", error)
                         emit(false)
                     }
                 }
                 val startupOnboardingFlow = remember(settingsRepository) {
                     settingsRepository.startupOnboardingCompletedFlow.catch { error ->
-                        NPLogger.w(
-                            "MainActivity",
-                            "启动引导状态读取失败，回退到未完成: ${error.message}"
-                        )
+                        NPLogger.w("MainActivity", "启动引导状态读取失败，回退到未完成", error)
                         emit(false)
                     }
                 }
@@ -536,10 +547,6 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
                     }
                 val useDark = nightModeSyncPlan.useDark
                 val nowPlayingVisibleState = remember { mutableStateOf(false) }
-                val useLightSystemBarIcons = shouldUseLightSystemBarIcons(
-                    isDarkTheme = useDark,
-                    isNowPlayingVisible = nowPlayingVisibleState.value
-                )
                 LaunchedEffect(followSystemDark, forceDark, nightModeSyncPlan) {
                     if (nightModeSyncPlan.shouldApplyNightMode) {
                         NightModeHelper.applyNightMode(
@@ -550,39 +557,51 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
                 }
 
                 NeriTheme(useDark = useDark, useDynamic = dynamicColor) {
-                    StartupStageHost(
-                        startup = startup,
-                        startupLoadingStartedAtMs = startupLoadingStartedAtMs,
-                        startupContentReady = startupContentReady,
-                        disclaimerAccepted = disclaimerAccepted,
-                        startupOnboardingCompleted = startupOnboardingCompleted,
-                        startupSettingsReadTimedOut = startupSettingsReadTimedOut,
-                        pendingDisclaimerAccepted = pendingDisclaimerAccepted,
-                        onPendingDisclaimerAcceptedChange = { pendingDisclaimerAccepted = it },
-                        useDark = useDark,
-                        useLightSystemBarIcons = useLightSystemBarIcons,
-                        nowPlayingVisibleState = nowPlayingVisibleState,
-                        onLanguageChanged = { selectedAppLanguage = it }
-                    )
+                    FocusRingRoot {
+                        StartupStageHost(
+                            startup = startup,
+                            startupLoadingStartedAtMs = startupLoadingStartedAtMs,
+                            startupContentReady = startupContentReady,
+                            disclaimerAccepted = disclaimerAccepted,
+                            startupOnboardingCompleted = startupOnboardingCompleted,
+                            startupSettingsReadTimedOut = startupSettingsReadTimedOut,
+                            pendingDisclaimerAccepted = pendingDisclaimerAccepted,
+                            onPendingDisclaimerAcceptedChange = { pendingDisclaimerAccepted = it },
+                            useDark = useDark,
+                            nowPlayingVisibleState = nowPlayingVisibleState,
+                            onLanguageChanged = { selectedAppLanguage = it }
+                        )
+                    }
                 }
             }
         }
     }
 
+    /** 旋钮、遥控器和键盘都靠它看出焦点在哪；电视和车机界面自己画焦点 */
+    @OptIn(ExperimentalFoundationApi::class)
     @Composable
-    private fun StartupLogSyncEffect() {
-        val devModeEnabled by settingsRepository.devModeEnabledFlow.collectAsStateWithLifecycle(
-            initialValue = false
+    private fun FocusRingRoot(content: @Composable BoxScope.() -> Unit) {
+        val touch = rememberAppInterface() == AppInterface.Touch
+        val ring = if (touch) Modifier.focusRing() else Modifier
+        val scroll = if (!touch) LocalBringIntoViewSpec.current else rememberKeyScrollSpec()
+        CompositionLocalProvider(LocalBringIntoViewSpec provides scroll) {
+            Box(Modifier.fillMaxSize().then(ring), propagateMinConstraints = true, content = content)
+        }
+    }
+
+    /** 播放页开合会切换系统栏图标颜色，单独成一个组合范围，不牵动整个启动宿主 */
+    @Composable
+    private fun SystemBarIconsEffect(useDark: Boolean, nowPlayingVisibleState: State<Boolean>) {
+        val useLightSystemBarIcons = shouldUseLightSystemBarIcons(
+            isDarkTheme = useDark,
+            isNowPlayingVisible = nowPlayingVisibleState.value
         )
-        val alwaysRecordLogsEnabled by settingsRepository.alwaysRecordLogsEnabledFlow.collectAsStateWithLifecycle(
-            initialValue = false
-        )
-        LaunchedEffect(devModeEnabled, alwaysRecordLogsEnabled) {
-            StartupLogInitializer.sync(
-                context = this@MainActivity,
-                devModeEnabled = devModeEnabled,
-                alwaysRecordLogsEnabled = alwaysRecordLogsEnabled
-            )
+        SideEffect {
+            val controller = WindowInsetsControllerCompat(window, window.decorView)
+            controller.isAppearanceLightStatusBars = !useLightSystemBarIcons
+            controller.isAppearanceLightNavigationBars = !useLightSystemBarIcons
+            window.applyMainWindowCaptionAppearance(useLightSystemBarIcons)
+            window.applyNeriSystemBarTransparency()
         }
     }
 
@@ -601,11 +620,10 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
         pendingDisclaimerAccepted: Boolean,
         onPendingDisclaimerAcceptedChange: (Boolean) -> Unit,
         useDark: Boolean,
-        useLightSystemBarIcons: Boolean,
         nowPlayingVisibleState: MutableState<Boolean>,
         onLanguageChanged: (LanguageManager.Language) -> Unit
     ) {
-        val startupScope = rememberCoroutineScope()
+        val startupScope = rememberStorageSafeScope()
         val clipboardManager = remember {
             getSystemService(ClipboardManager::class.java)
         }
@@ -629,13 +647,7 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
         LaunchedEffect(Unit) {
             handleIncomingIntent(intent)
         }
-        SideEffect {
-            val controller = WindowInsetsControllerCompat(window, window.decorView)
-            controller.isAppearanceLightStatusBars = !useLightSystemBarIcons
-            controller.isAppearanceLightNavigationBars = !useLightSystemBarIcons
-            window.applyMainWindowCaptionAppearance(useLightSystemBarIcons)
-            window.applyNeriSystemBarTransparency()
-        }
+        SystemBarIconsEffect(useDark, nowPlayingVisibleState)
 
         var playedEntrance by rememberSaveable { mutableStateOf(false) }
         LaunchedEffect(Unit) { playedEntrance = true }
@@ -664,9 +676,9 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
             mutableStateOf(false)
         }
         LaunchedEffect(stage) {
+            val elapsedMs = SystemClock.elapsedRealtime() - startupLoadingStartedAtMs
+            NPLogger.i("MainActivity", "Startup stage: $stage, elapsedMs=$elapsedMs, settingsTimedOut=$startupSettingsReadTimedOut")
             if (stage == StartupStage.Loading) {
-                val elapsedMs =
-                    SystemClock.elapsedRealtime() - startupLoadingStartedAtMs
                 val remainingMs = (
                         STARTUP_LOADING_INDICATOR_DELAY_MILLIS - elapsedMs
                         ).coerceAtLeast(0L)
@@ -867,13 +879,11 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
                     )
                 }
             }.onFailure { error ->
+                NPLogger.w("MainActivity", "Crash report export failed: ${report.file.name}", error)
                 withContext(Dispatchers.Main) {
                     AppFeedback.show(
                         context = this@MainActivity,
-                        message = getString(
-                            AppR.string.log_export_failed,
-                            error.message
-                        ),
+                        message = getString(AppR.string.log_export_failed, resources.describeFailure(error)),
                         duration = SnackbarDuration.Long
                     )
                 }
@@ -930,25 +940,31 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
         onLanguageChanged: (LanguageManager.Language) -> Unit
     ) {
         val scope = rememberCoroutineScope()
+        val acceptDisclaimer: () -> Unit = {
+            onPendingDisclaimerAcceptedChange(true)
+            scope.launch {
+                runCatching {
+                    settingsRepository.setDisclaimerAccepted(
+                        true
+                    )
+                }.onFailure { error ->
+                    onPendingDisclaimerAcceptedChange(false)
+                    NPLogger.e(
+                        "MainActivity",
+                        "accept disclaimer failed",
+                        error
+                    )
+                }
+            }
+        }
+        val appInterface = rememberAppInterface()
+        if (appInterface != AppInterface.Touch) {
+            BigWelcomePage(disclaimerAccepted, acceptDisclaimer, onLanguageChanged) { AppBigScreenCanvas(appInterface.isCar, it) }
+            return
+        }
         StartupOnboardingScreen(
             disclaimerAccepted = disclaimerAccepted,
-            onAcceptDisclaimer = {
-                onPendingDisclaimerAcceptedChange(true)
-                scope.launch {
-                    runCatching {
-                        settingsRepository.setDisclaimerAccepted(
-                            true
-                        )
-                    }.onFailure { error ->
-                        onPendingDisclaimerAcceptedChange(false)
-                        NPLogger.e(
-                            "MainActivity",
-                            "accept disclaimer failed",
-                            error
-                        )
-                    }
-                }
-            },
+            onAcceptDisclaimer = acceptDisclaimer,
             initialUiStyle = initialUiStyle,
             onLanguageChanged = onLanguageChanged
         )
@@ -970,12 +986,13 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
         // 弹窗状态管理和事件监听
         var showDialog by remember { mutableStateOf(false) }
         var dialogMessage by remember { mutableStateOf("") }
+        var usbExclusiveBlockedMessage by remember { mutableStateOf<String?>(null) }
         val storagePermissionPromptState = remember { StoragePermissionPromptState() }
         var showErrorDialog by remember { mutableStateOf(false) }
         var errorTitle by remember { mutableStateOf("") }
         var errorMessage by remember { mutableStateOf("") }
         val lifecycleOwner = LocalLifecycleOwner.current
-        val scope = rememberCoroutineScope()
+        val scope = rememberStorageSafeScope()
         val loudPlaybackConfirmation by PlayerManager
             .usbExclusiveLoudPlaybackConfirmationFlow
             .collectAsStateWithLifecycle()
@@ -1031,8 +1048,10 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
                             showDialog = true
                         }
 
-                        is PlayerEventPresentation.Notice ->
-                            AppFeedback.show(this@MainActivity, presentation.message)
+                        is PlayerEventPresentation.UsbExclusiveBlocked ->
+                            usbExclusiveBlockedMessage = presentation.message
+                        is PlayerEventPresentation.ModDialog -> presentation.show(AppContainer.mods)
+                        is PlayerEventPresentation.Notice -> presentation.show(this@MainActivity, AppContainer.mods)
 
                         is PlayerEventPresentation.StoragePermission ->
                             storagePermissionPromptState.offerFromEvent(
@@ -1076,6 +1095,18 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
             )
         }
 
+        usbExclusiveBlockedMessage?.let { message ->
+            UsbExclusiveBlockedDialog(
+                message = message,
+                playing = PlayerManager.isPlayingFlow.collectAsState().value,
+                onContinueOnSystemOutput = {
+                    usbExclusiveBlockedMessage = null
+                    continueWithoutUsbExclusive(scope)
+                },
+                onDismiss = { usbExclusiveBlockedMessage = null }
+            )
+        }
+
         // 异常错误弹窗
         pendingInvite?.let { invite ->
             ListenTogetherInviteDialog(
@@ -1087,10 +1118,9 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
                         try {
                             joinListenTogetherInvite(invite)
                         } catch (error: Throwable) {
+                            if (error !is CancellationException) NPLogger.w("MainActivity", "Join listen together invite failed", error)
                             updateListenTogetherStatus(null)
-                            dialogMessage = listenTogetherDisplayMessage(
-                                error.message ?: error.javaClass.simpleName
-                            )
+                            dialogMessage = listenTogetherDisplayMessage(resources.describeFailure(error))
                             showDialog = true
                         } finally {
                             joiningInvite = false
@@ -1110,15 +1140,24 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
         }
 
         val externalStartupDialogsAvailable = startupDialogsSettled() &&
-            !showDialog && !showErrorDialog &&
+            !showDialog && !showErrorDialog && usbExclusiveBlockedMessage == null &&
             pendingInvite == null && loudPlaybackConfirmation == null
-        MainStageApp(
-            startup = startup,
-            useDark = useDark,
-            nowPlayingVisibleState = nowPlayingVisibleState,
-            externalStartupDialogsAvailable = externalStartupDialogsAvailable,
-            onLanguageChanged = onLanguageChanged
-        )
+        val pressure = rememberSystemPowerPressure()
+        LaunchedEffect(pressure.reduceOptionalEffects) {
+            refreshRate.onPowerPressure(pressure.reduceOptionalEffects)
+        }
+        CompositionLocalProvider(
+            LocalSystemPowerPressure provides pressure,
+            LocalNowPlayingInteraction provides refreshRate::onInteraction
+        ) {
+            MainStageApp(
+                startup = startup,
+                useDark = useDark,
+                nowPlayingVisibleState = nowPlayingVisibleState,
+                externalStartupDialogsAvailable = externalStartupDialogsAvailable,
+                onLanguageChanged = onLanguageChanged
+            )
+        }
     }
 
     /**
@@ -1135,16 +1174,7 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
     ) {
         var appGlobalDialogVisible by remember { mutableStateOf(true) }
         var appUpdatePromptAllowed by remember { mutableStateOf(false) }
-        val reduceRefreshUnderPressure =
-            rememberSystemPowerPressure().reduceOptionalEffects
-        LaunchedEffect(reduceRefreshUnderPressure) {
-            if (powerPressureForRefreshRate != reduceRefreshUnderPressure) {
-                powerPressureForRefreshRate = reduceRefreshUnderPressure
-                lastTouchAtMs = SystemClock.uptimeMillis()
-                updateWindowRefreshRate()
-            }
-        }
-        NeriApp(
+        ModContentHost { NeriApp(
             initialThemeSnapshot = startup.theme,
             initialStartDestinationSnapshot =
                 startup.startDestination,
@@ -1158,22 +1188,15 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
             onNowPlayingVisibilityChanged = { visible ->
                 nowPlayingVisibleState.value = visible
                 window.applyMainWindowBackground(useDark || visible)
-                if (nowPlayingShownForRefreshRate != visible) {
-                    nowPlayingShownForRefreshRate = visible
-                    lastTouchAtMs = SystemClock.uptimeMillis()
-                    updateWindowRefreshRate()
-                }
+                refreshRate.onPlayerVisible(visible)
             },
             onNowPlayingOpenChanged = { open ->
                 nowPlayingOrientationState =
                     nowPlayingOrientationState.onPlayerOpenChanged(open)
                 applyNowPlayingOrientation()
             },
-            onPhoneLandscapeBack = {
-                nowPlayingOrientationState =
-                    nowPlayingOrientationState.returnToPortrait()
-                applyNowPlayingOrientation()
-            },
+            // 只有手机会转回竖屏；车机和横着装的屏幕应直接收起播放页，不能等待一次不会发生的旋转
+            onPhoneLandscapeBack = if (rememberUsesPhonePortraitLock()) ::returnPlayerToPortrait else null,
             onGlobalDialogVisibilityChanged = {
                 appGlobalDialogVisible = it
             },
@@ -1183,14 +1206,18 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
             // 更新提醒出现在应用就绪之后，放进应用主题才能用上用户的主题色和界面风格
             themedOverlay = {
                 StartupAppUpdatePrompt(canShowDialog = appUpdatePromptAllowed)
+                ModProposalHost()
+                ModAskHost()
+                ModMenuOverlay()
             }
-        )
+        ) }
         val startupDialogsAvailable = externalStartupDialogsAvailable &&
             !appGlobalDialogVisible
         val debugBuildWarningPending = startupDebugBuildWarningPrompt(
             canShowDialog = startupDialogsAvailable
         )
-        val previewThemePromptPending = startupPreviewThemePrompt(
+        // 电视和车机界面有自己的样子，不问手机界面换不换新样式
+        val previewThemePromptPending = rememberAppInterface() == AppInterface.Touch && startupPreviewThemePrompt(
             canShowDialog = startupDialogsAvailable && !debugBuildWarningPending
         )
         StartupSyncUpgradePrompt(
@@ -1275,10 +1302,8 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
 
     /** 邀请地址只服务于这次入房；失败时抛出原始异常，由调用方转成提示 */
     private suspend fun joinListenTogetherInvite(invite: ListenTogetherInvite) {
-        val preferences =
-            AppContainer.listenTogetherPreferences
-        val sessionManager =
-            AppContainer.listenTogetherSessionManager
+        val preferences = AppContainer.listenTogetherPreferences
+        val sessionManager = AppContainer.listenTogetherSessionManager
         updateListenTogetherStatus(
             getString(CoreCommonR.string.listen_together_status_joining)
         )
@@ -1286,14 +1311,15 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
             preferences.workerBaseUrlInputFlow.first()
         val savedBaseUrl =
             preferences.workerBaseUrlFlow.first()
+        preferences.requireConfirmedServer(invite.baseUrl, savedBaseUrlInput, savedBaseUrl)
         val baseUrl =
             resolveListenTogetherInviteJoinBaseUrl(
                 invite = invite,
                 savedBaseUrlInput = savedBaseUrlInput,
                 savedBaseUrl = savedBaseUrl
             )
-        val userUuid =
-            preferences.getOrCreateUserUuid()
+        NPLogger.i("MainActivity", "Joining listen together room from invite: usesSavedServer=${baseUrl == savedBaseUrl}")
+        val userUuid = preferences.getOrCreateUserUuid()
         val nickname =
             preferences.getOrCreateNickname()
         // 邀请地址只服务于这次入房, 不在用户未察觉时改写默认服务器
@@ -1329,29 +1355,67 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
         applyNowPlayingOrientation()
     }
 
+    @Composable
+    private fun rememberUsesPhonePortraitLock(): Boolean {
+        val configuration = LocalConfiguration.current
+        return remember(configuration) { usesPhonePortraitLock() }
+    }
+
+    private fun returnPlayerToPortrait() {
+        nowPlayingOrientationState = nowPlayingOrientationState.returnToPortrait()
+        applyNowPlayingOrientation()
+    }
+
     private fun applyNowPlayingOrientation() {
         // 临时方向优先，否则手机竖屏锁会在转屏后的配置回调里把它改回去
         val orientation = resolveActivityOrientation(
             policyOrientation = nowPlayingOrientationState.requestedOrientation(
-                resources.configuration.smallestScreenWidthDp
+                orientationPolicySmallestWidthDp(),
+                resources.configuration.uiMode,
+                isLandscapeDevice(),
+                // 安全模式的页面只有手机那一套，不跟着横过来
+                if (safeModeActive) InterfaceChoice.Auto else DeviceInterface.chosen(this)
             ),
             temporaryOrientation = temporaryOrientation
         )
         if (requestedOrientation != orientation) requestedOrientation = orientation
     }
 
+    /** 换界面时马上跟着转屏，换回手机界面时恢复竖屏 */
+    private fun observeInterfaceChoice() {
+        lifecycleScope.launch { DeviceInterface.choice(this@MainActivity).collect { applyNowPlayingOrientation() } }
+    }
+
+    private fun observeTabletNavigationBarPreference() {
+        if (safeModeActive) return
+        // 在本机偏好读出前始终保留导航栏，避免启动时短暂隐藏车机操作栏
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                settingsRepository.settingFlow(AutoSettingsSchema.general.hideTabletNavigationBar).collect { enabled ->
+                    if (hideTabletNavigationBar != enabled) {
+                        hideTabletNavigationBar = enabled
+                        applyNavigationBarVisibility()
+                    }
+                }
+            }
+        }
+    }
+
     private fun applyNavigationBarVisibility() {
         window.applyNeriSystemBarTransparency()
         val configuration = resources.configuration
-        val hideNavigationBar = shouldHideTabletNavigationBar(
+        navigationBarHidden = shouldHideTabletNavigationBar(
             smallestScreenWidthDp = configuration.smallestScreenWidthDp,
             isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE,
-            safeModeActive = safeModeActive
+            safeModeActive = safeModeActive,
+            hideRequested = hideTabletNavigationBar,
+            uiMode = configuration.uiMode,
+            isAutomotive = isAutomotive
         )
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         // 隐藏导航栏时仍允许侧边返回，避免平板首滑只唤出系统栏
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
-        if (hideNavigationBar) {
+        if (navigationBarHidden) {
             controller.hide(WindowInsetsCompat.Type.navigationBars())
         } else {
             controller.show(WindowInsetsCompat.Type.navigationBars())
@@ -1374,6 +1438,10 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
     }
 
     private fun restoreFromSafeMode() {
+        SafeModeManager.databaseProblem(this, recheck = true)?.let { problem ->
+            AppFeedback.show(context = this, message = getString(safeModeReason(problem)), duration = SnackbarDuration.Long)
+            return
+        }
         runCatching {
             SafeModeRecoveryCoordinator(
                 initializeNormalComponents = {
@@ -1383,18 +1451,16 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
                     SafeModeManager.restoreNormalStartup(this)
                 }
             ).restore()
-            val restartIntent = Intent(this, MainActivity::class.java).apply {
+            val restartIntent = Intent(this, AppHostActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             }
             startActivity(restartIntent)
             finish()
         }.onFailure { error ->
+            NPLogger.e("MainActivity", "Leave safe mode failed", error)
             AppFeedback.show(
                 context = this,
-                message = getString(
-                    AppR.string.safe_mode_restore_failed,
-                    error.message ?: error.javaClass.simpleName
-                ),
+                message = getString(AppR.string.safe_mode_restore_failed, resources.describeFailure(error)),
                 duration = SnackbarDuration.Long
             )
         }
@@ -1402,29 +1468,30 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         if (safeModeActive) {
-            setIntent(intent)
+            NPLogger.i("MainActivity", "Intent ignored in safe mode: ${describeIncomingIntent(intent)}")
             return
         }
-        setIntent(intent)
         handleIncomingIntent(intent)
     }
 
     override fun onResume() {
         super.onResume()
         applyNavigationBarVisibility()
-        lastTouchAtMs = SystemClock.uptimeMillis()
-        updateWindowRefreshRate()
+        refreshRate.onResumed(true)
         if (safeModeActive) {
             return
         }
         AppContainer.listenTogetherSessionManager.onApplicationForegrounded()
+        lifecycleScope.launch { AppContainer.neteaseFavoriteSync.refresh() }
+        lifecycleScope.launch { AppContainer.serverFavoriteSync.refresh() }
         startPendingExternalAudioServiceIfNeeded()
     }
 
     override fun onPause() {
         super.onPause()
-        updateWindowRefreshRate()
+        refreshRate.onResumed(false)
     }
 
     override fun onStop() {
@@ -1447,18 +1514,21 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        if (handleLauncherShortcutIntent(intent)) return
-        if (handleListenTogetherInviteIntent(intent)) return
+        NPLogger.d("MainActivity", "Incoming intent: ${describeIncomingIntent(intent)}")
+        if (handleLauncherShortcutIntent(intent) || handleListenTogetherInviteIntent(intent)) return
         handleExternalAudioIntent(intent)
     }
 
+    /** 邀请链接带加入密钥，文件地址带目录名，只留来源和类型；不读 extras，外部应用的自定义对象解包可能抛错 */
+    private fun describeIncomingIntent(intent: Intent?): String =
+        "action=${intent?.action}, type=${intent?.type}, data=${intent?.data?.let { "${it.scheme}://${it.authority}" }}, " +
+            "clipItems=${intent?.clipData?.itemCount ?: 0}"
+
     private fun handleLauncherShortcutIntent(intent: Intent?): Boolean {
         val action = launcherShortcutActionFromIntentAction(intent?.action) ?: return false
-        pendingLauncherShortcutRequest.value = LauncherShortcutRequest(
-            token = ++launcherShortcutRequestToken,
-            action = action
-        )
-        setIntent(Intent(this, MainActivity::class.java))
+        NPLogger.i("MainActivity", "Launcher shortcut requested: $action")
+        pendingLauncherShortcutRequest.value = LauncherShortcutRequest(token = ++launcherShortcutRequestToken, action = action)
+        setIntent(Intent(this, AppHostActivity::class.java))
         return true
     }
 
@@ -1471,7 +1541,7 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
     private fun handleListenTogetherInviteIntent(intent: Intent?): Boolean {
         val invite = parseListenTogetherInvite(intent?.data) ?: return false
         presentListenTogetherInvite(invite)
-        setIntent(Intent(this, MainActivity::class.java))
+        setIntent(Intent(this, AppHostActivity::class.java))
         return true
     }
 
@@ -1532,10 +1602,7 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
                     LocalMediaSupport.inspect(this@MainActivity, quickSong)
                         ?.let(LocalMediaSupport::toSongItem)
                 }.getOrElse {
-                    NPLogger.w(
-                        "MainActivity",
-                        "External audio metadata hydration skipped: ${it.message}"
-                    )
+                    NPLogger.fallback("MainActivity", "External audio metadata hydration skipped: songId=${quickSong.id}", it)
                     null
                 }
             } ?: return@launch
@@ -1576,9 +1643,9 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
     }
 
     private fun presentListenTogetherInvite(invite: ListenTogetherInvite) {
-        val currentRoomId = AppContainer.listenTogetherSessionManager.sessionState.value.roomId
-            ?.let(::normalizeListenTogetherRoomId)
+        val currentRoomId = AppContainer.listenTogetherSessionManager.sessionState.value.roomId?.let(::normalizeListenTogetherRoomId)
         if (currentRoomId != null && currentRoomId == invite.roomId) {
+            NPLogger.i("MainActivity", "Listen together invite ignored: already in this room")
             return
         }
         if (pendingListenTogetherInvite.value?.signature == invite.signature) return
@@ -1599,7 +1666,7 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
         externalAudioMetadataHydrationJob?.cancel()
         val requestToken = ++externalAudioRequestToken
         pendingExternalAudioServiceStart = null
-        setIntent(Intent(this, MainActivity::class.java))
+        setIntent(Intent(this, AppHostActivity::class.java))
 
         externalAudioImportJob = lifecycleScope.launch {
             try {
@@ -1633,16 +1700,22 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
                             source = "external_audio_import",
                             forceForeground = true
                         )
-                        NPLogger.w(
-                            "MainActivity",
-                            "Deferred audio service start until activity is resumed"
-                        )
+                        NPLogger.w("MainActivity", "Deferred audio service start until activity is resumed")
                     }
                 }
             } catch (_: CancellationException) {
                 // 只保留最新一次外部唤起请求
             }
         }
+    }
+
+    /** 换图标可能要重开主界面，原始 Intent 已经清掉，导入和前台服务要在当前实例里做完 */
+    private suspend fun finishExternalAudioImport() {
+        while (true) {
+            val running = listOfNotNull(externalAudioImportJob, externalAudioMetadataHydrationJob).firstOrNull(Job::isActive) ?: break
+            running.join()
+        }
+        startPendingExternalAudioServiceIfNeeded()
     }
 
     override fun onDestroy() {
@@ -1658,46 +1731,21 @@ class MainActivity : ComponentActivity(), TemporaryOrientationHost {
     private fun observePreferredHighRefreshRate() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                settingsRepository.preferHighRefreshRateFlow.collect { enabled ->
-                    preferHighRefreshRate = enabled
-                    updateWindowRefreshRate()
+                launch {
+                    settingsRepository.preferHighRefreshRateFlow.collect(refreshRate::onPreferredRate)
+                }
+                // 系统边缘返回可以绕过窗口触摸分发，在手势开始时先恢复刷新率
+                navigationEventDispatcher.transitionState.collect { transition ->
+                    refreshRate.onBackGesture(transition is NavigationEventTransitionState.InProgress)
                 }
             }
         }
     }
 
-    /**
-     * 播放页静置时降到 60 Hz，动效本身不变；一碰屏幕立刻恢复原偏好，
-     * 松手 3 秒后再降，滚动、拖动进度和惯性动画都在高刷下完成
-     */
-    private fun updateWindowRefreshRate() {
-        refreshRateHandler.removeCallbacks(refreshRateCheck)
-        val resumed = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
-        val idleForMs = SystemClock.uptimeMillis() - lastTouchAtMs
-        val ambientIdle = isAmbientRefreshRateIdle(
-            nowPlayingShown = nowPlayingShownForRefreshRate,
-            resumed = resumed,
-            touching = touchInProgress,
-            idleForMs = idleForMs,
-            powerPressure = powerPressureForRefreshRate
-        )
-        ambientRefreshRateActive = applyPreferredHighRefreshRate(preferHighRefreshRate, ambientIdle)
-        if (ambientRefreshRateEligible && resumed && !touchInProgress && !ambientIdle) {
-            refreshRateHandler.postDelayed(refreshRateCheck, AMBIENT_REFRESH_RATE_IDLE_MS - idleForMs)
-        }
-    }
-
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        lastTouchAtMs = SystemClock.uptimeMillis()
         when (ev.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                touchInProgress = true
-                if (ambientRefreshRateActive) updateWindowRefreshRate()
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                touchInProgress = false
-                if (ambientRefreshRateEligible) updateWindowRefreshRate()
-            }
+            MotionEvent.ACTION_DOWN -> refreshRate.onTouch(true)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> refreshRate.onTouch(false)
         }
         return super.dispatchTouchEvent(ev)
     }

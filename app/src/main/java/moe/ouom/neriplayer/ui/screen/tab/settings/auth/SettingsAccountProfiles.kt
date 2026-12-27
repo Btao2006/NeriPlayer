@@ -14,7 +14,10 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.core.di.AppContainer
+import moe.ouom.neriplayer.data.model.bilibili.auth.BiliAuthBundle
+import moe.ouom.neriplayer.data.model.netease.auth.NeteaseAuthBundle
 import moe.ouom.neriplayer.data.model.youtube.auth.YouTubeAuthBundle
 import moe.ouom.neriplayer.platform.netease.api.client.NeteaseClient
 import moe.ouom.neriplayer.platform.youtube.api.auth.normalized
@@ -24,6 +27,8 @@ import moe.ouom.neriplayer.platform.youtube.api.transport.accountSessionIdentity
 import moe.ouom.neriplayer.platform.youtube.config.YouTubeFeatureGate
 import okio.ByteString.Companion.encodeUtf8
 import org.json.JSONObject
+
+private const val TAG = "SettingsAccountProfiles"
 
 internal data class SettingsAccountProfile(
     val nickname: String,
@@ -52,6 +57,8 @@ internal data class SettingsAccountProfileRequest(
 internal class SettingsAccountAuthorizationSnapshot(cookies: Map<String, String>) {
     private val values = cookies.toMap()
     val identity: String = authorizationIdentity(values)
+    val neteaseSignedIn: Boolean = NeteaseAuthBundle(values).hasLoginCookies()
+    val biliSignedIn: Boolean = BiliAuthBundle(values).hasLoginCookies()
     val biliUserId: Long? = values["DedeUserID"]?.trim()?.toLongOrNull()?.takeIf { it > 0L }
 
     fun matches(cookies: Map<String, String>): Boolean = identity == authorizationIdentity(cookies)
@@ -150,7 +157,8 @@ internal suspend fun loadSettingsAccountProfileSafely(
     loadProfile()
 } catch (cancelled: CancellationException) {
     throw cancelled
-} catch (_: Exception) {
+} catch (error: Exception) {
+    NPLogger.fallback(TAG, "Account profile load failed, keeping saved session", error)
     // 资料读取失败不代表本地授权已被清除
     null
 }
@@ -229,7 +237,8 @@ internal suspend fun loadYouTubeAccountProfileIfCurrent(
             loadProfile(current)
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            NPLogger.fallback(TAG, "YouTube account profile attempt ${attempt + 1}/$attempts failed", error)
             null
         }
         currentCoroutineContext().ensureActive()
@@ -246,6 +255,7 @@ internal suspend fun loadYouTubeAccountProfileIfCurrent(
                 // 重试用完时只有一次也不算, 按读取失败处理
                 consecutiveGuestPages++
                 if (consecutiveGuestPages >= 2) {
+                    NPLogger.w(TAG, "YouTube returned a guest page twice, treating the saved login as expired")
                     YouTubeAccountProfileMemory.forget()
                     return SettingsAccountProfileLoad.SignedOut
                 }

@@ -48,9 +48,53 @@
       "kotlinx.coroutines.flow.*",
       "androidx.media3.common.*",
       "androidx.media3.exoplayer.audio.TeeAudioProcessor",
-      "androidx.media3.exoplayer.audio.TeeAudioProcessor$AudioBufferSink"
+      "androidx.media3.exoplayer.audio.TeeAudioProcessor$AudioBufferSink",
+      "java.util.concurrent.atomic.AtomicInteger"
     ],
-    "bridges": {}
+    "bridges": {},
+    "reasons": {
+      "java.util.concurrent.atomic.AtomicInteger": "音频线程写入、渲染线程取走的节拍峰值需要无锁交换，不能在音频回调里加锁"
+    }
+  },
+  {
+    "name": "player-audio-live",
+    "package": "moe.ouom.neriplayer.core.player.audio.live.",
+    "descriptor_only": [],
+    "allowed_classes": [
+      "java.lang.*",
+      "java.nio.*",
+      "kotlin.*",
+      "kotlinx.coroutines.*",
+      "moe.ouom.neriplayer.core.player.audio.analysis.RealFft"
+    ],
+    "bridges": {},
+    "reasons": {
+      "java.lang.*": "纯计算：数学函数与语言基础类型",
+      "java.nio.*": "播放线程交来的 PCM 就是 ByteBuffer，直接读取，不多拷贝一次",
+      "kotlin.*": "语言基础类型",
+      "kotlinx.coroutines.*": "分析在播放线程之外按帧率运行，没有人听时要能立刻取消",
+      "moe.ouom.neriplayer.core.player.audio.analysis.RealFft": "和整首歌的分析共用同一个傅里叶变换"
+    }
+  },
+  {
+    "name": "player-audio-analysis",
+    "package": "moe.ouom.neriplayer.core.player.audio.analysis.",
+    "descriptor_only": [],
+    "allowed_classes": [
+      "java.lang.*",
+      "java.text.Normalizer*",
+      "java.util.*",
+      "kotlin.*",
+      "moe.ouom.neriplayer.data.model.insight.*"
+    ],
+    "bridges": {},
+    "reasons": {
+      "java.lang.*": "纯计算：数学函数与语言基础类型",
+      "java.text.Normalizer*": "比较重复歌词前统一全半角与组合字符",
+      "java.util.*": "歌词分组与候选片段排序用到的集合",
+      "kotlin.*": "标准库",
+      "moe.ouom.neriplayer.data.model.insight.*": "本领域的输出：高潮、情绪与来源"
+    }
   },
   {
     "name": "playback-queue",
@@ -89,9 +133,13 @@
       "java.lang.*",
       "java.util.*",
       "kotlin.*",
-      "moe.ouom.neriplayer.data.model.playback.*"
+      "moe.ouom.neriplayer.data.model.playback.*",
+      "moe.ouom.neriplayer.data.model.extension.PlaybackLimit"
     ],
-    "bridges": {}
+    "bridges": {},
+    "reasons": {
+      "moe.ouom.neriplayer.data.model.extension.PlaybackLimit": "PlaybackAudioInfo 的一个可空字段的类型，这里复制音质信息时原样带过去"
+    }
   },
   {
     "name": "player-policy-command",

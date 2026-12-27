@@ -1,5 +1,6 @@
 package moe.ouom.neriplayer.data.sync.store.state
 
+import java.io.IOException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
@@ -13,6 +14,7 @@ import moe.ouom.neriplayer.data.sync.store.webdav.WebDavStorage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -40,6 +42,7 @@ class SyncTargetCheckpointTest {
         github.restore(github.snapshot().copy(token = "restored-token"))
 
         assertEquals(40L, github.getLastSyncTime())
+        assertEquals("names-a", github.playlistCheckpoint())
         assertEquals("sha-a", github.getLastRemoteSha())
         assertEquals(100L, github.getLastCompletedSyncTime())
     }
@@ -67,6 +70,7 @@ class SyncTargetCheckpointTest {
 
             assertEquals(0L, webdav.getLastSyncTime())
             assertNull(webdav.getLastRemoteFingerprint())
+            assertNull(webdav.playlistCheckpoint())
             assertEquals(0L, webdav.getLastCompletedSyncTime())
         }
     }
@@ -79,8 +83,46 @@ class SyncTargetCheckpointTest {
         webdav.restore(webdav.snapshot().copy(password = "restored"))
 
         assertEquals(70L, webdav.getLastSyncTime())
+        assertEquals("names-b", webdav.playlistCheckpoint())
         assertEquals("fingerprint-a", webdav.getLastRemoteFingerprint())
         assertEquals(200L, webdav.getLastCompletedSyncTime())
+    }
+
+    @Test
+    fun `a target that could not be saved is not used by later syncs`() {
+        val memory = MemorySyncPreferences()
+        val webdav = WebDavStorage(memory.preferences)
+        webdav.saveConfiguration("https://dav.example.com/dav", "alice", "secret", "music")
+        webdav.saveLastRemoteFingerprint("fingerprint-a")
+        webdav.saveLastSyncTime(50L)
+        webdav.setAutoSyncEnabled(false)
+        val saved = webdav.snapshot()
+        val guard = webdav.captureSyncMetadataGuard()
+
+        memory.failNextCommit = true
+        assertThrows(IOException::class.java) {
+            webdav.saveConfiguration("https://other.example.com/dav", "bob", "other", "elsewhere")
+        }
+
+        assertEquals(saved, webdav.snapshot())
+        assertEquals("fingerprint-a", webdav.getLastRemoteFingerprint())
+        assertEquals(50L, webdav.getLastSyncTime())
+        assertFalse(webdav.isAutoSyncEnabled())
+        assertEquals(saved, WebDavStorage(memory.restart().preferences).snapshot())
+        // 失败前开始的同步仍然作废，不会拿旧快照覆盖
+        assertFalse(guard { throw AssertionError("a session captured before the edit cannot publish") })
+    }
+
+    @Test
+    fun `a first target that could not be saved leaves sync unconfigured`() {
+        val memory = MemorySyncPreferences()
+        val webdav = WebDavStorage(memory.preferences)
+        memory.failNextCommit = true
+        assertThrows(IOException::class.java) {
+            webdav.saveConfiguration("https://dav.example.com/dav", "alice", "secret", "music")
+        }
+        assertNull(webdav.getServerUrl())
+        assertNull(webdav.getPassword())
     }
 
     @Test
@@ -106,6 +148,56 @@ class SyncTargetCheckpointTest {
         assertEquals(0L, webdav.getLastSyncTime())
         assertNull(webdav.getLastRemoteFingerprint())
         assertEquals(0L, webdav.getLastCompletedSyncTime())
+    }
+
+    @Test
+    fun `a legacy client switching repositories cannot transfer unknown playlist checkpoints`() {
+        val memory = MemorySyncPreferences()
+        val github = SecureTokenStorage(memory.preferences)
+        github.saveRepository("owner", "a")
+        github.savePlaylistCheckpoint("titles")
+        memory.preferences.edit()
+            .putString("repo_name", "b")
+            .putString("sync_checkpoint_target", "5:owner1:b")
+            .putString("last_remote_sha", "b")
+            .apply()
+
+        assertNull(SecureTokenStorage(memory.restart().preferences).playlistCheckpoint())
+    }
+
+    @Test
+    fun `a webdav name checkpoint belongs to the account that recorded it`() {
+        val memory = MemorySyncPreferences()
+        val webdav = WebDavStorage(memory.preferences)
+        webdav.saveConfiguration("https://dav.example.com", "alice", "example", "music")
+        webdav.savePlaylistCheckpoint("titles")
+        memory.preferences.edit().putString("username", "bob").apply()
+        assertNull(WebDavStorage(memory.restart().preferences).playlistCheckpoint())
+    }
+
+    @Test
+    fun `an older client advancing the same github target invalidates old playlist fingerprints`() {
+        val memory = MemorySyncPreferences()
+        val github = SecureTokenStorage(memory.preferences)
+        github.saveRepository("owner", "music")
+        github.savePlaylistCheckpoint("names")
+        github.saveLastSyncTime(40L)
+        assertEquals("names", SecureTokenStorage(memory.restart().preferences).playlistCheckpoint())
+        memory.preferences.edit().putLong("last_sync_time", 70L).putString("last_remote_sha", "next").apply()
+        assertNull(SecureTokenStorage(memory.restart().preferences).playlistCheckpoint())
+    }
+
+    @Test
+    fun `a webdav checkpoint survives new syncs but not a legacy update to the same account`() {
+        val memory = MemorySyncPreferences()
+        val webdav = WebDavStorage(memory.preferences)
+        webdav.saveConfiguration("https://dav.example.com", "alice", "example", "music")
+        webdav.saveLastSyncTime(10L)
+        webdav.savePlaylistCheckpoint("names")
+        webdav.saveLastSyncTime(40L)
+        assertEquals("names", WebDavStorage(memory.restart().preferences).playlistCheckpoint())
+        memory.preferences.edit().putLong("last_sync_time", 70L).putString("last_remote_fingerprint", "next").apply()
+        assertNull(WebDavStorage(memory.restart().preferences).playlistCheckpoint())
     }
 
     @Test
@@ -147,6 +239,9 @@ class SyncTargetCheckpointTest {
 
         assertFalse(githubGuard { github.saveLastRemoteSha("sha-a") })
         assertFalse(webdavGuard { webdav.saveLastRemoteFingerprint("fingerprint-a") })
+        assertFalse(githubGuard { github.savePlaylistCheckpoint("late") })
+        assertFalse(webdavGuard { webdav.savePlaylistCheckpoint("late") })
+        assertNull(webdav.playlistCheckpoint())
         assertGitHubCheckpointCleared(github)
         assertNull(webdav.getLastRemoteFingerprint())
     }
@@ -154,6 +249,7 @@ class SyncTargetCheckpointTest {
     private fun syncedGitHub(): SecureTokenStorage = SecureTokenStorage(MemorySyncPreferences().preferences).apply {
         restore(GitHubSyncConfigSnapshot(token = "token", repoOwner = "owner", repoName = "music"))
         saveLastSyncTime(40L)
+        savePlaylistCheckpoint("names-a")
         saveLastRemoteSha("sha-a")
         saveLastCompletedSyncTime(100L)
     }
@@ -161,11 +257,13 @@ class SyncTargetCheckpointTest {
     private fun syncedWebDav(): WebDavStorage = WebDavStorage(MemorySyncPreferences().preferences).apply {
         saveConfiguration("https://dav.example.com/dav", "alice", "secret", "music")
         saveLastSyncTime(70L)
+        savePlaylistCheckpoint("names-b")
         saveLastRemoteFingerprint("fingerprint-a")
         saveLastCompletedSyncTime(200L)
     }
 
     private fun assertGitHubCheckpointCleared(github: SecureTokenStorage) {
+        assertNull(github.playlistCheckpoint())
         assertEquals(0L, github.getLastSyncTime())
         assertNull(github.getLastRemoteSha())
         assertEquals(0L, github.getLastCompletedSyncTime())

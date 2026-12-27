@@ -23,16 +23,17 @@ package moe.ouom.neriplayer.ui.screen.tab.library
  * Created: 2025/8/8
  */
 
-import androidx.compose.material.icons.outlined.History
+import moe.ouom.neriplayer.ui.component.overlay.DialogMessage
 import moe.ouom.neriplayer.ui.screen.playlist.history.LocalPlaylistHistorySheet
+import moe.ouom.neriplayer.ui.screen.playlist.importer.LocalPlaylistCreateRowActions
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Favorite
+import moe.ouom.neriplayer.ui.theme.NeriMotion.spring
 import moe.ouom.neriplayer.ui.theme.neriRoundedShape
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -53,13 +54,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.MoreVert
 import moe.ouom.neriplayer.ui.component.overlay.DensityScaledAlertDialog as AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
+import moe.ouom.neriplayer.ui.component.control.Checkbox
 import moe.ouom.neriplayer.ui.component.overlay.DropdownMenu
 import moe.ouom.neriplayer.ui.component.overlay.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -123,7 +123,13 @@ import moe.ouom.neriplayer.ui.screen.tab.settings.miuix.MiuixSettingsTextField
 import org.burnoutcrew.reorderable.ItemPosition
 import moe.ouom.neriplayer.R as AppR
 import moe.ouom.neriplayer.ui.component.playlist.PlaylistNameError
+import moe.ouom.neriplayer.ui.screen.tab.library.lyrics.lyricSearchItems
+import moe.ouom.neriplayer.ui.screen.tab.library.lyrics.rememberLibraryLyricSearch
+import moe.ouom.neriplayer.ui.screen.playlist.rememberDisplayedLocalPlaylists
 import moe.ouom.neriplayer.ui.i18n.asString
+import moe.ouom.neriplayer.ui.screen.mod.ModMenuItems
+import moe.ouom.neriplayer.ui.screen.mod.place.modClickable
+import moe.ouom.neriplayer.ui.screen.mod.place.modSubject
 
 @Composable
 internal fun LocalPlaylistList(
@@ -143,6 +149,8 @@ internal fun LocalPlaylistList(
         mutableIntStateOf(LOCAL_CATEGORY_PLAYLIST)
     }
     var localSearchQuery by rememberSaveable { mutableStateOf("") }
+    // 几个分类共用一个搜索框，记下切换时带过来的词
+    var carriedSearchQuery by rememberSaveable { mutableStateOf("") }
     var localArtistSortMode by rememberSaveable {
         mutableStateOf(readLocalArtistSortMode(context))
     }
@@ -159,35 +167,10 @@ internal fun LocalPlaylistList(
     val autoShowKeyboard by AppContainer.settingsRepo.autoShowKeyboardFlow.collectAsStateWithLifecycle(
         initialValue = false
     )
-    val displayedLocalArtists = if (selectedLocalCategory == LOCAL_CATEGORY_ARTIST) {
-        val localArtists by produceState<List<LocalArtistSummary>?>(
-            initialValue = null,
-            key1 = playlists,
-            key2 = context
-        ) {
-            value = withContext(Dispatchers.Default) {
-                buildLocalArtistSummaries(playlists, context)
-            }
-        }
-        val artistSnapshot = localArtists
-        val artistQuery = localSearchQuery
-        val artistSortMode = localArtistSortMode
-        val displayedArtists by produceState<List<LocalArtistSummary>?>(
-            initialValue = null,
-            key1 = artistSnapshot,
-            key2 = artistQuery,
-            key3 = artistSortMode
-        ) {
-            value = withContext(Dispatchers.Default) {
-                artistSnapshot?.let { artists ->
-                    sortLocalArtists(filterLocalArtists(artists, artistQuery), artistSortMode)
-                }
-            }
-        }
-        displayedArtists
-    } else {
-        emptyList()
-    }
+    val displayedLocalArtists = rememberDisplayedLocalArtists(
+        playlists, selectedLocalCategory == LOCAL_CATEGORY_ARTIST, localSearchQuery, localArtistSortMode
+    )
+    val libraryBrowse = rememberLocalLibraryBrowseState(selectedLocalCategory, localSearchQuery)
     val editablePlaylists = remember(playlists, context) {
         playlists.filterNot { SystemLocalPlaylists.isSystemPlaylist(it, context) }
     }
@@ -230,16 +213,6 @@ internal fun LocalPlaylistList(
         showDeleteSelectedConfirm = false
     }
 
-    fun toggleSelection(playlistId: Long) {
-        selectedIds =
-            if (selectedIds.contains(playlistId)) selectedIds - playlistId else selectedIds + playlistId
-    }
-
-    fun deleteSelected() {
-        if (selectedIds.isEmpty()) return
-        showDeleteSelectedConfirm = true
-    }
-
     BackHandler(enabled = selectionMode) { exitSelection() }
 
     LaunchedEffect(editablePlaylists) {
@@ -258,7 +231,7 @@ internal fun LocalPlaylistList(
             nameError = PlaylistNameError.FAVORITES_RESERVED
             return false
         }
-        if (LocalFilesPlaylist.matches(finalName, context)) {
+        if (LocalFilesPlaylist.isReservedName(finalName, context)) {
             nameError = PlaylistNameError.LOCAL_FILES_RESERVED
             return false
         }
@@ -276,26 +249,27 @@ internal fun LocalPlaylistList(
 
     val miniPlayerHeight = LocalMiniPlayerHeight.current
     val favoritesPlaylist = playlists.firstOrNull { FavoritesPlaylist.isSystemPlaylist(it, context) }
-    val localFilesPlaylist = playlists.firstOrNull { LocalFilesPlaylist.isSystemPlaylist(it, context) }
-
+    val shownPlaylists = rememberDisplayedLocalPlaylists(playlists)
+    val localFilesPlaylist = shownPlaylists.firstOrNull { LocalFilesPlaylist.isSystemPlaylist(it, context) }
     val showingLocalPlaylists = selectedLocalCategory == LOCAL_CATEGORY_PLAYLIST
-    val displayedFavoritesPlaylist = favoritesPlaylist
-        ?.takeIf { playlist ->
-            showingLocalPlaylists && playlist.matchesLocalPlaylistSearch(localSearchQuery, context)
-        }
-    val displayedLocalFilesPlaylist = localFilesPlaylist
-        ?.takeIf { playlist ->
-            showingLocalPlaylists && playlist.matchesLocalPlaylistSearch(localSearchQuery, context)
-        }
+    val playlistQuery = if (showingLocalPlaylists) localSearchQuery else ""
+    val matches = rememberLocalPlaylistMatches(shownPlaylists, playlistQuery)
+    val displayedFavoritesPlaylist = favoritesPlaylist?.takeIf { showingLocalPlaylists && it.id in matches }
+    val displayedLocalFilesPlaylist = localFilesPlaylist?.takeIf { showingLocalPlaylists && it.id in matches }
     val displayedPlaylists = if (showingLocalPlaylists) {
-        reorderablePlaylists.filter { playlist -> playlist.matchesLocalPlaylistSearch(localSearchQuery, context) }
-    } else {
-        emptyList()
-    }
+        matches.inDisplayOrder(reorderablePlaylists.toList()) { it.id }
+    } else emptyList()
+    val selection = matches.selection(selectedIds, displayedPlaylists.map { it.id })
     val hasPlaylistSearchMatches =
         displayedFavoritesPlaylist != null ||
             displayedPlaylists.isNotEmpty() ||
             displayedLocalFilesPlaylist != null
+    // 显示用的歌单里，本地文件只剩下载的歌；搜歌词要连导入的一起搜
+    val lyricSearch = rememberLibraryLyricSearch(
+        playlists, playlistQuery, offlineMode,
+        typedHere = playlistQuery != carriedSearchQuery,
+        otherMatches = hasPlaylistSearchMatches.takeUnless { matches.pending }
+    )
     SideEffect {
         val playlistStartIndex = 1 +
             (if (selectionMode) 1 else 0) +
@@ -310,9 +284,6 @@ internal fun LocalPlaylistList(
     // 平板边距、导航栏和 1180dp 上限都会让列表比窗口窄，歌手列数要按列表自己的宽度算
     BoxWithConstraints(Modifier.fillMaxSize()) {
     val localArtistColumnCount = remember(maxWidth) { resolveLocalArtistColumnCount(maxWidth) }
-    val localArtistRows = remember(displayedLocalArtists, localArtistColumnCount) {
-        displayedLocalArtists.orEmpty().chunked(localArtistColumnCount)
-    }
     LazyColumn(
         state = reorderState.listState,
         contentPadding = PaddingValues(
@@ -337,131 +308,34 @@ internal fun LocalPlaylistList(
                     localArtistSortMode = sortMode
                     persistLocalArtistSortMode(context, sortMode)
                 },
-                onPlaylistSelected = {
-                    if (selectedLocalCategory != LOCAL_CATEGORY_PLAYLIST) {
+                libraryBrowse = libraryBrowse,
+                onCategorySelected = { category ->
+                    if (selectedLocalCategory != category) {
                         exitSelection()
-                        selectedLocalCategory = LOCAL_CATEGORY_PLAYLIST
-                    }
-                },
-                onArtistSelected = {
-                    if (selectedLocalCategory != LOCAL_CATEGORY_ARTIST) {
-                        exitSelection()
-                        selectedLocalCategory = LOCAL_CATEGORY_ARTIST
+                        carriedSearchQuery = localSearchQuery
+                        selectedLocalCategory = category
                     }
                 }
             )
         }
 
         if (selectedLocalCategory == LOCAL_CATEGORY_ARTIST) {
-            if (displayedLocalArtists?.isEmpty() == true) {
-                item(key = "local_artist_empty") {
-                    LibrarySearchEmptyCard(
-                        titleResId = if (localSearchQuery.isBlank()) {
-                            CoreCommonR.string.library_local_artist_empty
-                        } else {
-                            CoreCommonR.string.library_local_search_empty
-                        },
-                        hintResId = if (localSearchQuery.isBlank()) {
-                            CoreCommonR.string.library_local_artist_hint
-                        } else {
-                            CoreCommonR.string.library_local_search_empty_hint
-                        },
-                        iconIsArtist = true
-                    )
-                }
-            }
-            items(
-                items = localArtistRows,
-                key = { row -> row.joinToString(separator = "|") { artist -> artist.stableKey } }
-            ) { rowArtists ->
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(LocalArtistCardSpacing),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 5.dp)
-                ) {
-                    rowArtists.forEach { artist ->
-                        Box(modifier = Modifier.weight(1f)) {
-                            LocalArtistGridCard(
-                                artist = artist,
-                                onClick = { onArtistClick(artist) },
-                                offlineMode = offlineMode
-                            )
-                        }
-                    }
-                    repeat(localArtistColumnCount - rowArtists.size) {
-                        Spacer(modifier = Modifier.weight(1f))
-                    }
-                }
-            }
+            localArtistItems(
+                displayedLocalArtists, localArtistColumnCount, localSearchQuery.isNotBlank(), offlineMode, onArtistClick
+            )
+        } else if (libraryBrowse != null) {
+            localLibraryBrowseItems(libraryBrowse, localArtistColumnCount, offlineMode)
         } else {
                 if (selectionMode) {
                     item(key = "local_playlist_selection_header") {
-                        val allSelected =
-                            selectedIds.size == displayedPlaylists.size && displayedPlaylists.isNotEmpty()
-                Card(
-                    shape = cardShape,
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.25f)
-                    ),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                    modifier = Modifier
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                        .clip(cardShape)
-                ) {
-                    ListItem(
-                        headlineContent = {
-                            Text(
-                                pluralStringResource(
-                                    AppR.plurals.common_selected_count,
-                                    selectedIds.size,
-                                    selectedIds.size
-                                )
-                            )
-                        },
-                        colors = ListItemDefaults.colors(
-                            containerColor = Color.Transparent
-                        ),
-                        leadingContent = {
-                            HapticIconButton(onClick = { exitSelection() }) {
-                                Icon(
-                                    imageVector = Icons.Filled.Close,
-                                    contentDescription = stringResource(CoreCommonR.string.action_exit_multi_select)
-                                )
-                            }
-                        },
-                        trailingContent = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                HapticTextButton(
-                                    onClick = {
-                                        selectedIds = if (allSelected) {
-                                            emptySet()
-                                        } else {
-                                            displayedPlaylists.map { it.id }.toSet()
-                                        }
-                                    }
-                                ) {
-                                    Text(
-                                        if (allSelected) {
-                                            stringResource(CoreCommonR.string.action_deselect_all)
-                                        } else {
-                                            stringResource(CoreCommonR.string.action_select_all)
-                                        }
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.width(8.dp))
-
-                                HapticTextButton(
-                                    enabled = selectedIds.isNotEmpty(),
-                                    onClick = { deleteSelected() }
-                                ) {
-                                    Text(stringResource(CoreCommonR.string.common_delete_selected))
-                                }
-                            }
-                        }
-                    )
-                }
+                LibrarySelectionHeader(
+                    selectedCount = selection.keys.size,
+                    allSelected = selection.allSelected,
+                    toggleEnabled = !selection.pending,
+                    onExit = { exitSelection() },
+                    onToggleAll = { selectedIds = selection.toggleAll() },
+                    onDeleteSelected = { showDeleteSelectedConfirm = true }
+                )
             }
         }
         if (localSearchQuery.isBlank()) {
@@ -487,17 +361,8 @@ internal fun LocalPlaylistList(
                     leadingContent = {
                         LibraryCoverPlaceholder(icon = Icons.Rounded.Add, tone = LibraryCoverTone.Accent)
                     },
-                    // 全部本地歌单的操作记录放在这里，已删除的歌单也能找回
                     trailingContent = {
-                        HapticIconButton(
-                            onClick = { showPlaylistHistory = true },
-                            enabled = !selectionMode
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.History,
-                                contentDescription = stringResource(AppR.string.playlist_history_open)
-                            )
-                        }
+                        LocalPlaylistCreateRowActions(enabled = !selectionMode) { showPlaylistHistory = true }
                     },
                     colors = ListItemDefaults.colors(
                         containerColor = Color.Transparent
@@ -561,44 +426,14 @@ internal fun LocalPlaylistList(
                     }
                 )
             }
-
-            if (showDeleteSelectedConfirm) {
-                AlertDialog(
-                    onDismissRequest = { showDeleteSelectedConfirm = false },
-                    title = { Text(stringResource(AppR.string.dialog_confirm_delete)) },
-                    text = {
-                        Text(
-                            pluralStringResource(
-                                AppR.plurals.library_delete_selected_confirm,
-                                selectedIds.size,
-                                selectedIds.size
-                            )
-                        )
-                    },
-                    confirmButton = {
-                        HapticTextButton(
-                            onClick = {
-                                val idsToDelete = selectedIds.toList()
-                                exitSelection()
-                                onDelete(idsToDelete)
-                            }
-                        ) { Text(stringResource(CoreCommonR.string.action_delete)) }
-                    },
-                    dismissButton = {
-                        HapticTextButton(
-                            onClick = { showDeleteSelectedConfirm = false }
-                        ) { Text(stringResource(CoreCommonR.string.action_cancel)) }
-                    }
-                )
-            }
             }
         }
 
-        if (localSearchQuery.isNotBlank() && !hasPlaylistSearchMatches) {
+        if (localSearchQuery.isNotBlank() && !matches.pending && !hasPlaylistSearchMatches && lyricSearch.view.foundNothing) {
             item(key = "local_playlist_search_empty") {
                 LibrarySearchEmptyCard(
                     titleResId = CoreCommonR.string.library_local_search_empty,
-                    hintResId = CoreCommonR.string.library_local_search_empty_hint,
+                    hintResId = AppR.string.library_lyric_empty_hint,
                     iconIsArtist = false
                 )
             }
@@ -606,60 +441,8 @@ internal fun LocalPlaylistList(
 
         displayedFavoritesPlaylist?.let { system ->
             item(key = "local_playlist_favorites") {
-                val displayName = SystemLocalPlaylists.resolve(system.id, system.name, context)?.currentName ?: system.name
-                Card(
-                    shape = cardShape,
-                    colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                    modifier = Modifier
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                        .clip(cardShape)
-                        .combinedClickable(
-                            onClick = {
-                                if (!selectionMode) {
-                                    onClick(system)
-                                }
-                            }
-                        )
-                ) {
-                    ListItem(
-                        headlineContent = {
-                            Text(
-                                displayName,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        supportingContent = {
-                            Text(
-                                pluralStringResource(AppR.plurals.library_song_count, system.songs.size, system.songs.size),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        },
-                        colors = ListItemDefaults.colors(
-                            containerColor = Color.Transparent
-                        ),
-                        leadingContent = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (selectionMode) {
-                                    Spacer(modifier = Modifier.size(24.dp))
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                }
-                                val cover = rememberPlaylistDisplayCoverUrl(
-                                    playlist = system,
-                                    resolveLocalFallback = true
-                                )
-                                if (!cover.isNullOrEmpty()) {
-                                    LibraryPlaylistCoverImage(
-                                        cover = cover,
-                                        offlineMode = offlineMode
-                                    )
-                                } else {
-                                    LibraryCoverPlaceholder(icon = Icons.Rounded.Favorite, tone = LibraryCoverTone.Favorite)
-                                }
-                            }
-                        }
-                    )
+                LocalSystemPlaylistCard(system, selectionMode, offlineMode, onClick) {
+                    LibraryCoverPlaceholder(icon = Icons.Rounded.Favorite, tone = LibraryCoverTone.Favorite)
                 }
             }
         }
@@ -677,7 +460,7 @@ internal fun LocalPlaylistList(
                 val systemPlaylist = SystemLocalPlaylists.resolve(pl.id, pl.name, context)
                 val displayName = systemPlaylist?.currentName ?: pl.name
                 val isSystemPlaylist = systemPlaylist != null
-                val isSelected = selectionMode && selectedIds.contains(pl.id)
+                val isSelected = selectionMode && pl.id in selection.keys
                 val rowContainerColor = if (isSelected) {
                     MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f)
                 } else {
@@ -707,13 +490,13 @@ internal fun LocalPlaylistList(
                         .combinedClickable(
                             onClick = {
                                 if (selectionMode) {
-                                    toggleSelection(pl.id)
+                                    selectedIds = selection.toggle(pl.id)
                                 } else {
                                     onClick(pl)
                                 }
                             },
                             onLongClick = {
-                                if (!selectionMode && !isSystemPlaylist) {
+                                if (!selectionMode && !isSystemPlaylist && !selection.pending) {
                                     selectionMode = true
                                     selectedIds = setOf(pl.id)
                                 }
@@ -743,9 +526,9 @@ internal fun LocalPlaylistList(
                                     Checkbox(
                                         checked = isSelected,
                                         onCheckedChange = {
-                                            if (!isSystemPlaylist) toggleSelection(pl.id)
+                                            if (!isSystemPlaylist) selectedIds = selection.toggle(pl.id)
                                         },
-                                        enabled = !isSystemPlaylist
+                                        enabled = !isSystemPlaylist && !selection.pending
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                 }
@@ -803,6 +586,7 @@ internal fun LocalPlaylistList(
                                                 showDeleteDialog = true
                                             }
                                         )
+                                        ModMenuItems(pl.modSubject(displayName)) { showMenu = false }
                                     }
                                 }
                             }
@@ -849,7 +633,7 @@ internal fun LocalPlaylistList(
                         onDismissRequest = { showDeleteDialog = false },
                         title = { Text(stringResource(CoreCommonR.string.action_delete)) },
                         text = {
-                            Text(stringResource(CoreCommonR.string.library_delete_playlist_confirm, displayName))
+                            DialogMessage(stringResource(CoreCommonR.string.library_delete_playlist_confirm, displayName))
                         },
                         confirmButton = {
                             HapticTextButton(
@@ -872,65 +656,89 @@ internal fun LocalPlaylistList(
 
         displayedLocalFilesPlaylist?.let { system ->
             item(key = "local_playlist_local_files") {
-                val displayName = SystemLocalPlaylists.resolve(system.id, system.name, context)?.currentName ?: system.name
-                Card(
-                    shape = cardShape,
-                    colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                    modifier = Modifier
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                        .clip(cardShape)
-                        .combinedClickable(
-                            onClick = {
-                                if (!selectionMode) {
-                                    onClick(system)
-                                }
-                            }
-                        )
-                ) {
-                    ListItem(
-                        headlineContent = {
-                            Text(
-                                displayName,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        supportingContent = {
-                            Text(
-                                pluralStringResource(AppR.plurals.library_song_count, system.songs.size, system.songs.size),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        },
-                        colors = ListItemDefaults.colors(
-                            containerColor = Color.Transparent
-                        ),
-                        leadingContent = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (selectionMode) {
-                                    Spacer(modifier = Modifier.size(24.dp))
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                }
-                                val cover = rememberPlaylistDisplayCoverUrl(
-                                    playlist = system,
-                                    resolveLocalFallback = true
-                                )
-                                if (!cover.isNullOrEmpty()) {
-                                    LibraryPlaylistCoverImage(
-                                        cover = cover,
-                                        offlineMode = offlineMode
-                                    )
-                                } else {
-                                    LibraryCoverPlaceholder(icon = Icons.Rounded.Folder)
-                                }
-                            }
-                        }
-                    )
+                LocalSystemPlaylistCard(system, selectionMode, offlineMode, onClick) {
+                    LibraryCoverPlaceholder(icon = Icons.Rounded.Folder)
                 }
             }
         }
+        if (!selectionMode) lyricSearchItems(lyricSearch)
     }
     }
+    // 删除确认不能放在新建歌单那一项里：搜索时那一项不存在，确认框也就弹不出来
+    if (showDeleteSelectedConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteSelectedConfirm = false },
+            title = { Text(stringResource(AppR.string.dialog_confirm_delete)) },
+            text = {
+                DialogMessage(
+                    pluralStringResource(
+                        AppR.plurals.library_delete_selected_confirm,
+                        selection.keys.size,
+                        selection.keys.size
+                    )
+                )
+            },
+            confirmButton = {
+                HapticTextButton(
+                    enabled = selection.keys.isNotEmpty(),
+                    onClick = {
+                        val idsToDelete = selection.keys.toList()
+                        exitSelection()
+                        onDelete(idsToDelete)
+                    }
+                ) { Text(stringResource(CoreCommonR.string.action_delete)) }
+            },
+            dismissButton = {
+                HapticTextButton(
+                    onClick = { showDeleteSelectedConfirm = false }
+                ) { Text(stringResource(CoreCommonR.string.action_cancel)) }
+            }
+        )
+    }
+    }
+}
+
+/** 红心收藏和本地文件：不能选中、改名或删除 */
+@Composable
+private fun LocalSystemPlaylistCard(
+    playlist: LocalPlaylist,
+    selectionMode: Boolean,
+    offlineMode: Boolean,
+    onClick: (LocalPlaylist) -> Unit,
+    placeholder: @Composable () -> Unit
+) {
+    val context = LocalContext.current
+    val cardShape = neriRoundedShape(12.dp)
+    val displayName = SystemLocalPlaylists.displayName(playlist.id, playlist.name, context) ?: playlist.name
+    Card(
+        shape = cardShape,
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        modifier = Modifier
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .clip(cardShape)
+            .modClickable({ playlist.modSubject(displayName).takeUnless { selectionMode } }) { if (!selectionMode) onClick(playlist) }
+    ) {
+        ListItem(
+            headlineContent = { Text(displayName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            supportingContent = {
+                Text(
+                    pluralStringResource(AppR.plurals.library_song_count, playlist.songs.size, playlist.songs.size),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            leadingContent = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (selectionMode) {
+                        Spacer(modifier = Modifier.size(24.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    val cover = rememberPlaylistDisplayCoverUrl(playlist = playlist, resolveLocalFallback = true)
+                    if (cover.isNullOrEmpty()) placeholder() else LibraryPlaylistCoverImage(cover = cover, offlineMode = offlineMode)
+                }
+            }
+        )
     }
 }
 
@@ -954,48 +762,68 @@ internal fun LocalLibraryHeaderContent(
     onSearchQueryChange: (String) -> Unit,
     artistSortMode: LocalArtistSortMode,
     onArtistSortModeChange: (LocalArtistSortMode) -> Unit,
-    onPlaylistSelected: () -> Unit,
-    onArtistSelected: () -> Unit
+    libraryBrowse: LocalLibraryBrowseState?,
+    onCategorySelected: (Int) -> Unit
 ) {
     Column(Modifier.fillMaxWidth()) {
-        LocalCategoryTabs(
-            selectedCategory = selectedLocalCategory,
-            onPlaylistSelected = onPlaylistSelected,
-            onArtistSelected = onArtistSelected
-        )
-        if (!selectionMode) {
-            if (selectedLocalCategory == LOCAL_CATEGORY_ARTIST) {
-                LocalArtistSearchAndSortRow(
-                    query = searchQuery,
-                    onQueryChange = onSearchQueryChange,
-                    sortMode = artistSortMode,
-                    onSortModeChange = onArtistSortModeChange
-                )
-            } else {
-                LibraryInlineSearchField(
-                    query = searchQuery,
-                    onQueryChange = onSearchQueryChange,
-                    placeholderResId = CoreCommonR.string.library_local_playlist_search_hint
-                )
+        LocalCategoryTabs(selectedCategory = selectedLocalCategory, onCategorySelected = onCategorySelected)
+        if (selectionMode) return@Column
+        when {
+            libraryBrowse != null -> LocalLibrarySearchAndSortRow(
+                query = searchQuery,
+                onQueryChange = onSearchQueryChange,
+                placeholderResId = if (libraryBrowse.showingAlbums) {
+                    AppR.string.local_library_album_search_hint
+                } else {
+                    AppR.string.local_library_folder_search_hint
+                },
+                sortDescriptionResId = if (libraryBrowse.importActions != null) {
+                    AppR.string.local_library_folder_menu
+                } else {
+                    AppR.string.local_library_sort
+                }
+            ) { dismiss ->
+                libraryBrowse.importActions?.let { LocalFolderImportMenuItems(it, dismiss) }
+                libraryBrowse.sortModes.forEach { mode ->
+                    LocalArtistSortMenuItem(
+                        selected = libraryBrowse.sortMode == mode,
+                        text = stringResource(mode.labelRes),
+                        onClick = {
+                            libraryBrowse.onSortModeChange(mode)
+                            dismiss()
+                        }
+                    )
+                }
             }
+            selectedLocalCategory == LOCAL_CATEGORY_ARTIST -> LocalArtistSearchAndSortRow(
+                query = searchQuery,
+                onQueryChange = onSearchQueryChange,
+                sortMode = artistSortMode,
+                onSortModeChange = onArtistSortModeChange
+            )
+            else -> LibraryInlineSearchField(
+                query = searchQuery,
+                onQueryChange = onSearchQueryChange,
+                placeholderResId = CoreCommonR.string.library_local_playlist_search_hint
+            )
         }
     }
 }
 
+/** 标签顺序就是 LOCAL_CATEGORY_* 的取值顺序 */
 @Composable
 internal fun LocalCategoryTabs(
     selectedCategory: Int,
-    onPlaylistSelected: () -> Unit,
-    onArtistSelected: () -> Unit
+    onCategorySelected: (Int) -> Unit
 ) {
     LibrarySecondaryTabs(
         labels = listOf(
             stringResource(CoreCommonR.string.library_favorite_tab_playlists),
-            stringResource(CoreCommonR.string.library_favorite_tab_artists)
+            stringResource(CoreCommonR.string.library_favorite_tab_artists),
+            stringResource(AppR.string.local_library_tab_albums),
+            stringResource(AppR.string.local_library_tab_folders)
         ),
         selectedIndex = selectedCategory,
-        onSelected = { index ->
-            if (index == LOCAL_CATEGORY_ARTIST) onArtistSelected() else onPlaylistSelected()
-        }
+        onSelected = onCategorySelected
     )
 }

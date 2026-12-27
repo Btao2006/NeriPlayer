@@ -28,8 +28,8 @@ import moe.ouom.neriplayer.R as AppR
 import moe.ouom.neriplayer.ui.i18n.UiText
 
 class ConfigTransferViewModel : ViewModel() {
-    private val _uiState = MutableStateFlow(ConfigTransferUiState())
-    val uiState: StateFlow<ConfigTransferUiState> = _uiState
+    val uiState: StateFlow<ConfigTransferUiState>
+        field = MutableStateFlow(ConfigTransferUiState())
 
     private var configFileManager: ConfigFileManager? = null
     private var strings: ConfigTransferStrings? = null
@@ -67,13 +67,13 @@ class ConfigTransferViewModel : ViewModel() {
     }
 
     fun requestExportOptions() {
-        if (_uiState.value.isExporting) return
+        if (uiState.value.isExporting) return
         cancelExportSelection()
-        _uiState.value = _uiState.value.copy(showExportOptions = true)
+        uiState.value = uiState.value.copy(showExportOptions = true)
     }
 
     fun prepareExport(includeLoginState: Boolean, password: String?): Boolean {
-        if (!_uiState.value.showExportOptions || _uiState.value.isExporting) return false
+        if (!uiState.value.showExportOptions || uiState.value.isExporting) return false
         cancelExportSelection()
         exportOptions = ConfigExportOptions(includeLoginState)
         exportPassword = password?.toCharArray()
@@ -84,7 +84,7 @@ class ConfigTransferViewModel : ViewModel() {
         exportPassword?.fill('\u0000')
         exportPassword = null
         exportOptions = null
-        _uiState.value = _uiState.value.copy(showExportOptions = false)
+        uiState.value = uiState.value.copy(showExportOptions = false)
     }
 
     fun exportConfig(uri: Uri) {
@@ -92,7 +92,8 @@ class ConfigTransferViewModel : ViewModel() {
         val resources = strings ?: return
         // 文件选择返回前进程重建时，需要重新选择保护选项
         val options = exportOptions ?: run {
-            _uiState.value = _uiState.value.copy(
+            NPLogger.w("ConfigTransferViewModel", "Config export rejected: options were lost before the file picker returned")
+            uiState.value = uiState.value.copy(
                 lastExportSuccess = false,
                 lastExportMessage = resources.exportFailed(resources.exportOptionsExpired)
             )
@@ -102,7 +103,7 @@ class ConfigTransferViewModel : ViewModel() {
         exportOptions = null
         exportPassword = null
 
-        _uiState.value = _uiState.value.copy(
+        uiState.value = uiState.value.copy(
             isExporting = true,
             exportProgress = resources.exporting
         )
@@ -115,7 +116,8 @@ class ConfigTransferViewModel : ViewModel() {
             }
             result.fold(
                 onSuccess = { fileName ->
-                    _uiState.value = _uiState.value.copy(
+                    NPLogger.i("ConfigTransferViewModel", "Config export finished: options=$options, protected=${password != null}")
+                    uiState.value = uiState.value.copy(
                         isExporting = false,
                         exportProgress = null,
                         lastExportSuccess = true,
@@ -123,7 +125,7 @@ class ConfigTransferViewModel : ViewModel() {
                     )
                 },
                 onFailure = { exception ->
-                    _uiState.value = _uiState.value.copy(
+                    uiState.value = uiState.value.copy(
                         isExporting = false,
                         exportProgress = null,
                         lastExportSuccess = false,
@@ -136,11 +138,11 @@ class ConfigTransferViewModel : ViewModel() {
     }
 
     fun importConfig(uri: Uri) {
-        if (_uiState.value.isImporting) return
+        if (uiState.value.isImporting) return
         val manager = configFileManager ?: return
         val resources = strings ?: return
 
-        _uiState.value = _uiState.value.copy(
+        uiState.value = uiState.value.copy(
             isImporting = true,
             importProgress = resources.importing,
             lastImportSuccess = null,
@@ -152,7 +154,9 @@ class ConfigTransferViewModel : ViewModel() {
                 val result = importWithPassword(manager, uri)
                 result.fold(
                     onSuccess = { importResult ->
-                        _uiState.value = _uiState.value.copy(
+                        NPLogger.i("ConfigTransferViewModel", "Config import finished: settings=${importResult.restoredSettingsCount}, auth=${importResult.restoredAuthCount}, " +
+                            "sync=${importResult.restoredSyncCount}, warnings=${importResult.warningCodes}, recreate=${importResult.requiresActivityRecreate}")
+                        uiState.value = uiState.value.copy(
                             isImporting = false,
                             importProgress = null,
                             lastImportSuccess = true,
@@ -162,7 +166,9 @@ class ConfigTransferViewModel : ViewModel() {
                     },
                     onFailure = { exception ->
                         val cancelled = exception is ConfigImportCancelledException
-                        _uiState.value = _uiState.value.copy(
+                        // 异常消息可能带出配置内容，只记类型
+                        NPLogger.w("ConfigTransferViewModel", "Config import stopped: cancelled=$cancelled, error=${exception.javaClass.simpleName}")
+                        uiState.value = uiState.value.copy(
                             isImporting = false,
                             importProgress = null,
                             lastImportSuccess = if (cancelled) null else false,
@@ -191,6 +197,7 @@ class ConfigTransferViewModel : ViewModel() {
                 confirmCompatibilityStorage = ::awaitCompatibilityStorageConfirmation
             )
             if (result.exceptionOrNull() !is ConfigBackupPasswordException) return result
+            NPLogger.w("ConfigTransferViewModel", "Config import password rejected, asking again")
             invalidPassword = true
         }
     }
@@ -198,13 +205,13 @@ class ConfigTransferViewModel : ViewModel() {
     private suspend fun awaitImportPassword(invalidPassword: Boolean): CharArray? = withContext(Dispatchers.Main.immediate) {
         val request = CompletableDeferred<CharArray?>()
         pendingPassword = request
-        _uiState.value = _uiState.value.copy(requiresConfigPassword = true, isConfigPasswordInvalid = invalidPassword)
+        uiState.value = uiState.value.copy(requiresConfigPassword = true, isConfigPasswordInvalid = invalidPassword)
         try {
             request.await()
         } finally {
             if (pendingPassword === request) {
                 pendingPassword = null
-                _uiState.value = _uiState.value.copy(requiresConfigPassword = false)
+                uiState.value = uiState.value.copy(requiresConfigPassword = false)
             }
         }
     }
@@ -225,13 +232,14 @@ class ConfigTransferViewModel : ViewModel() {
     private suspend fun awaitCompatibilityStorageConfirmation(): Boolean = withContext(Dispatchers.Main.immediate) {
         val confirmation = CompletableDeferred<Boolean>()
         pendingCompatibilityConfirmation = confirmation
-        _uiState.value = _uiState.value.copy(requiresAuthStorageConfirmation = true)
+        NPLogger.i("ConfigTransferViewModel", "Config import waiting for storage consent")
+        uiState.value = uiState.value.copy(requiresAuthStorageConfirmation = true)
         try {
             confirmation.await()
         } finally {
             if (pendingCompatibilityConfirmation === confirmation) {
                 pendingCompatibilityConfirmation = null
-                _uiState.value = _uiState.value.copy(requiresAuthStorageConfirmation = false)
+                uiState.value = uiState.value.copy(requiresAuthStorageConfirmation = false)
             }
         }
     }
@@ -252,7 +260,7 @@ class ConfigTransferViewModel : ViewModel() {
     }
 
     private fun clearPendingImportState() {
-        _uiState.value = _uiState.value.copy(
+        uiState.value = uiState.value.copy(
             isImporting = false,
             importProgress = null,
             requiresAuthStorageConfirmation = false,
@@ -263,7 +271,7 @@ class ConfigTransferViewModel : ViewModel() {
 
     fun clearExportStatus() {
         NPLogger.d("ConfigTransferViewModel", "clearExportStatus called")
-        _uiState.value = _uiState.value.copy(
+        uiState.value = uiState.value.copy(
             lastExportSuccess = null,
             lastExportMessage = null
         )
@@ -271,14 +279,14 @@ class ConfigTransferViewModel : ViewModel() {
 
     fun clearImportStatus() {
         NPLogger.d("ConfigTransferViewModel", "clearImportStatus called")
-        _uiState.value = _uiState.value.copy(
+        uiState.value = uiState.value.copy(
             lastImportSuccess = null,
             lastImportMessage = null
         )
     }
 
     fun consumeImportRecreateRequest() {
-        _uiState.value = _uiState.value.copy(importRequiresActivityRecreate = false)
+        uiState.value = uiState.value.copy(importRequiresActivityRecreate = false)
     }
 
     fun generateBackupFileName(): String {

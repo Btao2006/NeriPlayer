@@ -159,6 +159,8 @@ bool fillPlayerTransfer(
     const size_t playerBytes = replayBytes + pipelineBytes;
     if (playerBytes > 0) {
         handle->player.pcmPipeline.applyTransportStartRamp(buffer, playerBytes);
+        // 重放缓冲和新取的 PCM 都不能越过失败的硬件音量写入
+        handle->featureUnits.volume.silenceIfNeeded(buffer, playerBytes);
     }
     if (userData != nullptr) {
         const int64_t queuedFrames = static_cast<int64_t>(
@@ -641,6 +643,24 @@ Java_moe_ouom_neriplayer_core_player_usb_transport_UsbExclusiveNativeBridge_nati
     const float requestedVolume = std::clamp(static_cast<float>(volume), 0.0f, 1.0f);
     holder->player.playerVolume.store(requestedVolume);
     holder->player.pcmPipeline.setTargetGain(holder->player.focusMuted.load() ? 0.0f : requestedVolume);
+    return JNI_TRUE;
+}
+
+extern "C"
+JNIEXPORT jboolean JNICALL
+Java_moe_ouom_neriplayer_core_player_usb_transport_UsbExclusiveNativeBridge_nativeSetPlayerBalance(
+    JNIEnv* env,
+    jclass /*clazz*/,
+    jlong handleValue,
+    jfloat balance
+) {
+    static_cast<void>(env);
+    const auto holder = acquireHandle(handleValue);
+    if (holder == nullptr || holder->recovery.closing.load()) {
+        return JNI_FALSE;
+    }
+    // 只写原子量，掉线期间也可以更新，恢复后的首包直接按新平衡输出
+    holder->player.pcmPipeline.setChannelBalance(static_cast<float>(balance));
     return JNI_TRUE;
 }
 

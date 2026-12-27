@@ -1,6 +1,8 @@
 package moe.ouom.neriplayer.core.download.manager.commit
 
+import moe.ouom.neriplayer.common.logging.logFallback
 import moe.ouom.neriplayer.core.download.manager.recovery.DownloadInvalidCoreRecovery
+import moe.ouom.neriplayer.core.download.manager.runtime.taggedByMods
 import android.content.Context
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CancellationException
@@ -53,7 +55,7 @@ internal suspend fun isDownloadMetadataPostProcessingEnabled(context: Context): 
     return runCatching {
         context.applicationContext.autoSettingFlow(setting).first()
     }.getOrElse { error ->
-        NPLogger.w(TAG, "读取元信息后处理设置失败，按默认值处理: ${error.message}")
+        NPLogger.w(TAG, "读取元信息后处理设置失败，按默认值处理: ${error.message}", error)
         setting.defaultValue
     }
 }
@@ -63,7 +65,7 @@ internal suspend fun isStandardizedLyricEmbeddingEnabled(context: Context): Bool
     return runCatching {
         context.applicationContext.autoSettingFlow(setting).first()
     }.getOrElse { error ->
-        NPLogger.w(TAG, "读取标准化歌词嵌入设置失败，按默认值处理: ${error.message}")
+        NPLogger.w(TAG, "读取标准化歌词嵌入设置失败，按默认值处理: ${error.message}", error)
         setting.defaultValue
     }
 }
@@ -630,7 +632,7 @@ internal class DownloadEnrichment(
                 resolveExistingSidecars = false,
                 operationId = operationId
             )
-        }
+        }.logFallback(TAG) { "资产补齐失败后写入元数据失败: file=${enrichmentAudio.name}" }
         runCatching {
             managedDownloadArtifactCoordinator.markDegradedComplete(
                 context = context,
@@ -639,7 +641,7 @@ internal class DownloadEnrichment(
                 errorCode = "ASSET_ENRICHMENT_FAILED",
                 retainLease = true
             )
-        }
+        }.logFallback(TAG) { "资产补齐失败后写入成品状态失败: song=${song.name}" }
         val degradedStatePersisted = runCatching {
             DownloadExecutionRoomStore.updateState(
                 context = context,
@@ -688,6 +690,7 @@ internal class DownloadEnrichment(
             DownloadOperationTracePhase.ENRICHMENT_TAG_STARTED
         )
         try {
+            val taggedSong = taggedByMods(song)
             repeat(METADATA_POST_PROCESSING_MAX_ATTEMPTS) { attempt ->
                 if (downloadCancellation.isCancelled(songKey)) {
                     return MetadataPostProcessingResult.RETRYABLE_FAILURE
@@ -699,7 +702,7 @@ internal class DownloadEnrichment(
                         DownloadedAudioTagWriter.write(
                             context = context,
                             audio = audio,
-                            song = song,
+                            song = taggedSong,
                             sidecarReferences = sidecarReferences,
                             standardizedLyricEmbeddingEnabled = standardizedLyricEmbeddingEnabled
                         )

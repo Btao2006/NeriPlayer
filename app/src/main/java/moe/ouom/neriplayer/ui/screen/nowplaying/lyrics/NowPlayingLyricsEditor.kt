@@ -54,11 +54,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import moe.ouom.neriplayer.ui.component.overlay.DensityScaledAlertDialog as AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
+import moe.ouom.neriplayer.ui.component.control.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.LocalContentColor
-import androidx.compose.material3.OutlinedTextField
+import moe.ouom.neriplayer.ui.component.control.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -71,7 +71,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,6 +96,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.ouom.neriplayer.common.R as CoreCommonR
+import moe.ouom.neriplayer.ui.component.overlay.DialogMessage
 import moe.ouom.neriplayer.ui.i18n.UiText
 import moe.ouom.neriplayer.ui.i18n.asString
 import moe.ouom.neriplayer.data.model.lyrics.matching.EditableLyricMatchRequest
@@ -118,6 +118,8 @@ import moe.ouom.neriplayer.ui.theme.neriSearchFieldColors
 import moe.ouom.neriplayer.ui.theme.neriInputFieldShape
 import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.ui.screen.nowplaying.edit.EditSongLyricsDraft
+import moe.ouom.neriplayer.ui.i18n.failureReason
+import moe.ouom.neriplayer.ui.util.rememberStorageSafeScope
 
 internal class NowPlayingLyricsEditorOwner(
     private val song: SongItem,
@@ -381,7 +383,7 @@ fun LyricsEditorSheet(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
+    val coroutineScope = rememberStorageSafeScope()
     val clipboard = LocalClipboard.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -450,7 +452,7 @@ fun LyricsEditorSheet(
             errorMessage = { error ->
                 UiText.Resource(
                     CoreCommonR.string.lyrics_match_error,
-                    listOf(editableLyricMatchFailureDescription(error))
+                    listOf(failureReason(error))
                 )
             }
         )
@@ -494,7 +496,7 @@ fun LyricsEditorSheet(
         AlertDialog(
             onDismissRequest = { showLocalMetadataWriteBackConfirm = false },
             title = { Text(stringResource(CoreCommonR.string.local_song_metadata_write_confirm_title)) },
-            text = { Text(stringResource(CoreCommonR.string.local_song_metadata_write_confirm_message)) },
+            text = { DialogMessage(stringResource(CoreCommonR.string.local_song_metadata_write_confirm_message)) },
             confirmButton = {
                 HapticTextButton(
                     onClick = {
@@ -522,7 +524,7 @@ fun LyricsEditorSheet(
         AlertDialog(
             onDismissRequest = { showEmbeddedLyricsOverwriteConfirm = false },
             title = { Text(stringResource(CoreCommonR.string.local_lyrics_embedded_overwrite_title)) },
-            text = { Text(stringResource(CoreCommonR.string.local_lyrics_embedded_overwrite_message)) },
+            text = { DialogMessage(stringResource(CoreCommonR.string.local_lyrics_embedded_overwrite_message)) },
             confirmButton = {
                 HapticTextButton(
                     onClick = {
@@ -782,9 +784,6 @@ private fun LyricsEditorSaveLabel(saving: Boolean) {
     if (saving) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
     else Text(stringResource(CoreCommonR.string.music_save_changes), maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
-
-internal fun editableLyricMatchFailureDescription(error: Throwable): String =
-    error.message.orEmpty().ifBlank { error.javaClass.simpleName }
 
 private suspend fun readLyricsClipboardText(clipboard: Clipboard, context: Context): String? {
     val entry = clipboard.getClipEntry() ?: return null

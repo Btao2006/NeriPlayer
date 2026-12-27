@@ -5,7 +5,7 @@ import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.data.local.database.NeriUserDataDatabase
 import moe.ouom.neriplayer.data.local.database.entity.MigrationMetadataEntity
 import moe.ouom.neriplayer.common.io.writeUtf8Atomically
-import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import moe.ouom.neriplayer.core.download.DownloadLibrarySnapshot
 
 /** Compatibility adapter for code that still names the old Room store. */
@@ -20,7 +20,14 @@ internal class ManagedDownloadSnapshotRoomStore(
             context.applicationContext,
             expectedKey
         ) ?: return null
-        markDiskPrimary(restored.first)
+        try {
+            markDiskPrimary(restored.first)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            // 存储空间不足时标记写不进去，已经读出来的索引照样能用
+            NPLogger.w(TAG, "更新下载索引标记失败: ${error.message}", error)
+        }
         return restored
     }
 
@@ -47,15 +54,16 @@ internal class ManagedDownloadSnapshotRoomStore(
                 ManagedDownloadSnapshotJsonCodec.write(writer, cacheKey, snapshot)
             }
             true
-        } catch (error: IOException) {
-            NPLogger.w(TAG, "写入下载索引缓存失败: ${error.message}")
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            // 数据库写满抛的是运行时异常，索引可以重建，不能让它带走进程
+            NPLogger.w(TAG, "写入下载索引缓存失败: ${error.message}", error)
             false
         }
     }
 
-    override suspend fun clear() {
-        ManagedDownloadSnapshotDiskCache.delete(context.applicationContext)
-    }
+    override suspend fun clear(): Boolean = ManagedDownloadSnapshotDiskCache.delete(context.applicationContext)
 
     private suspend fun markDiskPrimary(rootKey: String) {
         val nowMs = System.currentTimeMillis()

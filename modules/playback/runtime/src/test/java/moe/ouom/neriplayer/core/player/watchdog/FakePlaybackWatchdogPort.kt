@@ -32,6 +32,7 @@ internal class FakePlaybackWatchdogPort(
     var usbAudioPathState = UsbExclusiveAudioPathState()
     var mediaUrl: String? = "https://audio.example/track.flac"
     var requiresPcm: Boolean? = null
+    var offloaded: Boolean? = null
     var offloadFallbackActive = false
     var usbRecoveryScheduled = false
 
@@ -42,7 +43,7 @@ internal class FakePlaybackWatchdogPort(
     var urlRefreshInFlight = false
     var audioRouteMuted = false
     var pendingPause = false
-    var holdForNetwork = false
+    var holdForLostSource = false
     val calls = mutableListOf<String>()
 
     override fun mainScope(): CoroutineScope = scope
@@ -84,9 +85,10 @@ internal class FakePlaybackWatchdogPort(
     override fun usbAudioPathState(): UsbExclusiveAudioPathState = usbAudioPathState
     override fun currentMediaUrl(): String? = mediaUrl
     override fun requiresPcmAudioProcessing(): Boolean? = requiresPcm
+    override fun offloadedPlayback(): Boolean? = offloaded
     override fun isAudioOffloadStallFallbackActive(): Boolean = offloadFallbackActive
 
-    override fun activateAudioOffloadStallFallback() {
+    override fun activateAudioOffloadStallFallback(confirmed: Boolean) {
         offloadFallbackActive = true
     }
 
@@ -117,9 +119,9 @@ internal class FakePlaybackWatchdogPort(
         calls += "wakeLock($requestToken,$reason)"
     }
 
-    override fun holdPlaybackForNetworkIfOffline(reason: String): Boolean {
+    override fun holdPlaybackIfSourceLost(reason: String): Boolean {
         calls += "hold($reason)"
-        return holdForNetwork
+        return holdForLostSource
     }
 
     override fun postPlaybackFailedError(errorCode: String) {

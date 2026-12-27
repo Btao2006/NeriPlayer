@@ -2,6 +2,7 @@ package moe.ouom.neriplayer.core.player.usb.session
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -115,6 +116,27 @@ class UsbExclusiveSessionOpenGateTest {
     }
 
     @Test
+    fun `an unsupported format leaves the dac open for the next song`() {
+        val gate = UsbExclusiveSessionOpenGate()
+        gate.recordNativeOpenFailure("no_compatible_usb_audio_format:uac1={} uac2={rate_unsupported}", nowMs = 1_000L)
+        assertNull(gate.error(1_000L, 0))
+
+        gate.recordNativeOpenFailure("sample_rate_negotiation_failed:uac2_sample_rate_unsupported_by_range", nowMs = 1_000L)
+        assertNull(gate.error(1_000L, 0))
+
+        val clockFault = UsbExclusiveSessionOpenGate()
+        clockFault.recordNativeOpenFailure("sample_rate_negotiation_failed:uac2_sample_rate_set_cur_short", nowMs = 1_000L)
+        assertNotNull(clockFault.error(1_000L, 0))
+
+        gate.recordNativeOpenFailure("no_compatible_usb_audio_format:uac1={LIBUSB_ERROR_NO_DEVICE}", nowMs = 1_000L)
+        assertTrue(gate.error(1_000L, 0).orEmpty().endsWith("remainingMs=18000"))
+
+        val unread = UsbExclusiveSessionOpenGate()
+        unread.recordNativeOpenFailure("no_compatible_usb_audio_format:uac1={active_config_failed:LIBUSB_ERROR_IO}", nowMs = 1_000L)
+        assertTrue(unread.error(1_000L, 0).orEmpty().endsWith("remainingMs=18000"))
+    }
+
+    @Test
     fun `fresh open request is retained only for active player session`() {
         val gate = UsbExclusiveSessionOpenGate()
         gate.requireFreshOpen("output_changed")
@@ -144,5 +166,20 @@ class UsbExclusiveSessionOpenGateTest {
             gate.block(reason, 8_000L, nowMs = 1_000L)
             assertTrue(reason, gate.clearRecoverableUserActionBlock())
         }
+    }
+
+    @Test
+    fun `a device unplugged while waiting for the session leaves the detach state for the next plug in`() {
+        val gate = UsbExclusiveSessionOpenGate()
+        gate.markDeviceDetached()
+        gate.block("usb_device_detached", 18_000L, nowMs = 1_000L, minimumDelayMs = 18_000L)
+        val blocked = gate.error(2_000L, 0)
+
+        assertFalse(gate.handleDeviceAttached(true, matchesSelectedDevice = true, isStillAttached = { false }))
+        assertNotNull(blocked)
+        assertEquals(blocked, gate.error(2_000L, 0))
+
+        assertTrue(gate.handleDeviceAttached(true, matchesSelectedDevice = true, isStillAttached = { true }))
+        assertNull(gate.error(2_000L, 0))
     }
 }

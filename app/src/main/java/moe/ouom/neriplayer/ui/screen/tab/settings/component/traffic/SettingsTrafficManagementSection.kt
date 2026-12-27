@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -20,7 +19,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -36,6 +34,7 @@ import moe.ouom.neriplayer.data.model.stats.PlaybackStatsPeriod
 import moe.ouom.neriplayer.data.model.traffic.TrafficStatsSummary
 import moe.ouom.neriplayer.data.traffic.aggregateTrafficStatsForPeriod
 import moe.ouom.neriplayer.data.settings.generated.AutoSettingsKeys
+import moe.ouom.neriplayer.ui.component.overlay.DialogMessage
 import moe.ouom.neriplayer.ui.settings.AutoSettingsListItem
 import moe.ouom.neriplayer.data.settings.generated.AutoSettingsMetadata
 import moe.ouom.neriplayer.ui.screen.history.stats.StatsPeriodSelector
@@ -43,10 +42,11 @@ import moe.ouom.neriplayer.ui.screen.tab.settings.miuix.MiuixSettingsDialog
 import moe.ouom.neriplayer.ui.screen.tab.settings.miuix.MiuixSettingsOutlinedButton
 import moe.ouom.neriplayer.ui.screen.tab.settings.miuix.MiuixSettingsSwitch
 import moe.ouom.neriplayer.ui.screen.tab.settings.miuix.MiuixSettingsTextButton
+import moe.ouom.neriplayer.ui.util.rememberStorageSafeScope
 
 @Composable
 internal fun SettingsTrafficManagementSection() {
-    val scope = rememberCoroutineScope()
+    val scope = rememberStorageSafeScope()
     val dailyStats by AppContainer.trafficStatsRepo.dailyStatsFlow.collectAsState()
     val highRiskPromptEnabled by AppContainer.settingsRepo.mobileDataHighRiskPromptEnabledFlow
         .collectAsState(initial = true)
@@ -115,7 +115,7 @@ internal fun SettingsTrafficManagementSection() {
         MiuixSettingsDialog(
             onDismissRequest = { showClearDialog = false },
             title = { Text(stringResource(CoreCommonR.string.traffic_stats_clear_title)) },
-            text = { Text(stringResource(CoreCommonR.string.traffic_stats_clear_message)) },
+            text = { DialogMessage(stringResource(CoreCommonR.string.traffic_stats_clear_message)) },
             confirmButton = {
                 MiuixSettingsTextButton(
                     onClick = {
@@ -153,23 +153,6 @@ private fun TrafficStatsCard(summary: TrafficStatsSummary) {
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Analytics,
-                    contentDescription = null,
-                    modifier = Modifier.size(22.dp),
-                    tint = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    text = stringResource(CoreCommonR.string.traffic_stats_overview),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
-
             TrafficMetricRow(
                 label = stringResource(CoreCommonR.string.traffic_total_network),
                 value = formatTrafficBytes(context, summary.networkBytes)

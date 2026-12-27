@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.MutableStateFlow
 import moe.ouom.neriplayer.data.model.youtube.auth.YouTubeAuthBundle
-import moe.ouom.neriplayer.platform.youtube.api.auth.hasSavedAuthMaterial
+import moe.ouom.neriplayer.platform.youtube.api.auth.hasEffectiveAuth
 import moe.ouom.neriplayer.platform.youtube.auth.buildRefreshObserverFingerprint
 import moe.ouom.neriplayer.platform.youtube.settings.YouTubeContentPreferences
 import moe.ouom.neriplayer.platform.youtube.settings.YouTubeContentSettings
@@ -29,7 +29,8 @@ internal fun libraryYouTubeCatalog(
     preferences: Flow<YouTubeContentPreferences>,
     systemLocale: () -> Locale = YouTubeContentSettings::systemLocale
 ): Flow<LibraryYouTubeCatalog> = combine(auth, enabled, preferences) { bundle, active, prefs ->
-    if (active && bundle.hasSavedAuthMaterial()) {
+    // 没登录也会存下匿名 Cookie，那时没有自己的歌单可取
+    if (active && bundle.hasEffectiveAuth()) {
         LibraryYouTubeCatalog(true, bundle.buildRefreshObserverFingerprint(), prefs.catalogKey(systemLocale()))
     } else {
         LibraryYouTubeCatalog(active, null, null)
@@ -80,6 +81,7 @@ internal class LibraryYouTubeRefreshOwner(
         try {
             val playlists = load()
             currentCoroutineContext().ensureActive()
+            NPLogger.d("LibraryViewModel", "refreshYouTubeMusicPlaylists success: count=${playlists.size}")
             state.update {
                 it.copy(youtubeMusicPlaylists = playlists, youtubeMusicError = null)
             }
@@ -87,6 +89,7 @@ internal class LibraryYouTubeRefreshOwner(
             throw error
         } catch (error: Exception) {
             currentCoroutineContext().ensureActive()
+            NPLogger.w("LibraryViewModel", "refreshYouTubeMusicPlaylists failed, clearing the list", error)
             state.update {
                 it.copy(youtubeMusicPlaylists = emptyList(), youtubeMusicError = error.message)
             }

@@ -1,5 +1,6 @@
 package moe.ouom.neriplayer.core.download.execution.persistence
 
+import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.core.download.execution.persistence.batch.DownloadExecutionRoomBatchStore
 import android.content.Context
 import androidx.room.withTransaction
@@ -20,6 +21,10 @@ import moe.ouom.neriplayer.data.model.download.DownloadExecutionRequest
 import moe.ouom.neriplayer.data.model.download.execution.DownloadOperationState
 import moe.ouom.neriplayer.data.model.download.normalizeDownloadOperationId
 import moe.ouom.neriplayer.data.model.stableKey
+import moe.ouom.neriplayer.data.model.traffic.TrafficNetworkType
+import moe.ouom.neriplayer.data.traffic.currentDownloadNetworkTypeOrNull
+
+private const val TAG = "DownloadExecutionRoomStore"
 
 internal fun canStartBatchForCurrentNetworkImpl(
     batch: DownloadBatchEntity,
@@ -81,6 +86,7 @@ internal class DownloadExecutionRoomWriteStore(
                         ?.stateBits?.and(DownloadBatchState.USER_MOBILE_ALLOWED) == DownloadBatchState.USER_MOBILE_ALLOWED
                 }
             } == true
+            val wifiOnly = !effectiveUserInitiated && (request.wifiOnly || existingRequest?.wifiOnly == true)
             val requestWithMonotonicIntent = request.copy(
                 // 迟到的排队快照不能撤销执行器已经绑定的代次
                 attemptId = maxOf(request.attemptId ?: 0L, existingRequest?.attemptId ?: 0L)
@@ -88,7 +94,8 @@ internal class DownloadExecutionRoomWriteStore(
                 userInitiated = effectiveUserInitiated,
                 requiresFreshTransfer = request.requiresFreshTransfer ||
                     existingRequest?.requiresFreshTransfer == true,
-                requiresWifiNetwork = request.requiresWifiNetwork && !batchAllowsMobile
+                requiresWifiNetwork = wifiOnly || (request.requiresWifiNetwork && !batchAllowsMobile),
+                wifiOnly = wifiOnly
             )
             val persistedRequest = when {
                 restartForNewAttempt -> requestWithMonotonicIntent.copy(
@@ -145,6 +152,40 @@ internal class DownloadExecutionRoomWriteStore(
         networkPolicyCache.putPersisted(request.operationId, persistedNetworkPolicy)
     }
 
+    /**
+     * 停掉的任务交给自动下载：改回仅 WIFI，并脱离原批次
+     *
+     * 流量许可记在批次上，任务还属于批次的话，下一次写入又会变回允许流量
+     * 批次成员不改：成员按 operationId 等这首歌完成，标成取消反而会挡住它的收尾
+     */
+    internal suspend fun releaseStoppedOperationToWifiImpl(
+        context: Context,
+        request: DownloadExecutionRequest,
+        database: NeriUserDataDatabase = NeriUserDataDatabase.getInstance(context)
+    ) {
+        val wifiRequest = request.copy(
+            requiresWifiNetwork = true,
+            wifiOnly = true,
+            userInitiated = false,
+            batchId = null,
+            batchGeneration = null
+        )
+        val persistedNetworkPolicy = database.withTransaction {
+            val dao = database.downloadOperationDao()
+            val header = dao.findHeader(request.operationId) ?: return@withTransaction null
+            val updatedAtMs = nextPayloadUpdatedAt(previousUpdatedAtMs = header.updatedAtMs)
+            val released = dao.leaveBatch(
+                operationId = request.operationId,
+                states = listOf("STOPPED"),
+                sourceHintJson = requestToJson(wifiRequest).toString(),
+                updatedAtMs = updatedAtMs
+            )
+            if (released == 0) return@withTransaction null
+            DownloadExecutionNetworkPolicyCache.CachedNetworkPolicy(requiresWifiNetwork = true, updatedAtMs = updatedAtMs)
+        } ?: return
+        networkPolicyCache.putPersisted(request.operationId, persistedNetworkPolicy)
+    }
+
     internal suspend fun updateStateImpl(
         context: Context,
         operationId: String,
@@ -163,10 +204,17 @@ internal class DownloadExecutionRoomWriteStore(
                     ?: return@withTransaction false
             } else null
             if (expectedAttemptId != null && request?.attemptId != expectedAttemptId) {
+                NPLogger.d(
+                    TAG,
+                    "忽略旧代次的下载状态回写: operationId=$operationId, requested=$state, " +
+                        "expectedAttempt=$expectedAttemptId, currentAttempt=${request?.attemptId}"
+                )
                 return@withTransaction false
             }
             val nextState = resolveDownloadOperationState(current.state, state)
-                ?: return@withTransaction false
+                ?: return@withTransaction false.also {
+                    NPLogger.d(TAG, "下载状态不允许变更: operationId=$operationId, ${current.state} -> $state, error=$errorCode")
+                }
             val settlesBatchCompletion = nextState == DownloadOperationState.COMPLETED.wireName ||
                 nextState == DownloadOperationState.FINALIZED.wireName
             if (nextState == current.state) {
@@ -187,6 +235,7 @@ internal class DownloadExecutionRoomWriteStore(
                     nowMs = nowMs
                 )
                 if (isAutomaticDownloadRetryExhausted(errorCode, retryPlan.retryCount)) {
+                    NPLogger.w(TAG, "下载自动重试次数用尽: operationId=$operationId, retryCount=${retryPlan.retryCount}, error=$errorCode")
                     val changed = dao.transitionState(
                         operationId, listOf(current.state), "INVALID", nowMs,
                         "${errorCode}_RETRY_EXHAUSTED"
@@ -201,6 +250,11 @@ internal class DownloadExecutionRoomWriteStore(
                     }
                     return@withTransaction changed
                 }
+                NPLogger.d(
+                    TAG,
+                    "下载等待重试: operationId=$operationId, from=${current.state}, retryCount=${retryPlan.retryCount}, " +
+                        "retryInMs=${retryPlan.nextRetryAtMs?.minus(nowMs)}, notBefore=$retryNotBeforeMs, error=$errorCode"
+                )
                 return@withTransaction dao.transitionToRetryable(
                     operationId = operationId,
                     expectedStates = listOf(current.state),
@@ -220,6 +274,7 @@ internal class DownloadExecutionRoomWriteStore(
                 updatedAtMs = nowMs,
                 errorCode = errorCode
             ) > 0
+            NPLogger.d(TAG, "下载状态变更: operationId=$operationId, ${current.state} -> $nextState, changed=$changed, error=$errorCode")
             if (changed && settlesBatchCompletion) {
                 // 最终 operation 和批次成员必须原子落库，避免进程恰好在
                 // UI 异步终态回写前退出后留下永久待处理成员
@@ -584,6 +639,7 @@ internal class DownloadExecutionRoomWriteStore(
         context: Context,
         operationId: String,
         stableKey: String,
+        requiresWifiNetwork: Boolean?,
         database: NeriUserDataDatabase = NeriUserDataDatabase.getInstance(context)
     ): DownloadExecutionRequest? {
         val normalizedOperationId = operationId.trim().takeIf(String::isNotBlank) ?: return null
@@ -611,21 +667,53 @@ internal class DownloadExecutionRoomWriteStore(
                 return@withTransaction null
             }
             if (request.userInitiated) return@withTransaction request
-            val promoted = request.copy(userInitiated = true)
-            if (
-                dao.updateRequestPayload(
-                    operationId = normalizedOperationId,
-                    stableKey = normalizedKey,
-                    sourceHintJson = requestToJson(promoted).toString(),
-                    updatedAtMs = nextPayloadUpdatedAt(
-                        previousUpdatedAtMs = header.updatedAtMs
-                    )
-                ) <= 0
-            ) {
-                return@withTransaction null
+            val updatedAtMs = nextPayloadUpdatedAt(previousUpdatedAtMs = header.updatedAtMs)
+            if (request.wifiOnly) {
+                return@withTransaction takeOverWifiOnlyRequest(
+                    context, dao, header, request, requiresWifiNetwork, updatedAtMs
+                )
             }
-            promoted
+            val promoted = request.copy(userInitiated = true)
+            dao.updateRequestPayload(
+                operationId = normalizedOperationId,
+                stableKey = normalizedKey,
+                sourceHintJson = requestToJson(promoted).toString(),
+                updatedAtMs = updatedAtMs
+            ).takeIf { it > 0 }?.let { promoted }
         }
+    }
+
+    /**
+     * 自动下载的 WIFI 限制不是用户选的，用户接手时按这次下载确认过的网络重新决定
+     *
+     * 还没开始的任务要离开恢复批次：批次在等网络时，里面的任务都不会被选中
+     */
+    private suspend fun takeOverWifiOnlyRequest(
+        context: Context,
+        dao: DownloadOperationDao,
+        header: DownloadOperationHeaderRow,
+        request: DownloadExecutionRequest,
+        requiresWifiNetwork: Boolean?,
+        updatedAtMs: Long
+    ): DownloadExecutionRequest? {
+        val leavesBatch = header.state in REUSABLE_OPERATION_STATES
+        val taken = request.copy(
+            userInitiated = true,
+            wifiOnly = false,
+            requiresWifiNetwork = requiresWifiNetwork
+                ?: context.currentDownloadNetworkTypeOrNull().let { it == null || it == TrafficNetworkType.WIFI },
+            batchId = request.batchId.takeUnless { leavesBatch },
+            batchGeneration = request.batchGeneration.takeUnless { leavesBatch }
+        )
+        val payload = requestToJson(taken).toString()
+        val updated = if (leavesBatch) {
+            dao.leaveBatch(request.operationId, REUSABLE_OPERATION_STATES, payload, updatedAtMs)
+        } else {
+            dao.updateRequestPayload(request.operationId, header.stableKey, payload, updatedAtMs)
+        }
+        if (updated <= 0) return null
+        networkPolicyCache.put(request.operationId, taken.requiresWifiNetwork, updatedAtMs)
+        return taken
     }
 
     internal suspend fun ensureAttemptIdImpl(
@@ -656,6 +744,11 @@ internal class DownloadExecutionRoomWriteStore(
         }
     }
 
+    private fun denyStart(operationId: String, reason: String): Boolean {
+        NPLogger.d(TAG, "下载暂不能开始执行: operationId=$operationId, reason=$reason")
+        return false
+    }
+
     internal suspend fun tryStartImpl(
         context: Context,
         operationId: String,
@@ -666,13 +759,13 @@ internal class DownloadExecutionRoomWriteStore(
     ): Boolean {
         return database.withTransaction {
             val dao = database.downloadOperationDao()
-            var target = dao.findHeader(operationId) ?: return@withTransaction false
+            var target = dao.findHeader(operationId) ?: return@withTransaction denyStart(operationId, "记录不存在")
             if (target.libraryId != currentLibraryId(context)) {
                 if (
                     target.stopRequestedByUser ||
                         target.state !in ACTIVE_OPERATION_STATES
                 ) {
-                    return@withTransaction false
+                    return@withTransaction denyStart(operationId, "属于其他下载目录且状态为 ${target.state}")
                 }
                 val rebound = dao.rehomeOperationLibrary(
                     operationId = operationId,
@@ -681,15 +774,15 @@ internal class DownloadExecutionRoomWriteStore(
                     states = listOf(target.state),
                     updatedAtMs = System.currentTimeMillis()
                 ) > 0
-                if (!rebound) return@withTransaction false
+                if (!rebound) return@withTransaction denyStart(operationId, "改绑到当前下载目录失败")
                 target = dao.findHeader(operationId) ?: return@withTransaction false
             }
-            if (target.stopRequestedByUser) return@withTransaction false
+            if (target.stopRequestedByUser) return@withTransaction denyStart(operationId, "用户已停止")
             if (
                 target.state == DownloadOperationState.RETRYABLE.wireName &&
                     !isRetryDeadlineReady(target.nextRetryAtMs, nowMs)
             ) {
-                return@withTransaction false
+                return@withTransaction denyStart(operationId, "未到重试时间，还差 ${target.nextRetryAtMs?.minus(nowMs)}ms")
             }
             val expectedStates = buildList {
                 add("PENDING_QUEUE")
@@ -699,27 +792,27 @@ internal class DownloadExecutionRoomWriteStore(
                     addAll(INTERRUPTED_DOWNLOAD_OPERATION_STATES)
                 }
             }
-            if (target.state !in expectedStates) return@withTransaction false
+            if (target.state !in expectedStates) return@withTransaction denyStart(operationId, "状态为 ${target.state}")
             if (access.hasOtherValidWaitingStorageMutation(database, target)) {
-                return@withTransaction false
+                return@withTransaction denyStart(operationId, "同一歌曲有任务在等待下载目录变更")
             }
             val batchId = target.batchId
             val batchGeneration = target.batchGeneration
             if (batchId != null || batchGeneration != null) {
                 if (batchId == null || batchGeneration == null) {
-                    return@withTransaction false
+                    return@withTransaction denyStart(operationId, "批次信息不完整")
                 }
                 val batch = database.downloadBatchDao()
                     .findBatch(batchId, batchGeneration)
-                    ?: return@withTransaction false
+                    ?: return@withTransaction denyStart(operationId, "所属批次已不存在: $batchId")
                 // 网络代际和 RUNNING 转换必须在同一事务内检查，避免旧确认越过新等待态
                 if (!canStartBatchForCurrentNetworkImpl(batch, currentNetworkGeneration)) {
-                    return@withTransaction false
+                    return@withTransaction denyStart(operationId, "所属批次在等待网络或正在清空: stateBits=${batch.stateBits}")
                 }
             }
 
             if (!winsExecutionClaim(database, dao, target, operationId)) {
-                return@withTransaction false
+                return@withTransaction denyStart(operationId, "同一歌曲的另一个任务优先")
             }
             if (target.state in DURABLE_CORE_EXECUTION_STATES) {
                 return@withTransaction true

@@ -14,7 +14,6 @@ import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -73,6 +72,7 @@ import moe.ouom.neriplayer.R as AppR
 import moe.ouom.neriplayer.core.player.metadata.PreferredLyricSourceResult
 import moe.ouom.neriplayer.data.identity.playbackVisualKey
 import moe.ouom.neriplayer.data.local.media.LocalLyricsScanMetadata
+import moe.ouom.neriplayer.data.local.playlist.system.FavoritesPlaylist
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.model.lyrics.LyricEntry
 import moe.ouom.neriplayer.data.model.playback.PlaybackAudioInfo
@@ -97,6 +97,7 @@ import moe.ouom.neriplayer.ui.screen.nowplaying.lyrics.NowPlayingLyricsLoadStage
 import moe.ouom.neriplayer.ui.screen.nowplaying.lyrics.NowPlayingLyricsSources
 import moe.ouom.neriplayer.ui.screen.nowplaying.lyrics.NowPlayingLyricsStages
 import moe.ouom.neriplayer.ui.theme.NeriDesign
+import moe.ouom.neriplayer.ui.theme.NeriMotion.spring
 import moe.ouom.neriplayer.ui.theme.biasCoverSeedTowardBlue
 import moe.ouom.neriplayer.util.media.CoverArtColorCache
 import moe.ouom.neriplayer.core.download.DownloadedLyricsBundle
@@ -368,6 +369,7 @@ internal class StartupPreviewPlaybackSource(
     private val heartbeat = MutableStateFlow(HeartbeatMode.OFF)
     private val position = MutableStateFlow(STARTUP_PREVIEW_START_MS)
     private val queue = MutableStateFlow(listOf(song))
+    private val favorites = MutableStateFlow(emptyList<LocalPlaylist>())
 
     override val currentSongFlow: StateFlow<SongItem?> = this.song
     override val isPlayingFlow: StateFlow<Boolean> = playing
@@ -386,8 +388,8 @@ internal class StartupPreviewPlaybackSource(
     override val currentQueueFlow: StateFlow<List<SongItem>> = queue
     override val currentQueueDisplayRevisionFlow: StateFlow<Long> = MutableStateFlow(0L)
     override val currentMediaUrlFlow: StateFlow<String?> = MutableStateFlow(null)
-    override val playlistsFlow: StateFlow<List<LocalPlaylist>> = MutableStateFlow(emptyList())
-    override val localPlaylistsReadyFlow: StateFlow<Boolean> = MutableStateFlow(false)
+    override val playlistsFlow: StateFlow<List<LocalPlaylist>> = favorites
+    override val localPlaylistsReadyFlow: StateFlow<Boolean> = MutableStateFlow(true)
     override val sleepTimerStateFlow: StateFlow<SleepTimerState> = MutableStateFlow(SleepTimerState())
     override val preferWordTimedLyrics: Boolean = true
     override val defaultLyricSource: LyricSourcePreference = LyricSourcePreference.Automatic
@@ -445,7 +447,15 @@ internal class StartupPreviewPlaybackSource(
         position.value = positionMs.coerceIn(0L, STARTUP_PREVIEW_DURATION_MS)
     }
 
-    override fun toggleCurrentFavorite() = Unit
+    // 爱心只在示例里点亮和取消，收藏歌单不写入本地
+    override fun toggleCurrentFavorite() {
+        favorites.value = if (favorites.value.isEmpty()) {
+            listOf(LocalPlaylist(FavoritesPlaylist.SYSTEM_ID, name = "", songs = mutableListOf(song.value)))
+        } else {
+            emptyList()
+        }
+    }
+
     override fun addCurrentToPlaylist(playlistId: Long) = Unit
     override fun changeCurrentPlaybackQuality(optionKey: String) = Unit
 }
@@ -532,7 +542,7 @@ internal fun StartupNowPlayingPreviewHost(
     val songKey = song?.playbackVisualKey()
     LaunchedEffect(visible) { if (visible) source.setPlaying(true) }
     AppNowPlayingOverlay(
-        visible = visible,
+        shown = { visible },
         cover = NowPlayingOverlayCover(
             url = cover?.uri,
             songKey = songKey,
@@ -549,7 +559,7 @@ internal fun StartupNowPlayingPreviewHost(
             Box(modifier = Modifier.fillMaxSize().testTag(StartupNowPlayingTag)) {
                 NowPlayingScreen(
                     onNavigateUp = onClose,
-                    showLyricsScreen = showLyrics,
+                    showLyricsScreen = { showLyrics },
                     onShowLyricsScreenChange = onShowLyricsChange,
                     onEnterAlbum = {},
                     lyricBlurEnabled = lyrics.blurEnabled,

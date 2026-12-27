@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.ouom.neriplayer.common.R as CoreCommonR
 import moe.ouom.neriplayer.common.logging.NPLogger
+import moe.ouom.neriplayer.common.logging.playbackLogReference
 import moe.ouom.neriplayer.core.player.MAX_CONSECUTIVE_FAILURES
 import moe.ouom.neriplayer.core.player.audio.wake.PlaybackTransitionWakeLock
 import moe.ouom.neriplayer.core.player.debug.debugStackHint
@@ -55,6 +56,8 @@ import moe.ouom.neriplayer.core.player.queue.state.PlayerQueueStateStore
 import moe.ouom.neriplayer.core.player.runtime.progress.PlaybackProgressOwner
 import moe.ouom.neriplayer.core.player.runtime.progress.PlaybackStatusOwner
 import moe.ouom.neriplayer.core.player.runtime.progress.PlaybackStatusWriter
+import moe.ouom.neriplayer.core.player.runtime.refresh.RefreshResolverSideEffects
+import moe.ouom.neriplayer.core.player.runtime.source.SongUrlRetryBudget
 import moe.ouom.neriplayer.core.player.state.NowPlayingStateOwner
 import moe.ouom.neriplayer.core.player.state.PlaybackResumeOwner
 import moe.ouom.neriplayer.core.player.state.PlayerEventChannels
@@ -64,6 +67,7 @@ import moe.ouom.neriplayer.core.player.url.PlaybackCacheDescriptors
 import moe.ouom.neriplayer.core.player.url.allowsCustomCacheKey
 import moe.ouom.neriplayer.core.player.url.cache.PlaybackMediaItems
 import moe.ouom.neriplayer.core.player.url.mergeListenTogetherFallbackResult
+import moe.ouom.neriplayer.core.player.url.playbackAudioDescription
 import moe.ouom.neriplayer.core.player.url.refresh.CurrentPlaybackMediaOwner
 import moe.ouom.neriplayer.core.player.url.refresh.PlaybackUrlRefreshState
 import moe.ouom.neriplayer.core.player.url.refresh.PlaybackUrlRefresher
@@ -79,6 +83,8 @@ import moe.ouom.neriplayer.data.local.playlist.LocalPlaylistRepository
 import moe.ouom.neriplayer.data.local.playlist.runLocalPlaylistMutationSafely
 import moe.ouom.neriplayer.data.ltw.playback.shouldShowListenTogetherPreviewClipNotice
 import moe.ouom.neriplayer.data.model.SongItem
+import moe.ouom.neriplayer.data.model.extension.ModLimitAnswer
+import moe.ouom.neriplayer.data.model.extension.PlaybackLimit
 import moe.ouom.neriplayer.data.model.playback.PlaybackAudioInfo
 import moe.ouom.neriplayer.data.model.playback.PlaybackCommandSource
 import moe.ouom.neriplayer.data.model.playback.PlayerEvent
@@ -125,6 +131,7 @@ internal class SongPlaybackStart(
     private val progressUpdates: PlaybackProgressUpdates,
     private val eventChannels: PlayerEventChannels,
     private val failureRecovery: PlaybackFailureRecoveryOwner,
+    private val modGate: ModPlaybackGate,
     private val lifecycle: PlaybackLifecyclePort,
     private val songPublication: PlaybackSongPublicationPort,
     private val transportPort: SongPlaybackStartTransportPort
@@ -182,7 +189,7 @@ internal class SongPlaybackStart(
             (player.isPlaying || player.playWhenReady)
         NPLogger.d(
             "NERI-PlayerManager",
-                "playAtIndex: index=$index, song=${song.name}, resumePositionMs=$resolvedResumePositionMs, " +
+                "playAtIndex: index=$index, id=${song.id}, song=${song.name}, resumePositionMs=$resolvedResumePositionMs, " +
                 "transitionFade=$useTrackTransitionFade, usbTransitionProtection=" +
                 "$useUsbTransitionProtection, source=$commandSource, " +
                 "forceStartupProtectionFade=$forceStartupProtectionFade, " +
@@ -242,16 +249,24 @@ internal class SongPlaybackStart(
             commandSource = commandSource
         )
         playbackProgressOwner.clearPendingSeekPosition()
-        if (dlnaPlayback.tryInterceptPlayAtIndex(
-                song, resolvedResumePositionMs, startPaused, requestToken
-            )
-        ) return
-        enterPendingMediaLoad(resolvedResumePositionMs)
         val request = PlaybackStartRequest(
             song, requestToken, resolvedResumePositionMs, useTrackTransitionFade,
             useUsbTransitionProtection, commandSource, forceStartupProtectionFade, startPlanOverride, startPaused
         )
+        if (dlnaPlayback.tryInterceptPlayAtIndex(
+                song, resolvedResumePositionMs, startPaused, requestToken
+            ) { mayCast(request) }
+        ) return
+        enterPendingMediaLoad(resolvedResumePositionMs)
         playbackAttempt.attachPlayJob(launchPlaybackResolution(request))
+    }
+
+    /** 投送时先问完再去取地址，不让放就跳到下一首 */
+    private suspend fun mayCast(request: PlaybackStartRequest): Boolean {
+        val asks = request.commandSource == PlaybackCommandSource.LOCAL && !request.startPaused
+        val allowed = modGate.unlessRefused(request.song, asks = { asks && !isShared() }) { true } ?: false
+        if (!allowed) skipRefusedSong(request)
+        return allowed
     }
 
     private fun launchPlaybackResolution(request: PlaybackStartRequest): Job {
@@ -285,22 +300,33 @@ internal class SongPlaybackStart(
     ): PlaybackResolutionOutcome {
         val song = request.song
         val requestToken = request.requestToken
-        val resolvedResumePositionMs = request.resolvedResumePositionMs
         val commandSource = request.commandSource
-        val localResult = songUrlResolver.resolveSongUrl(
-            song = song,
-            deferNeteaseAutoBiliAlternates = playerPreferences.quality.neteaseAutoSourceSwitchEnabled && !request.startPaused &&
-                commandSource == PlaybackCommandSource.LOCAL && !listenTogetherGate.isActive(),
-            playbackRequestTokenOverride = requestToken,
-            shouldApplyCacheMutation = {
-                shouldApplyResolvedMedia(requestToken, playbackRequestToken) && scope.isActive
-            }
-        )
+        val localPlayback = commandSource == PlaybackCommandSource.LOCAL && !request.startPaused
+        modGate.chooseQuality?.invoke(song, localPlayback && !listenTogetherGate.isActive())
+        val asksMods = { localPlayback && !isShared() }
+        val budget = SongUrlRetryBudget()
+        val errors = ArrayList<() -> Unit>()
+        val sideEffects = RefreshResolverSideEffects()
+        val localResult = modGate.unlessRefused(song, asksMods) {
+            songUrlResolver.resolveSongUrl(
+                song = song,
+                deferNeteaseAutoBiliAlternates = playerPreferences.quality.neteaseAutoSourceSwitchEnabled && localPlayback &&
+                    !listenTogetherGate.isActive(),
+                playbackRequestTokenOverride = requestToken,
+                shouldApplyCacheMutation = {
+                    shouldApplyResolvedMedia(requestToken, playbackRequestToken) && scope.isActive
+                },
+                sideEffects = if (modGate.asksWhenLimited) sideEffects.holdingErrors(errors) else sideEffects,
+                retryBudget = budget
+            )
+        } ?: return skipRefusedSong(request)
         val result = mergeListenTogetherFallbackResult(
             localResult = localResult,
             listenTogetherFallback = listenTogetherStreams.listenTogetherFallbackResult(song),
             preferredQualityKey = listenTogetherStreams.listenTogetherPreferredQualityKey(song)
         )
+        val limit = limitOf(result, budget)
+        val answer = modGate.whenLimited(song, limit, asksMods)
         if (!shouldApplyResolvedMedia(requestToken, playbackRequestToken) || !scope.isActive) {
             NPLogger.d(
                 "NERI-PlayerManager",
@@ -308,9 +334,28 @@ internal class SongPlaybackStart(
             )
             return PlaybackResolutionOutcome.ABANDONED
         }
+        if (answer == ModLimitAnswer.Skip) return skipRefusedSong(request, limit)
+        errors.forEach(sideEffects::emitError)
+        val stops = answer == ModLimitAnswer.Stop
+        if (result !is SongUrlResult.Success) return handleUnresolved(request, result, limit, stops)
+        if (!stops) return startResolvedMedia(request, result, scope, onPlaybackStarted)
+        withContext(Dispatchers.Main) {
+            if (requestToken == playbackRequestToken) transportPort.stopPlaybackPreservingQueue(clearMediaUrl = true)
+        }
+        result.noticeMessage?.let { eventChannels.emitPlayerEvent(PlayerEvent.ShowNotice(it, result.noticeAction)) }
+        return PlaybackResolutionOutcome.FINISHED
+    }
 
+    /** 放不了的，或者没有地址可放的 */
+    private suspend fun handleUnresolved(
+        request: PlaybackStartRequest, result: SongUrlResult, limit: PlaybackLimit?, stops: Boolean
+    ): PlaybackResolutionOutcome {
+        val song = request.song
+        val requestToken = request.requestToken
+        val resolvedResumePositionMs = request.resolvedResumePositionMs
+        val commandSource = request.commandSource
         when (result) {
-            is SongUrlResult.Success -> return startResolvedMedia(request, result, scope, onPlaybackStarted)
+            is SongUrlResult.Success -> Unit
             SongUrlResult.WaitingForAuthoritativeStream -> {
                 withContext(Dispatchers.Main) {
                     transportPort.stopCurrentPlaybackForListenTogetherAwaitingStream()
@@ -344,7 +389,9 @@ internal class SongPlaybackStart(
                     failureRecovery.onResolutionFailure(
                         requestToken = requestToken,
                         failure = PlaybackResolutionFailure.LOGIN_REQUIRED,
-                        commandSource = commandSource
+                        commandSource = commandSource,
+                        limit = limit,
+                        stops = stops
                     )
                 }
             }
@@ -371,9 +418,25 @@ internal class SongPlaybackStart(
                     failureRecovery.onResolutionFailure(
                         requestToken = requestToken,
                         failure = PlaybackResolutionFailure.URL_UNAVAILABLE,
-                        commandSource = commandSource
+                        commandSource = commandSource,
+                        limit = limit,
+                        stops = stops
                     )
                 }
+            }
+        }
+        return PlaybackResolutionOutcome.FINISHED
+    }
+
+    /** 和别人一起听时放什么是大家的事，不问模组 */
+    private fun isShared() = LanPlaybackBinding.active || listenTogetherGate.isActive()
+
+    private suspend fun skipRefusedSong(request: PlaybackStartRequest, limit: PlaybackLimit? = null): PlaybackResolutionOutcome {
+        withContext(Dispatchers.Main) {
+            if (request.requestToken != playbackRequestToken) return@withContext
+            modGate.skip(request.song, currentPlaylist, request.requestToken) { wholeQueue ->
+                failureRecovery.onRefused(request.requestToken, request.commandSource, wholeQueue, limit?.takeIf { it.kind == PlaybackLimit.Kind.Refused })
+                playbackRequestToken
             }
         }
         return PlaybackResolutionOutcome.FINISHED
@@ -406,6 +469,7 @@ internal class SongPlaybackStart(
             }
         )
         if (!shouldApplyResolvedMedia(requestToken, playbackRequestToken) || !scope.isActive) {
+            NPLogger.d("NERI-PlayerManager", "播放请求在淡出期间过期: id=${song.id}, requestToken=$requestToken, currentToken=$playbackRequestToken")
             return PlaybackResolutionOutcome.ABANDONED
         }
 
@@ -458,7 +522,7 @@ internal class SongPlaybackStart(
             currentMedia.publishMediaUrl(candidate.url)
             currentMedia.publishAudioInfo(candidate.audioInfo)
             lifecycle.updateAudioOffloadPreferences("resolved_stream_source")
-            currentMedia.markResolvedAt(SystemClock.elapsedRealtime())
+            currentMedia.markResolvedAt(SystemClock.elapsedRealtime(), result.expiresAtMs)
             statePersistence.scheduleStatePersist(
                 positionMs = resolvedResumePositionMs,
                 shouldResumePlayback = !request.startPaused
@@ -474,6 +538,7 @@ internal class SongPlaybackStart(
             return PlaybackResolutionOutcome.ABANDONED
         }
         if (!appliedResolvedMedia) {
+            NPLogger.d("NERI-PlayerManager", "播放请求在装载前过期: id=${song.id}, requestToken=$requestToken, currentToken=$playbackRequestToken")
             return PlaybackResolutionOutcome.ABANDONED
         }
         maybeWarmNextYouTubeMusicAfterCurrentResolved()
@@ -502,10 +567,6 @@ internal class SongPlaybackStart(
             selectedCandidate?.expectedContentLength ?: result.expectedContentLength
         val selectedRepresentationIdentity =
             selectedCandidate?.representationIdentity ?: result.representationIdentity
-        NPLogger.d(
-            "NERI-PlayerManager",
-            "Using custom cache key: $cacheKey for song: ${request.song.name}"
-        )
         val cacheSynchronization = playbackCacheDescriptors.synchronizeCachedPlaybackDescriptor(
             cacheKey = cacheKey,
             ownerSong = request.song,
@@ -520,6 +581,14 @@ internal class SongPlaybackStart(
                 )
             }
         )
+        NPLogger.i(
+            "NERI-PlayerManager",
+            "playback media resolved: token=${request.requestToken}, id=${request.song.id}, song=${request.song.name}, " +
+                "audio=${playbackAudioDescription(selectedAudioInfo)}, mime=$selectedMimeType, preview=${result.isPreviewClip}, " +
+                "candidates=${playbackAttempt.candidates.size}, contentLength=$selectedExpectedContentLength, " +
+                "cacheKey=$cacheKey, cacheSync=$cacheSynchronization, url=${playbackLogReference(selectedUrl)}, " +
+                "elapsedMs=${SystemClock.elapsedRealtime() - request.startedAtMs}"
+        )
         return ResolvedPlaybackCandidate(selectedUrl, selectedMimeType, selectedAudioInfo, cacheSynchronization)
     }
 
@@ -533,7 +602,7 @@ internal class SongPlaybackStart(
                         listenTogetherGate.isAuthoritativeStreamConfirmedUnavailable(song)
                 )
             ) {
-                val event = PlayerEvent.ShowNotice(message)
+                val event = PlayerEvent.ShowNotice(message, result.noticeAction)
                 ioScope.launch { eventChannels.emitPlayerEvent(event) }
             }
         }
@@ -567,6 +636,10 @@ internal class SongPlaybackStart(
         playbackAttempt.resetProgressBaseline(startPositionMs)
         playbackProgressOwner.clearPendingSeekPosition()
         player.prepare()
+        NPLogger.d(
+            "NERI-PlayerManager",
+            "player prepare: token=${request.requestToken}, startPositionMs=$startPositionMs, autoPlay=$resumePlaybackRequested"
+        )
         if (resumePlaybackRequested) {
             managedStart.startPlayerPlaybackWithFade(startPlan)
             progressUpdates.startProgressUpdates()
@@ -713,7 +786,9 @@ private class PlaybackStartRequest(
     val forceStartupProtectionFade: Boolean,
     val startPlanOverride: PlaybackStartPlan?,
     val startPaused: Boolean,
-)
+) {
+    val startedAtMs = SystemClock.elapsedRealtime()
+}
 
 internal interface SongPlaybackStartTransportPort {
     fun stopPlaybackPreservingQueue(clearMediaUrl: Boolean)

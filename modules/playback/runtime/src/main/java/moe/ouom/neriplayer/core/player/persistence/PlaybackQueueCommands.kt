@@ -121,6 +121,7 @@ internal class PlaybackQueueCommands(
             existingIndex = planned.existingIndex
             planned.queue
         } ?: return
+        port.noteSongPlacedInQueue(existingIndex)
         // 从搜索、百科等入口点播的歌是用户自己选的，关心动时不能当心动歌删掉
         heartbeat.releaseHeartbeatOwnership(song)
         playbackResume.allowAutoResumeForSession()
@@ -322,6 +323,20 @@ internal class PlaybackQueueCommands(
         return true
     }
 
+    /** 见 [PlayerQueueEditOwner.rearrange] */
+    internal fun rearrangeQueueImpl(expected: List<SongItem>, wanted: List<SongItem>): Boolean {
+        if (!engine.initialized) return false
+        val updated = port.updateCurrentQueue(bumpDisplayRevision = true) { snapshot ->
+            queueEdits.rearrange(snapshot, expected, wanted, nowPlaying.currentSong.value)
+        }
+        NPLogger.d("NERI-PlayerManager", "rearrangeQueue(): oldSize=${expected.size}, wantedSize=${wanted.size}, done=${updated != null}")
+        if (updated == null) return false
+        emitQueueUpdateCommand()
+        genericUrlPrefetch.retargetNextTrack()
+        persistence.scheduleStatePersist(debounceMs = 0L)
+        return true
+    }
+
     internal fun addToQueueNextImpl(song: SongItem) {
         addToQueueImpl(song, QueueInsertPlacement.NEXT)
     }
@@ -369,6 +384,7 @@ internal class PlaybackQueueCommands(
             insertedIndex = planned.insertedIndex
             planned.queue
         } ?: return
+        port.noteSongPlacedInQueue(existingIndex)
         heartbeat.releaseHeartbeatOwnership(song)
         NPLogger.d(
             "NERI-PlayerManager",
@@ -401,6 +417,11 @@ internal class PlaybackQueueCommands(
 
     private fun publishRemoteQueueEdit(queue: List<SongItem>, currentIndexInQueue: Int) {
         val updatedQueue = queueEdits.remote(queue, currentIndexInQueue)
+        NPLogger.d(
+            "NERI-PlayerManager",
+            "applyRemoteQueueUpdate(): receivedSize=${queue.size}, requestedIndex=$currentIndexInQueue, " +
+                "queueSize=${updatedQueue.playlist.size}, currentIndex=${updatedQueue.currentIndex}"
+        )
         port.publishCurrentQueue(
             updatedQueue.playlist,
             updatedQueue.currentIndex,
@@ -423,6 +444,8 @@ internal interface PlaybackQueueCommandsPort {
     fun shouldBlockLocalSongSwitch(song: SongItem, commandSource: PlaybackCommandSource): Boolean
     fun requestUsbExclusiveLoudPlaybackConfirmation(commandSource: PlaybackCommandSource, bypassWarning: Boolean, continuePlayback: () -> Unit): Boolean
     fun updateCurrentQueue(bumpDisplayRevision: Boolean, transform: (PlayerQueueSnapshot) -> PlayerQueueSnapshot?): PlayerQueueSnapshot?
+    /** 传入的歌放进队列后调用；existingIndex >= 0 表示它换掉了队列里同一首歌的旧对象，已保存的歌词覆盖要重新投影 */
+    fun noteSongPlacedInQueue(existingIndex: Int)
     fun debugStackHint(): String
     fun playAtIndex(index: Int, resumePositionMs: Long = 0L, commandSource: PlaybackCommandSource = PlaybackCommandSource.LOCAL, forceStartupProtectionFade: Boolean = false, startPaused: Boolean = false, allowRememberedLongFormPosition: Boolean = commandSource == PlaybackCommandSource.LOCAL)
     fun emitPlaybackCommand(type: String, source: PlaybackCommandSource, queue: List<SongItem>? = null, currentIndex: Int? = null, positionMs: Long? = null, shouldPlay: Boolean? = null)

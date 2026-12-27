@@ -1,5 +1,7 @@
 package moe.ouom.neriplayer.ui.screen.tab.settings.dialog
 
+import moe.ouom.neriplayer.common.logging.NPLogger
+import moe.ouom.neriplayer.ui.component.overlay.DialogMessage
 import moe.ouom.neriplayer.ui.i18n.asString
 import moe.ouom.neriplayer.ui.i18n.UiText
 import androidx.compose.foundation.layout.Arrangement
@@ -8,7 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
+import moe.ouom.neriplayer.ui.component.control.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -91,7 +93,8 @@ internal fun SettingsWebDavDialogs(
         val savedConfiguration = remember(context) {
             try {
                 WebDavStorage(context).snapshot()
-            } catch (_: SyncStorageUnavailableException) {
+            } catch (error: SyncStorageUnavailableException) {
+                NPLogger.w("SettingsWebDav", "Saved WebDAV configuration unavailable", error)
                 null
             }
         }
@@ -128,18 +131,16 @@ internal fun SettingsWebDavDialogs(
         MiuixSettingsDialog(
             onDismissRequest = { onShowClearWebDavConfigDialogChange(false) },
             title = { Text(stringResource(CoreCommonR.string.sync_clear_config)) },
-            text = { Text(stringResource(CoreCommonR.string.webdav_clear_config_desc)) },
+            text = { DialogMessage(stringResource(CoreCommonR.string.webdav_clear_config_desc)) },
             confirmButton = {
                 MiuixSettingsTextButton(
+                    destructive = true,
                     onClick = {
                         webDavVm.clearConfiguration(context)
                         onShowClearWebDavConfigDialogChange(false)
                     }
                 ) {
-                    Text(
-                        stringResource(CoreCommonR.string.action_confirm_clear),
-                        color = MaterialTheme.colorScheme.error
-                    )
+                    Text(stringResource(CoreCommonR.string.action_confirm_clear))
                 }
             },
             dismissButton = {

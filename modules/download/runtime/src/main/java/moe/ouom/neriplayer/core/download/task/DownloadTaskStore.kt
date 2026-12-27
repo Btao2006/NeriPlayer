@@ -1,5 +1,6 @@
 package moe.ouom.neriplayer.core.download.task
 
+import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.data.identity.stableKey
 import moe.ouom.neriplayer.data.model.download.DownloadProgress
 import moe.ouom.neriplayer.data.model.download.DownloadStage
@@ -10,7 +11,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -26,7 +26,6 @@ import moe.ouom.neriplayer.core.download.presentation.mergeDownloadProgress
 import moe.ouom.neriplayer.core.download.presentation.shouldApplyTaskMutation
 import moe.ouom.neriplayer.core.download.presentation.shouldApplyTaskProgressMutation
 import moe.ouom.neriplayer.core.download.presentation.stabilizeDownloadTaskSummary
-import moe.ouom.neriplayer.core.player.download.AudioDownloadManager
 import moe.ouom.neriplayer.data.model.stableKey
 import moe.ouom.neriplayer.data.model.SongItem
 
@@ -44,19 +43,17 @@ internal class DownloadTaskStore(
     private val attemptIdGenerator = AtomicLong(0L)
     private val progressPublishStates = ConcurrentHashMap<String, TaskProgressPublishState>()
     private val _isSingleDownloading = MutableStateFlow(false)
-    private val _downloadTasks = MutableStateFlow<List<DownloadTask>>(emptyList())
-    private val _isClearPresentationActive = MutableStateFlow(false)
+    val downloadTasks: StateFlow<List<DownloadTask>>
+        field = MutableStateFlow<List<DownloadTask>>(emptyList())
+    val isClearPresentationActive: StateFlow<Boolean>
+        field = MutableStateFlow(false)
     private val _activeBatchDownloadJobCount = MutableStateFlow(0)
     private var activeDownloadTransferCount = 0
     private var clearPresentationGeneration = 0L
     private var activeClearPresentation: ClearPresentationToken? = null
     @Volatile private var songKeyIndex = emptyMap<String, Int>()
 
-    val downloadTasks: StateFlow<List<DownloadTask>> = _downloadTasks.asStateFlow()
-    val isClearPresentationActive: StateFlow<Boolean> =
-        _isClearPresentationActive.asStateFlow()
-
-    private val rawDownloadTaskSummary: StateFlow<DownloadTaskSummary> = _downloadTasks
+    private val rawDownloadTaskSummary: StateFlow<DownloadTaskSummary> = downloadTasks
         .map(::buildDownloadTaskSummary)
         .distinctUntilChanged()
         .stateIn(
@@ -130,7 +127,7 @@ internal class DownloadTaskStore(
     }
 
     fun currentTasks(): List<DownloadTask> {
-        return _downloadTasks.value
+        return downloadTasks.value
     }
 
     /** 清空开始时摘取并隐藏归属任务，不阻塞其他 stableKey 的新 generation */
@@ -144,7 +141,7 @@ internal class DownloadTaskStore(
                 }
                 return@synchronized token
             }
-            val allTasks = _downloadTasks.value
+            val allTasks = downloadTasks.value
             val normalizedCleanupKeys = cleanupStableKeys
                 ?.mapNotNull(::normalizeSongKey)
                 ?.toSet()
@@ -161,7 +158,7 @@ internal class DownloadTaskStore(
             )
             activeClearPresentation = token
             // 先发布隐藏标记，让界面不会在任务快照清空和清空横幅之间闪回旧数据
-            _isClearPresentationActive.value = true
+            isClearPresentationActive.value = true
             removeTasksForClearOwnershipLocked(blockedKeys)
             progressPublishStates.clear()
             token
@@ -195,7 +192,7 @@ internal class DownloadTaskStore(
                 return@synchronized false
             }
             activeClearPresentation = null
-            _isClearPresentationActive.value = false
+            isClearPresentationActive.value = false
             true
         }
     }
@@ -205,7 +202,7 @@ internal class DownloadTaskStore(
     }
 
     fun findTask(songKey: String): DownloadTask? {
-        val tasks = _downloadTasks.value
+        val tasks = downloadTasks.value
         val idx = songKeyIndex[songKey]
         if (idx != null && idx < tasks.size) {
             val task = tasks[idx]
@@ -216,7 +213,7 @@ internal class DownloadTaskStore(
 
     fun hasActiveDownloadOperations(): Boolean {
         return hasActiveDownloadOperations(
-            tasks = _downloadTasks.value,
+            tasks = downloadTasks.value,
             isSingleDownloading = _isSingleDownloading.value,
             hasActiveBatchJobs = _activeBatchDownloadJobCount.value > 0
         )
@@ -225,7 +222,7 @@ internal class DownloadTaskStore(
     fun updateProgress(progress: DownloadProgress): Boolean {
         return synchronized(mutationLock) {
             if (isClearKeyBlockedLocked(progress.songKey)) return@synchronized false
-            val tasks = _downloadTasks.value
+            val tasks = downloadTasks.value
             val taskIndex = songKeyIndex[progress.songKey] ?: -1
             if (taskIndex < 0) return@synchronized false
             val currentTask = tasks[taskIndex]
@@ -250,7 +247,7 @@ internal class DownloadTaskStore(
                 taskIndex,
                 currentTask.copy(progress = effectiveProgress)
             )
-            _downloadTasks.value = updatedTasks
+            downloadTasks.value = updatedTasks
             songKeyIndex = buildSongKeyIndex(updatedTasks)
             true
         }
@@ -267,7 +264,7 @@ internal class DownloadTaskStore(
             if (isClearKeyBlockedLocked(progress.songKey)) return@synchronized false
             val taskIndex = songKeyIndex[progress.songKey] ?: -1
             if (taskIndex < 0) return@synchronized false
-            val currentTask = _downloadTasks.value[taskIndex]
+            val currentTask = downloadTasks.value[taskIndex]
             if (
                 currentTask.status !in RESTORABLE_PROGRESS_STATUSES ||
                 !shouldApplyTaskProgressMutation(currentTask, progress.attemptId)
@@ -279,11 +276,11 @@ internal class DownloadTaskStore(
                 return@synchronized true
             }
             clearProgressPublishState(progress.songKey)
-            val updatedTasks = _downloadTasks.value.replaceAt(
+            val updatedTasks = downloadTasks.value.replaceAt(
                 taskIndex,
                 currentTask.copy(progress = effectiveProgress)
             )
-            _downloadTasks.value = updatedTasks
+            downloadTasks.value = updatedTasks
             songKeyIndex = buildSongKeyIndex(updatedTasks)
             true
         }
@@ -300,7 +297,7 @@ internal class DownloadTaskStore(
     ): Int {
         if (progresses.isEmpty()) return 0
         return synchronized(mutationLock) {
-            val currentTasks = _downloadTasks.value
+            val currentTasks = downloadTasks.value
             val updatedTasks = currentTasks.toMutableList()
             var acceptedCount = 0
             var changed = false
@@ -324,7 +321,7 @@ internal class DownloadTaskStore(
                 changed = true
             }
             if (changed) {
-                _downloadTasks.value = updatedTasks
+                downloadTasks.value = updatedTasks
                 songKeyIndex = buildSongKeyIndex(updatedTasks)
             }
             acceptedCount
@@ -390,78 +387,6 @@ internal class DownloadTaskStore(
         return preparedAttemptId
     }
 
-    fun prepareDownloadTasks(
-        songs: List<SongItem>,
-        status: DownloadStatus = DownloadStatus.DOWNLOADING,
-        replaceExistingActiveTasks: Boolean = false
-    ): Map<String, Long> {
-        if (songs.isEmpty()) {
-            return emptyMap()
-        }
-        val distinctSongs = songs
-            .distinctBy { it.stableKey() }
-            .filterNot { song -> isClearKeyBlocked(song.stableKey()) }
-        val preparedAttemptIds = linkedMapOf<String, Long>()
-        mutate(allowDuringClear = true) { tasks ->
-            val updatedTasks = tasks.toMutableList()
-            val existingIndexesBySongKey = HashMap<String, Int>(songKeyIndex)
-            distinctSongs.forEach { song ->
-                val songKey = song.stableKey()
-                if (isClearKeyBlockedLocked(songKey)) return@forEach
-                val existingIndex = existingIndexesBySongKey[songKey]
-                if (existingIndex == null) {
-                    val attemptId = nextAttemptId()
-                    preparedAttemptIds[songKey] = attemptId
-                    clearProgressPublishState(songKey)
-                    existingIndexesBySongKey[songKey] = updatedTasks.size
-                    updatedTasks += DownloadTask(
-                        song = song,
-                        progress = null,
-                        status = status,
-                        attemptId = attemptId
-                    )
-                    return@forEach
-                }
-
-                val existingTask = updatedTasks[existingIndex]
-                when (existingTask.status) {
-                    DownloadStatus.QUEUED,
-                    DownloadStatus.DOWNLOADING -> {
-                        if (!replaceExistingActiveTasks) {
-                            return@forEach
-                        }
-                        val attemptId = nextAttemptId()
-                        preparedAttemptIds[songKey] = attemptId
-                        clearProgressPublishState(songKey)
-                        updatedTasks[existingIndex] = DownloadTask(
-                            song = song,
-                            progress = null,
-                            status = status,
-                            attemptId = attemptId
-                        )
-                    }
-
-                    DownloadStatus.COMPLETED,
-                    DownloadStatus.CANCELLED,
-                    DownloadStatus.FAILED,
-                    DownloadStatus.WAITING_NETWORK -> {
-                        val attemptId = nextAttemptId()
-                        preparedAttemptIds[songKey] = attemptId
-                        clearProgressPublishState(songKey)
-                        updatedTasks[existingIndex] = DownloadTask(
-                            song = song,
-                            progress = null,
-                            status = status,
-                            attemptId = attemptId
-                        )
-                    }
-                }
-            }
-            updatedTasks
-        }
-        return preparedAttemptIds
-    }
-
     /** 恢复检查和建卡共用锁，旧 operation 不能覆盖已取消、完成或替代的任务 */
     fun ensureDownloadTaskForRecovery(
         song: SongItem,
@@ -490,6 +415,23 @@ internal class DownloadTaskStore(
             status = status,
             durableAttemptIds = recoveryAttemptId?.let { mapOf(songKey to it) }.orEmpty()
         )[songKey]
+    }
+
+    /** 给刚排队的歌曲补上卡片；和 [previous] 不同的已结束卡片是这次下载留下的结果，不能退回排队中 */
+    fun listQueuedDownloads(
+        songs: List<SongItem>,
+        status: DownloadStatus,
+        durableAttemptIds: Map<String, Long>,
+        previous: Map<String, DownloadTask>
+    ) = synchronized(mutationLock) {
+        val unfinished = songs.filterNot { song ->
+            val task = findTask(song.stableKey())
+            task != null && task != previous[song.stableKey()] && (
+                task.status == DownloadStatus.COMPLETED || task.status == DownloadStatus.FAILED ||
+                    task.status == DownloadStatus.CANCELLED
+                )
+        }
+        ensureDownloadTasks(unfinished, status, durableAttemptIds)
     }
 
     fun ensureDownloadTasks(
@@ -581,13 +523,20 @@ internal class DownloadTaskStore(
         songKey: String,
         status: DownloadStatus,
         expectedAttemptId: Long? = null,
-        failureReason: DownloadFailureReason? = null
+        failureReason: DownloadFailureReason? = null,
+        failureMessage: String? = null
     ): Boolean {
         if (status != DownloadStatus.WAITING_NETWORK) {
             clearProgressPublishState(songKey)
         }
         return updateTask(songKey, expectedAttemptId) { task ->
-            task.withStatus(status, failureReason)
+            task.withStatus(status, failureReason, failureMessage)
+        }.also { applied ->
+            NPLogger.d(
+                "DownloadTaskStore",
+                "下载任务显示状态: songKey=$songKey, status=$status, attemptId=$expectedAttemptId, " +
+                    "failureReason=$failureReason, applied=$applied"
+            )
         }
     }
 
@@ -753,12 +702,12 @@ internal class DownloadTaskStore(
 
     private fun removeTasksForClearOwnershipLocked(stableKeys: Set<String>) {
         if (stableKeys.isEmpty()) return
-        val currentTasks = _downloadTasks.value
+        val currentTasks = downloadTasks.value
         val updatedTasks = currentTasks.filterNot { task ->
             task.song.stableKey() in stableKeys
         }
         if (updatedTasks != currentTasks) {
-            _downloadTasks.value = updatedTasks
+            downloadTasks.value = updatedTasks
             songKeyIndex = buildSongKeyIndex(updatedTasks)
         }
         stableKeys.forEach(::clearProgressPublishState)
@@ -784,7 +733,7 @@ internal class DownloadTaskStore(
         transform: (List<DownloadTask>) -> List<DownloadTask>
     ): List<DownloadTask> {
         synchronized(mutationLock) {
-            val currentTasks = _downloadTasks.value
+            val currentTasks = downloadTasks.value
             if (
                 !allowDuringClear &&
                     activeClearPresentation != null &&
@@ -794,7 +743,7 @@ internal class DownloadTaskStore(
             }
             val updatedTasks = transform(currentTasks)
             if (updatedTasks != currentTasks) {
-                _downloadTasks.value = updatedTasks
+                downloadTasks.value = updatedTasks
                 songKeyIndex = buildSongKeyIndex(updatedTasks)
             }
             return updatedTasks
@@ -873,9 +822,11 @@ internal class DownloadTaskStore(
 /** 只有等待网络保留进度，只有失败保留原因 */
 internal fun DownloadTask.withStatus(
     status: DownloadStatus,
-    failureReason: DownloadFailureReason?
+    failureReason: DownloadFailureReason?,
+    failureMessage: String? = null
 ): DownloadTask = copy(
     status = status,
     progress = progress.takeIf { status == DownloadStatus.WAITING_NETWORK },
-    failureReason = failureReason.takeIf { status == DownloadStatus.FAILED }
+    failureReason = failureReason.takeIf { status == DownloadStatus.FAILED },
+    failureMessage = failureMessage.takeIf { status == DownloadStatus.FAILED }
 )

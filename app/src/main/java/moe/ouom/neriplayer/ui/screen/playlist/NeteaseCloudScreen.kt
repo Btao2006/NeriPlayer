@@ -50,10 +50,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.rounded.Cloud
-import androidx.compose.material3.CircularProgressIndicator
+import moe.ouom.neriplayer.ui.component.control.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
+import moe.ouom.neriplayer.ui.component.control.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -67,7 +67,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -101,6 +100,7 @@ import moe.ouom.neriplayer.data.local.playlist.system.LocalFilesPlaylist
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.model.playlist.LocalPlaylist
 import moe.ouom.neriplayer.ui.component.download.BatchDownloadManagerSheet
+import moe.ouom.neriplayer.ui.component.download.startMissingSongDownloads
 import moe.ouom.neriplayer.ui.component.playlist.PlaylistExportSheet
 import moe.ouom.neriplayer.ui.component.playlist.PlaylistLoadErrorDialog
 import moe.ouom.neriplayer.ui.component.playlist.PlaylistSelectionActions
@@ -111,9 +111,12 @@ import moe.ouom.neriplayer.ui.feedback.showNeriSnackbar
 import moe.ouom.neriplayer.ui.haptic.HapticIconButton
 import moe.ouom.neriplayer.ui.i18n.asString
 import moe.ouom.neriplayer.ui.navigation.rememberMainTabDetailVisibilityState
+import moe.ouom.neriplayer.ui.screen.playlist.completion.rememberWithSavedInfo
 import moe.ouom.neriplayer.ui.screen.playlist.detail.PlaylistModernDetailFrame
 import moe.ouom.neriplayer.ui.screen.playlist.detail.PlaylistModernDetailHeader
 import moe.ouom.neriplayer.ui.screen.playlist.detail.PlaylistModernDetailSearch
+import moe.ouom.neriplayer.ui.screen.playlist.detail.PlaylistToolActions
+import moe.ouom.neriplayer.ui.util.rememberStorageSafeScope
 import moe.ouom.neriplayer.ui.viewmodel.playlist.NeteaseCloudViewModel
 import moe.ouom.neriplayer.ui.viewmodel.playlist.canQueueNeteaseCloudTracks
 import moe.ouom.neriplayer.util.search.playlistSearchValues
@@ -121,11 +124,11 @@ import kotlin.random.Random
 
 /**
  * 云盘封面取最新上传歌曲的封面。
- * 云盘接口按上传时间倒序返回，因此取第一首带封面的歌；全部没有封面时回退到默认视觉。
+ * 云盘接口按上传时间倒序返回，因此取第一首带封面的歌，后来补上的封面也算；全部没有封面时回退到默认视觉。
  */
 internal fun resolveNeteaseCloudCoverUrl(tracks: List<SongItem>): String? =
     tracks.firstNotNullOfOrNull { song ->
-        song.coverUrl?.trim()?.takeIf { it.isNotEmpty() }
+        (song.customCoverUrl ?: song.coverUrl)?.trim()?.takeIf { it.isNotEmpty() }
     }
 
 /** 云盘全选使用的歌曲 ID 集合。 */
@@ -186,14 +189,14 @@ fun NeteaseCloudScreen(
     val repeatMode by PlayerManager.repeatModeFlow.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
+    val scope = rememberStorageSafeScope()
     val repo = remember(context) { LocalPlaylistRepository.getInstance(context) }
     val playlists by repo.playlists.collectAsState()
     val favoriteSongs = remember(playlists, context) {
         FavoritesPlaylist.firstOrNull(playlists, context)?.songs.orEmpty()
     }
     val favoriteLookup by remember(favoriteSongs) {
-        lazy(LazyThreadSafetyMode.NONE) { FavoriteSongLookup(favoriteSongs) }
+        lazy(LazyThreadSafetyMode.NONE) { FavoriteSongLookup.shared(favoriteSongs) }
     }
     val favoriteAddedText = stringResource(CoreCommonR.string.favorite_added)
     val favoriteRemovedText = stringResource(CoreCommonR.string.favorite_removed)
@@ -353,7 +356,7 @@ fun NeteaseCloudScreen(
             }
 
             else -> {
-                val tracks = ui.tracks
+                val tracks = rememberWithSavedInfo(ui.tracks)
                 val canUseTracks = canUseNeteaseCloudTracks(
                     hasTracks = tracks.isNotEmpty(),
                     incomplete = ui.incomplete
@@ -434,17 +437,7 @@ fun NeteaseCloudScreen(
                         CoreCommonR.string.netease_cloud_search_hint
                     ),
                     normalActions = { contentColor ->
-                        if (hasDownloadManagerEntry) {
-                            HapticIconButton(onClick = { showDownloadManager = true }) {
-                                Icon(
-                                    Icons.Outlined.Download,
-                                    contentDescription = stringResource(
-                                        CoreCommonR.string.cd_download_manager
-                                    ),
-                                    tint = contentColor
-                                )
-                            }
-                        }
+                        PlaylistToolActions(tracks, contentColor, hasDownloadManagerEntry) { showDownloadManager = true }
                         HapticIconButton(
                             onClick = { vm.refresh(pageOwner) },
                             enabled = !ui.loading && !ui.refreshing && !ui.loadingMore
@@ -462,11 +455,7 @@ fun NeteaseCloudScreen(
                         HapticIconButton(
                             onClick = {
                                 if (selectedSongs.isNotEmpty()) {
-                                    showDownloadManager = true
-                                    GlobalDownloadManager.startBatchDownload(
-                                        context,
-                                        selectedSongs
-                                    )
+                                    showDownloadManager = startMissingSongDownloads(context, selectedSongs)
                                     exitSelection()
                                 }
                             },
@@ -492,7 +481,8 @@ fun NeteaseCloudScreen(
                             onExport = {
                                 exportSelectedSongs = selectedSongs
                                 showExportSheet = true
-                            }
+                            },
+                            selectedSongs = { selectedSongs }
                         )
                     },
                     beforeList = { _ ->

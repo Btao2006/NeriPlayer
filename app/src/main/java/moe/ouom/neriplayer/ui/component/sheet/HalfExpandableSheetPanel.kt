@@ -25,9 +25,7 @@ package moe.ouom.neriplayer.ui.component.sheet
 
 import moe.ouom.neriplayer.ui.component.common.NeriSheetDragHandle
 import android.content.res.Configuration
-import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -37,7 +35,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
@@ -54,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -61,8 +59,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.absoluteValue
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import moe.ouom.neriplayer.ui.theme.NeriMotion
 
 /** 半屏档位再下拉这么多才进入「关闭」档：48dp 太容易误关，按真机反馈定为 96dp。 */
 internal val HalfExpandableDismissDistance: Dp = 96.dp
@@ -76,7 +76,11 @@ private const val HalfExpandableHalfHeightFraction = 0.72f
 /** 平板上面板与状态栏之间留出的空隙。 */
 private val HalfExpandableTabletVerticalMargin: Dp = 24.dp
 
-private const val HalfExpandableSnapDurationMs = 800
+/** 横屏窗口低于这个高度时，半屏只剩几行内容。 */
+private val HalfExpandableShortWindowHeight: Dp = 600.dp
+
+internal fun isShortLandscapeWindow(orientation: Int, windowHeight: Dp): Boolean =
+    orientation == Configuration.ORIENTATION_LANDSCAPE && windowHeight < HalfExpandableShortWindowHeight
 
 /**
  * 半屏面板的档位控制：由 [HalfExpandableSheetPanel] 提供给标题栏内容使用。
@@ -109,10 +113,11 @@ internal fun HalfExpandableSheetPanel(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val configuration = LocalConfiguration.current
-    val landscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val tablet = configuration.smallestScreenWidthDp >= 600
     val density = LocalDensity.current
     val windowHeight = with(density) { LocalWindowInfo.current.containerSize.height.toDp() }
+    // 只有高度不够的横屏才直接铺满；平板横过来仍有半屏、全屏两档，也能拖着标题栏收起
+    val landscape = isShortLandscapeWindow(configuration.orientation, windowHeight)
     val safeDrawing = WindowInsets.safeDrawing
     // 平板面板与状态栏之间留一点空间，短手机横屏仍优先保留内容高度
     val availableHeight = if (tablet) {
@@ -145,12 +150,8 @@ internal fun HalfExpandableSheetPanel(
         derivedStateOf { panelHeightPx >= (halfHeightPx + fullHeightPx) / 2f }
     }
     val scope = rememberCoroutineScope()
-    // 档位吸附复用项目既有规格（tween + LinearOutSlowInEasing），不新增独立动画体系；
-    // 上滑进全屏与下滑回半屏走同一条吸附动画，保证两个方向的动作一致
-    val panelSnapAnimation = tween<Float>(
-        durationMillis = HalfExpandableSnapDurationMs,
-        easing = LinearOutSlowInEasing
-    )
+    // 上滑进全屏与下滑回半屏走同一条弹簧，松手后立刻跟上手指，中途再拖也不会顿一下
+    val panelSnapAnimation = remember { NeriMotion.smooth<Float>(visibilityThreshold = 0.5f) }
     val settlePanel: (Float) -> Unit = { target ->
         targetFull = target == fullHeightPx
         panelAnimJob?.cancel()
@@ -176,7 +177,12 @@ internal fun HalfExpandableSheetPanel(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .height(with(density) { panelHeightPx.toDp() })
+            // 高度只在测量阶段读取：拖动和吸附时每帧重新布局，不再重组整张面板
+            .layout { measurable, constraints ->
+                val height = panelHeightPx.roundToInt().coerceIn(constraints.minHeight, constraints.maxHeight)
+                val placeable = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
+                layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+            }
             .let { if (panelTestTag != null) it.testTag(panelTestTag) else it }
             .bottomSheetScrollGuard { false }
     ) {

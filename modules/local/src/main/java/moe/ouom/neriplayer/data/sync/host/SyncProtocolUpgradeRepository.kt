@@ -21,6 +21,8 @@ import kotlinx.coroutines.flow.map
 import moe.ouom.neriplayer.api.sync.webdav.WebDavApiClient
 import moe.ouom.neriplayer.common.R as CoreCommonR
 import moe.ouom.neriplayer.common.locale.LanguageManager
+import moe.ouom.neriplayer.common.logging.NPLogger
+import moe.ouom.neriplayer.data.model.sync.SyncProvider
 import moe.ouom.neriplayer.data.sync.runtime.SyncProtocolUpgradeChallenge
 import moe.ouom.neriplayer.data.sync.runtime.SyncProtocolUpgradeRequiredException
 import moe.ouom.neriplayer.data.sync.store.github.SecureTokenStorage
@@ -78,6 +80,7 @@ class SyncProtocolUpgradeRepository(
             migrateObservedTargets(preferences)
             if ((preferences[StartupRegistrationVersion] ?: 0) < CURRENT_PROTOCOL_VERSION) {
                 // 每次协议升级登记已有地址，新配置仍等待真实远端检测
+                dropOutdatedMigrations(preferences)
                 preferences[StartupLegacyTargets] = startupTargets(preferences) + targets.filter { target ->
                     observedVersion(preferences, target) != CURRENT_PROTOCOL_VERSION &&
                         preferences[pendingKey(target)] == null && preferences[approvalKey(target)] == null
@@ -116,6 +119,8 @@ class SyncProtocolUpgradeRepository(
         val preferences = verifiedPreferences()
         ensureTargetSupported(preferences, challenge.targetId)
         if (preferences[approvalKey(challenge.targetId)] != encodeChallenge(challenge)) {
+            NPLogger.w(TAG, "Sync paused until the user confirms the remote upgrade from protocol " +
+                "${challenge.fromVersion} to ${challenge.toVersion}")
             throw SyncProtocolUpgradeRequiredException(requiredMessage(), challenge)
         }
     }
@@ -142,6 +147,7 @@ class SyncProtocolUpgradeRepository(
         if (confirmed[approvalKey(challenge.targetId)] != encodeChallenge(challenge)) {
             throw SyncProtocolUpgradeRequiredException(requiredMessage(), challenge)
         }
+        NPLogger.i(TAG, "User confirmed the remote upgrade from protocol ${challenge.fromVersion} to ${challenge.toVersion}")
     }
 
     suspend fun confirmAllDevicesUpdated(allDevicesUpdated: Boolean) {
@@ -153,7 +159,7 @@ class SyncProtocolUpgradeRepository(
 
     suspend fun markCurrent(targetId: String, version: Int = CURRENT_PROTOCOL_VERSION) {
         require(targetId.matches(TargetHash)) { "Invalid sync target" }
-        require(version == 3 || version == CURRENT_PROTOCOL_VERSION) { "Unsupported observed sync protocol" }
+        require(version in 3..CURRENT_PROTOCOL_VERSION) { "Unsupported observed sync protocol" }
         currentCoroutineContext().ensureActive()
         checkReadable(verifiedPreferences())
         dataStore.edit { preferences ->
@@ -239,9 +245,20 @@ class SyncProtocolUpgradeRepository(
         for (key in listOf(ApprovedProtocolVersion, StartupRegistrationVersion)) {
             if ((preferences[key] ?: CURRENT_PROTOCOL_VERSION) > CURRENT_PROTOCOL_VERSION) preferences[key] = CURRENT_PROTOCOL_VERSION
         }
+        dropMigrations(preferences, targetId) { it > CURRENT_PROTOCOL_VERSION }
+    }
+
+    // 停在更早协议的确认不说明设备都能读懂当前协议，目标重新登记后由用户再确认一次
+    private fun dropOutdatedMigrations(preferences: MutablePreferences) {
+        for (target in migrationRecords(preferences).mapTo(mutableSetOf()) { it.targetId }) {
+            dropMigrations(preferences, target) { it < CURRENT_PROTOCOL_VERSION }
+        }
+    }
+
+    private fun dropMigrations(preferences: MutablePreferences, targetId: String, unusable: (Int) -> Boolean) {
         for (key in listOf(pendingKey(targetId), approvalKey(targetId))) {
             val record = preferences[key]?.let { decodeChallenge(targetId, it) } ?: continue
-            if (record.toVersion > CURRENT_PROTOCOL_VERSION) preferences.remove(key)
+            if (unusable(record.toVersion)) preferences.remove(key)
         }
     }
 
@@ -257,7 +274,7 @@ class SyncProtocolUpgradeRepository(
         .maxOrNull() ?: CURRENT_PROTOCOL_VERSION
 
     private fun ensureSupportedChallenge(challenge: SyncProtocolUpgradeChallenge) {
-        if (challenge.toVersion != CURRENT_PROTOCOL_VERSION || challenge.fromVersion !in listOf(LEGACY_PROTOCOL_VERSION, 3)) {
+        if (challenge.toVersion != CURRENT_PROTOCOL_VERSION || challenge.fromVersion !in listOf(LEGACY_PROTOCOL_VERSION, 3, 4)) {
             throw SyncProtocolUpgradeRequiredException(requiredMessage(), challenge)
         }
     }
@@ -286,7 +303,7 @@ class SyncProtocolUpgradeRepository(
         "${challenge.fromVersion}:${challenge.toVersion}:${challenge.fingerprint}"
 
     private fun decodeChallenge(targetId: String, value: String): SyncProtocolUpgradeChallenge {
-        if (value.matches(TargetHash)) return SyncProtocolUpgradeChallenge(targetId, value)
+        if (value.matches(TargetHash)) return SyncProtocolUpgradeChallenge(targetId, value, toVersion = 3)
         val parts = value.split(':')
         if (parts.size != 3) throw IOException("Invalid sync upgrade state")
         val from = parts[0].toIntOrNull() ?: throw IOException("Invalid sync upgrade source version")
@@ -316,7 +333,8 @@ class SyncProtocolUpgradeRepository(
     private fun observedKey(targetId: String) = intPreferencesKey("$ObservedProtocolPrefix$targetId")
 
     companion object {
-        const val CURRENT_PROTOCOL_VERSION = 4
+        private const val TAG = "SyncProtocolUpgrade"
+        const val CURRENT_PROTOCOL_VERSION = 5
         const val LEGACY_PROTOCOL_VERSION = 0
         private val ApprovedProtocolVersion = intPreferencesKey("approved_protocol_version")
         private val StartupRegistrationVersion = intPreferencesKey("startup_registration_version")
@@ -327,19 +345,22 @@ class SyncProtocolUpgradeRepository(
         private const val ApprovalPrefix = "approved_legacy_"
         private const val ObservedProtocolPrefix = "observed_protocol_"
 
-        fun configuredTargetIds(context: Context): Set<String> =
-            configuredTargetIds(SecureTokenStorage(context), WebDavStorage(context))
+        fun configuredTargetIds(context: Context): Set<String> = configuredTargets(context).keys
 
-        internal fun configuredTargetIds(github: SecureTokenStorage, webDav: WebDavStorage): Set<String> = buildSet {
+        /** 已配置的同步目标和它所属的服务 */
+        fun configuredTargets(context: Context): Map<String, SyncProvider> =
+            configuredTargets(SecureTokenStorage(context), WebDavStorage(context))
+
+        internal fun configuredTargets(github: SecureTokenStorage, webDav: WebDavStorage): Map<String, SyncProvider> = buildMap {
             // 降级的内存存储读不到已保存的地址，登记结果会被持久化，不能把它当成“未配置”
             if (!github.isPersistent || !webDav.isPersistent) throw SyncStorageUnavailableException()
             if (github.isConfigured()) {
                 val configuration = github.snapshot()
-                add(githubTargetHash(configuration.repoOwner, configuration.repoName))
+                put(githubTargetHash(configuration.repoOwner, configuration.repoName), SyncProvider.GITHUB)
             }
             if (webDav.isConfigured()) {
                 val configuration = webDav.snapshot()
-                add(webDavTargetHash(configuration.serverUrl, configuration.basePath, configuration.username))
+                put(webDavTargetHash(configuration.serverUrl, configuration.basePath, configuration.username), SyncProvider.WEBDAV)
             }
         }
 

@@ -23,6 +23,8 @@ package moe.ouom.neriplayer.ui.screen.download
  * Updated: 2026/3/23
  */
 
+import moe.ouom.neriplayer.common.logging.NPLogger
+import moe.ouom.neriplayer.common.logging.logFailure
 import moe.ouom.neriplayer.core.download.presentation.progress.DownloadProgressReadAccess
 import moe.ouom.neriplayer.data.identity.stableKey
 import android.content.Context
@@ -36,6 +38,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import moe.ouom.neriplayer.ui.component.control.CircularProgressIndicator
+import moe.ouom.neriplayer.ui.component.control.TextButton
+import moe.ouom.neriplayer.ui.component.control.IconButton
 import moe.ouom.neriplayer.ui.component.overlay.DensityScaledAlertDialog as AlertDialog
 import moe.ouom.neriplayer.ui.component.overlay.DialogActionTextButton
 import androidx.compose.runtime.*
@@ -69,12 +74,14 @@ import moe.ouom.neriplayer.core.download.execution.recovery.loadExplicitDownload
 import moe.ouom.neriplayer.core.download.execution.recovery.resumeExplicitDownload
 import moe.ouom.neriplayer.data.local.database.NeriUserDataDatabase
 import moe.ouom.neriplayer.data.model.stableKey
+import moe.ouom.neriplayer.ui.component.overlay.DialogMessage
 import moe.ouom.neriplayer.ui.navigation.LocalMiniPlayerHeight
 import moe.ouom.neriplayer.ui.navigation.scrollToTopForReselect
 import moe.ouom.neriplayer.ui.navigation.scrollToTopOnTitleBarTap
 import moe.ouom.neriplayer.ui.haptic.performHapticFeedback
 import kotlin.time.Duration.Companion.milliseconds
 import moe.ouom.neriplayer.R as AppR
+import moe.ouom.neriplayer.ui.util.rememberStorageSafeScope
 
 private const val INITIAL_DOWNLOAD_PROGRESS_PROBE_ATTEMPTS = 3
 private const val INITIAL_DOWNLOAD_PROGRESS_PROBE_DELAY_MS = 250L
@@ -259,7 +266,8 @@ private suspend fun loadDownloadProgressBootstrapState(
             readDownloadProgressBootstrapState(context)
         } catch (cancellation: CancellationException) {
             throw cancellation
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            NPLogger.fallback("DownloadProgress", "Read download bootstrap state failed: attempt=${attempt + 1}", error)
             null
         }
         if (state != null) {
@@ -341,7 +349,7 @@ fun DownloadProgressScreen(
     listState: LazyListState
 ) {
     val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
+    val coroutineScope = rememberStorageSafeScope()
     val batchDownloadProgress by GlobalDownloadManager.batchDownloadProgressFlow
         .collectAsStateWithLifecycle()
     val downloadTasks by GlobalDownloadManager.downloadTasks.collectAsStateWithLifecycle()
@@ -587,7 +595,7 @@ fun DownloadProgressScreen(
         AlertDialog(
             onDismissRequest = { showClearDialog = false },
             title = { Text(stringResource(CoreCommonR.string.download_clear_confirm_title)) },
-            text = { Text(stringResource(CoreCommonR.string.download_clear_confirm_message)) },
+            text = { DialogMessage(stringResource(CoreCommonR.string.download_clear_confirm_message)) },
             confirmButton = {
                 DialogActionTextButton(
                     onClick = {
@@ -776,7 +784,7 @@ fun DownloadProgressScreen(
                                         coroutineScope.launch {
                                             val schedule = runCatching {
                                                 resumeExplicitDownload(context, candidate)
-                                            }.getOrNull()
+                                            }.logFailure("DownloadProgress") { "Resume download failed: operation=${candidate.operationId}" }.getOrNull()
                                             if (schedule is DownloadExecutionSchedule.Scheduled ||
                                                 schedule is DownloadExecutionSchedule.Deferred
                                             ) {

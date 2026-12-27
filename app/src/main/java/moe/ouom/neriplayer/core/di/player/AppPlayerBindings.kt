@@ -23,6 +23,8 @@ internal fun installPlayerDependencies(application: Application) {
 
 private object AppPlayerRepositories : PlayerRepositoryDependencies {
     override val subsonicRepository get() = AppContainer.subsonicRepository
+    override val modAudio get() = AppContainer.mods.audio
+    override val modGate get() = AppContainer.mods.playback
     override val settingsRepo get() = AppContainer.settingsRepo
     override val biliCookieRepo get() = AppContainer.biliCookieRepo
     override val neteaseCookieRepo get() = AppContainer.neteaseCookieRepo
@@ -34,8 +36,6 @@ private object AppPlayerRepositories : PlayerRepositoryDependencies {
     override val youtubeMusicPlaybackRepository get() = AppContainer.youtubeMusicPlaybackRepository
     override val biliSponsorBlockRepository get() = AppContainer.biliSponsorBlockRepository
     override val biliVideoSkipRepository get() = AppContainer.biliVideoSkipRepository
-    override val cloudMusicSearchApi get() = AppContainer.cloudMusicSearchApi
-    override val qqMusicSearchApi get() = AppContainer.qqMusicSearchApi
     override val lrcLibClient get() = AppContainer.lrcLibClient
     override val amllTtmlClient get() = AppContainer.amllTtmlClient
     override val editableLyricsMatcher get() = AppContainer.editableLyricsMatcher
@@ -44,6 +44,7 @@ private object AppPlayerRepositories : PlayerRepositoryDependencies {
     override val playbackStatsRepo get() = AppContainer.playbackStatsRepo
     override val localPlaylistPlaybackStatsRepo get() = AppContainer.localPlaylistPlaybackStatsRepo
     override val trafficStatsRepo get() = AppContainer.trafficStatsRepo
+    override val onlineSongInfo get() = AppContainer.onlineSongInfo
     override val sharedOkHttpClient get() = AppContainer.sharedOkHttpClient
 }
 

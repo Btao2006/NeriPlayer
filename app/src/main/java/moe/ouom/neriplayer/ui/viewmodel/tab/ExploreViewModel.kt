@@ -24,7 +24,10 @@ package moe.ouom.neriplayer.ui.viewmodel.tab
  */
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import moe.ouom.neriplayer.common.locale.LanguageManager
+import moe.ouom.neriplayer.common.logging.logFallback
+import moe.ouom.neriplayer.mod.source.ModTarget
 import moe.ouom.neriplayer.ui.i18n.UiText
 import moe.ouom.neriplayer.ui.viewmodel.feedbackText
 import moe.ouom.neriplayer.core.player.persistence.toSongItem
@@ -38,6 +41,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import moe.ouom.neriplayer.platform.youtube.settings.YouTubeContentSettings
 import kotlinx.coroutines.launch
@@ -52,12 +57,15 @@ import moe.ouom.neriplayer.platform.bilibili.playback.resolver.buildBiliPartSong
 import moe.ouom.neriplayer.platform.bilibili.playback.resolver.buildBiliSongAlbum
 import moe.ouom.neriplayer.data.model.youtube.music.YouTubeMusicCreatorSummary
 import moe.ouom.neriplayer.ui.viewmodel.artist.toCreatorPlaylist
+import moe.ouom.neriplayer.ui.i18n.failureReason
 import moe.ouom.neriplayer.data.model.youtube.music.YouTubeMusicSearchFilter
 import moe.ouom.neriplayer.data.model.youtube.music.YouTubeMusicSearchCursor
 import moe.ouom.neriplayer.data.model.youtube.music.YouTubeMusicSearchPage
 import moe.ouom.neriplayer.data.model.youtube.music.YouTubeMusicSearchResult
 import moe.ouom.neriplayer.data.model.youtube.music.YouTubeMusicSearchResultType
 import moe.ouom.neriplayer.core.di.AppContainer
+import moe.ouom.neriplayer.ui.viewmodel.mod.ModSearchWords
+import moe.ouom.neriplayer.ui.viewmodel.mod.adjustedByMods
 import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.core.player.PlayerManager.biliClient
 import moe.ouom.neriplayer.core.player.PlayerManager.neteaseClient
@@ -74,8 +82,10 @@ import moe.ouom.neriplayer.platform.youtube.api.transport.buildYouTubeMusicMedia
 import moe.ouom.neriplayer.platform.youtube.api.transport.stableYouTubeMusicId
 import moe.ouom.neriplayer.platform.youtube.api.transport.youtubeMusicThumbnailUrl
 import moe.ouom.neriplayer.common.search.SearchTextMatcher
+import moe.ouom.neriplayer.ui.component.common.StoredTab
 import moe.ouom.neriplayer.util.search.searchValues
 import org.json.JSONObject
+import moe.ouom.neriplayer.ui.component.status.youTubeSignInHelps
 
 private const val TAG = "NERI-ExploreVM"
 private const val NETEASE_SEARCH_PAGE_SIZE = 30
@@ -113,37 +123,63 @@ val TAG_TO_API_CATEGORY = mapOf(
     "tag_light_music" to "轻音乐"
 )
 
-/** 定义搜索源 */
-enum class SearchSource {
-    YOUTUBE_MUSIC,
-    NETEASE,
-    BILIBILI,
-    LINK_RECOGNITION
+/** 探索页的来源。[storageKey] 存进设置，改了会丢掉用户排好的顺序 */
+sealed class SearchSource(override val storageKey: String) : StoredTab {
+    data object YOUTUBE_MUSIC : SearchSource("youtube_music")
+    data object NETEASE : SearchSource("netease")
+    data object BILIBILI : SearchSource("bilibili")
+    data object MUSIC_SERVER : SearchSource("my_music")
+    data object LINK_RECOGNITION : SearchSource("links")
+    /** 每个模组音源各占一个，[tab] 是它的编号 */
+    data class Mod(val tab: String) : SearchSource("mod:$tab")
+
+    /** 内容由自己的标签页去取，不经过这里的搜索 */
+    val browsesItself: Boolean get() = this is Mod || this == MUSIC_SERVER
+
+    companion object {
+        val entries: List<SearchSource> get() = listOf(YOUTUBE_MUSIC, NETEASE, BILIBILI, MUSIC_SERVER, LINK_RECOGNITION)
+    }
 }
 
-enum class NeteaseExploreSearchType(val apiType: Int) {
-    SONG(apiType = 1),
-    PLAYLIST(apiType = 1000),
-    ARTIST(apiType = 100)
-}
-
-enum class BilibiliExploreSearchType {
+/**
+ * 探索页搜索类型标签的统一槽位
+ * 各平台的类型枚举都按这里的先后声明, 平台没有的槽位直接跳过,
+ * 这样切换平台时同一种类型始终排在相同的相对位置
+ */
+enum class ExploreSearchTypeSlot {
     SONG,
     VIDEO,
-    CREATOR
+    AUTHOR,
+    ALBUM,
+    PLAYLIST,
+    COMMUNITY_PLAYLIST
+}
+
+enum class NeteaseExploreSearchType(val apiType: Int, val slot: ExploreSearchTypeSlot) {
+    SONG(apiType = 1, slot = ExploreSearchTypeSlot.SONG),
+    ARTIST(apiType = 100, slot = ExploreSearchTypeSlot.AUTHOR),
+    PLAYLIST(apiType = 1000, slot = ExploreSearchTypeSlot.PLAYLIST)
+}
+
+enum class BilibiliExploreSearchType(val slot: ExploreSearchTypeSlot) {
+    SONG(ExploreSearchTypeSlot.SONG),
+    VIDEO(ExploreSearchTypeSlot.VIDEO),
+    CREATOR(ExploreSearchTypeSlot.AUTHOR)
 }
 
 enum class YouTubeExploreSearchType(
-    val filter: YouTubeMusicSearchFilter?
+    val filter: YouTubeMusicSearchFilter?,
+    val slot: ExploreSearchTypeSlot
 ) {
-    SONG(YouTubeMusicSearchFilter.Song),
-    VIDEO(YouTubeMusicSearchFilter.Video),
-    ALBUM(YouTubeMusicSearchFilter.Album),
-    FEATURED_PLAYLIST(YouTubeMusicSearchFilter.FeaturedPlaylist),
-    COMMUNITY_PLAYLIST(YouTubeMusicSearchFilter.CommunityPlaylist),
-    CREATOR(null)
+    SONG(YouTubeMusicSearchFilter.Song, ExploreSearchTypeSlot.SONG),
+    VIDEO(YouTubeMusicSearchFilter.Video, ExploreSearchTypeSlot.VIDEO),
+    CREATOR(null, ExploreSearchTypeSlot.AUTHOR),
+    ALBUM(YouTubeMusicSearchFilter.Album, ExploreSearchTypeSlot.ALBUM),
+    FEATURED_PLAYLIST(YouTubeMusicSearchFilter.FeaturedPlaylist, ExploreSearchTypeSlot.PLAYLIST),
+    COMMUNITY_PLAYLIST(YouTubeMusicSearchFilter.CommunityPlaylist, ExploreSearchTypeSlot.COMMUNITY_PLAYLIST)
 }
 
+@Immutable
 data class NeteaseSearchArtistResult(
     val artist: NeteaseArtistSummary,
     val picUrl: String?,
@@ -151,10 +187,19 @@ data class NeteaseSearchArtistResult(
     val albumSize: Int
 )
 
+data class BiliSearchVideoMeta(
+    val titleHtml: String = "",
+    val playCount: Long? = null,
+    val danmakuCount: Long? = null
+)
+
 sealed class ExploreSearchResult {
     abstract val stableKey: String
 
-    data class Song(val song: SongItem) : ExploreSearchResult() {
+    data class Song(
+        val song: SongItem,
+        val biliMeta: BiliSearchVideoMeta? = null
+    ) : ExploreSearchResult() {
         override val stableKey: String = listOfNotNull(
             "song",
             song.channelId,
@@ -190,6 +235,11 @@ sealed class ExploreSearchResult {
         override val stableKey: String = "youtubeMusic|creator|${creator.browseId}"
     }
 
+    /** 模组平台的歌单、专辑或者歌手 */
+    data class ModCollection(val target: ModTarget) : ExploreSearchResult() {
+        override val stableKey: String = "mod|${target.kind.id}|${target.modId}|${target.id}"
+    }
+
     data class Notice(
         val title: String,
         val message: String
@@ -222,7 +272,8 @@ data class ExploreUiState(
     val isNeteaseLoggedIn: Boolean = false,
     val ytMusicPlaylists: List<YouTubeMusicPlaylist> = emptyList(),
     val ytMusicPlaylistsLoading: Boolean = false,
-    val ytMusicPlaylistsError: UiText? = null
+    val ytMusicPlaylistsError: UiText? = null,
+    val ytMusicSignInHelps: Boolean = false
 )
 
 internal fun isNeteaseExploreSearchAvailable(authState: SavedCookieAuthState): Boolean {
@@ -365,7 +416,8 @@ class ExploreViewModel @JvmOverloads constructor(
     application: Application,
     neteaseCookieRepository: () -> NeteaseCookieRepository = { AppContainer.neteaseCookieRepo },
     youtubeEnabledFlow: () -> Flow<Boolean> = { AppContainer.settingsRepo.youtubeEnabledFlow },
-    private val highQualityClient: () -> NeteaseClient = { neteaseClient }
+    private val highQualityClient: () -> NeteaseClient = { neteaseClient },
+    localOnlyModeFlow: () -> Flow<Boolean> = { AppContainer.settingsRepo.localOnlyModeFlow }
 ) : AndroidViewModel(application) {
     private val baseApplication = application
     private val app: Context get() = LanguageManager.applyLanguage(baseApplication)
@@ -380,20 +432,22 @@ class ExploreViewModel @JvmOverloads constructor(
     private var highQualityLoadCookies: Map<String, String>? = null
     private var searchJob: Job? = null
     private var searchMoreJob: Job? = null
+    private var highQualityInterrupted = false
+    private val modSearchWords = ModSearchWords { source, query -> AppContainer.mods.lists.query(source, query) }
     private var ytMusicPlaylistsJob: Job? = null
     private var ytMusicPlaylistsPending = false
     private var searchRequestVersion = 0L
     private var nextYouTubeSearchCursor: YouTubeMusicSearchCursor? = null
     private var youtubeEnabled = YouTubeFeatureGate.isEnabled()
 
-    private val _uiState = MutableStateFlow(ExploreUiState())
-    val uiState: StateFlow<ExploreUiState> = _uiState
+    val uiState: StateFlow<ExploreUiState>
+        field = MutableStateFlow(ExploreUiState())
 
     init {
         viewModelScope.launch {
             neteaseRepo.authHealthFlow.collect { health ->
                 val isLoggedIn = isNeteaseExploreSearchAvailable(health.state)
-                val currentState = _uiState.value
+                val currentState = uiState.value
                 if (
                     !isLoggedIn &&
                     currentState.selectedSearchSource == SearchSource.NETEASE &&
@@ -401,20 +455,23 @@ class ExploreViewModel @JvmOverloads constructor(
                 ) {
                     clearNeteaseSearchForAuthRequired()
                 }
-                _uiState.value = _uiState.value.copy(isNeteaseLoggedIn = isLoggedIn)
+                uiState.value = uiState.value.copy(isNeteaseLoggedIn = isLoggedIn)
             }
         }
         viewModelScope.launch {
-            neteaseRepo.cookieFlow.drop(1).collect {
-                if (_uiState.value.selectedSearchSource != SearchSource.NETEASE) {
+            neteaseRepo.cookieFlow.drop(1).collectLatest {
+                if (uiState.value.selectedSearchSource != SearchSource.NETEASE) {
                     highQualityLoadJob?.cancel()
-                    _uiState.value = _uiState.value.copy(playlists = emptyList(), loading = false)
-                    return@collect
+                    uiState.value = uiState.value.copy(playlists = emptyList(), loading = false)
+                    return@collectLatest
                 }
-                NPLogger.d(TAG, "cookieFlow updated, reload high quality playlists tag=${_uiState.value.selectedTag}")
+                // 只听本地音乐时没有探索页，等它回来再取
+                localOnlyModeFlow().first { localOnly -> !localOnly }
+                NPLogger.d(TAG, "cookieFlow updated, reload high quality playlists tag=${uiState.value.selectedTag}")
                 loadHighQuality()
             }
         }
+        viewModelScope.launch { localOnlyModeFlow().collect(::onLocalOnlyChanged) }
         viewModelScope.launch {
             youtubeEnabledFlow().collect { enabled ->
                 youtubeEnabled = enabled
@@ -425,15 +482,28 @@ class ExploreViewModel @JvmOverloads constructor(
         }
     }
 
+    /** 探索页收起时停下正在进行的请求，被打断的歌单等它回来再取 */
+    private fun onLocalOnlyChanged(localOnly: Boolean) {
+        if (localOnly) {
+            highQualityInterrupted = uiState.value.loading
+            highQualityLoadJob?.cancel()
+            uiState.value = uiState.value.copy(loading = false)
+            if (searchJob?.isActive == true || searchMoreJob?.isActive == true) clearSearch()
+        } else if (highQualityInterrupted) {
+            highQualityInterrupted = false
+            loadHighQuality()
+        }
+    }
+
     fun applyBrowseDefault(source: SearchSource, searchQuery: String) {
         if (browseDefault == source) return
         val previous = browseDefault
         browseDefault = source
-        if (searchQuery.isBlank() && (previous == null || _uiState.value.selectedSearchSource == previous)) {
+        if (searchQuery.isBlank() && (previous == null || uiState.value.selectedSearchSource == previous)) {
             setSearchSource(source)
         }
-        if (!_uiState.value.browseSourceSettled) {
-            _uiState.value = _uiState.value.copy(browseSourceSettled = true)
+        if (!uiState.value.browseSourceSettled) {
+            uiState.value = uiState.value.copy(browseSourceSettled = true)
         }
     }
 
@@ -442,14 +512,14 @@ class ExploreViewModel @JvmOverloads constructor(
         if (current == lastBrowseCatalog) return
         val hadContext = lastBrowseCatalog != null
         lastBrowseCatalog = current
-        val state = _uiState.value
+        val state = uiState.value
         val hideSelectedVideos = state.selectedYouTubeMusicSearchType == YouTubeExploreSearchType.VIDEO &&
             YouTubeContentSettings.preferences.value.hideMusicVideos
         if (!hadContext && !hideSelectedVideos) return
         ytMusicPlaylistsJob?.cancel()
         ytMusicPlaylistsJob = null
         ytMusicPlaylistsPending = false
-        _uiState.value = state.copy(
+        uiState.value = state.copy(
             selectedYouTubeMusicSearchType = if (hideSelectedVideos) YouTubeExploreSearchType.SONG else state.selectedYouTubeMusicSearchType,
             ytMusicPlaylists = emptyList(),
             ytMusicPlaylistsLoading = false,
@@ -463,37 +533,34 @@ class ExploreViewModel @JvmOverloads constructor(
     /** 设置当前搜索源 */
     fun setSearchSource(source: SearchSource) {
         if (source == SearchSource.YOUTUBE_MUSIC && !youtubeEnabled) return
-        if (source == _uiState.value.selectedSearchSource) return
-        NPLogger.d(TAG, "setSearchSource: ${_uiState.value.selectedSearchSource} -> $source")
-        clearSearch(_uiState.value.copy(selectedSearchSource = source))
+        if (source == uiState.value.selectedSearchSource) return
+        NPLogger.d(TAG, "setSearchSource: ${uiState.value.selectedSearchSource} -> $source")
+        clearSearch(uiState.value.copy(selectedSearchSource = source))
     }
 
     fun setNeteaseSearchType(type: NeteaseExploreSearchType) {
-        if (type == _uiState.value.selectedNeteaseSearchType) return
-        NPLogger.d(TAG, "setNeteaseSearchType: ${_uiState.value.selectedNeteaseSearchType} -> $type")
-        clearSearch(_uiState.value.copy(selectedNeteaseSearchType = type))
+        if (type == uiState.value.selectedNeteaseSearchType) return
+        NPLogger.d(TAG, "setNeteaseSearchType: ${uiState.value.selectedNeteaseSearchType} -> $type")
+        clearSearch(uiState.value.copy(selectedNeteaseSearchType = type))
     }
 
     fun setBilibiliSearchType(type: BilibiliExploreSearchType) {
-        val state = _uiState.value
+        val state = uiState.value
         if (type == state.selectedBilibiliSearchType) return
         clearSearch(state.copy(selectedBilibiliSearchType = type))
     }
 
     fun setYouTubeMusicSearchType(type: YouTubeExploreSearchType) {
-        if (type == _uiState.value.selectedYouTubeMusicSearchType) return
-        NPLogger.d(
-            TAG,
-            "setYouTubeMusicSearchType: ${_uiState.value.selectedYouTubeMusicSearchType} -> $type"
-        )
-        clearSearch(_uiState.value.copy(selectedYouTubeMusicSearchType = type))
+        if (type == uiState.value.selectedYouTubeMusicSearchType) return
+        NPLogger.d(TAG, "setYouTubeMusicSearchType: ${uiState.value.selectedYouTubeMusicSearchType} -> $type")
+        clearSearch(uiState.value.copy(selectedYouTubeMusicSearchType = type))
     }
 
-    private fun clearSearch(state: ExploreUiState = _uiState.value) {
+    private fun clearSearch(state: ExploreUiState = uiState.value) {
         searchJob?.cancel()
         searchMoreJob?.cancel()
         invalidateSearchRequest()
-        _uiState.value = state.copy(
+        uiState.value = state.copy(
             searching = false,
             searchError = null,
             searchResults = emptyList(),
@@ -516,7 +583,11 @@ class ExploreViewModel @JvmOverloads constructor(
             clearSearch()
             return
         }
-        val source = _uiState.value.selectedSearchSource
+        val source = uiState.value.selectedSearchSource
+        if (source.browsesItself) {
+            clearSearch()
+            return
+        }
         val requestVersion = beginSearchRequest(apiKeyword, matchQuery)
         NPLogger.d(
             TAG,
@@ -526,13 +597,15 @@ class ExploreViewModel @JvmOverloads constructor(
             SearchSource.NETEASE -> searchNetease(apiKeyword, matchQuery, requestVersion)
             SearchSource.BILIBILI -> searchBilibili(apiKeyword, matchQuery, requestVersion)
             SearchSource.YOUTUBE_MUSIC -> searchYouTubeMusic(apiKeyword, matchQuery, requestVersion)
+            SearchSource.MUSIC_SERVER, is SearchSource.Mod -> Unit
             SearchSource.LINK_RECOGNITION -> searchRecognizedLink(apiKeyword, requestVersion)
         }
     }
 
     fun loadMoreSearchResults() {
-        val state = _uiState.value
+        val state = uiState.value
         val source = state.selectedSearchSource
+        if (source.browsesItself) return
         if (source == SearchSource.NETEASE && !isNeteaseSearchAllowed()) {
             clearNeteaseSearchForAuthRequired()
             return
@@ -554,7 +627,7 @@ class ExploreViewModel @JvmOverloads constructor(
         val matchQuery = state.searchDisplayQuery.ifBlank { keyword }
         val nextPage = state.searchPage + 1
         val requestVersion = searchRequestVersion
-        _uiState.value = state.copy(searchLoadingMore = true, searchLoadMoreError = null)
+        uiState.value = state.copy(searchLoadingMore = true, searchLoadMoreError = null)
         NPLogger.d(
             TAG,
             "search load more: source=$source, request=$requestVersion, keyword=$keyword, page=$nextPage"
@@ -581,6 +654,7 @@ class ExploreViewModel @JvmOverloads constructor(
                     SearchSource.YOUTUBE_MUSIC -> fetchYouTubeSearchPage(
                         keyword, matchQuery, state.selectedYouTubeMusicSearchType, nextPage, youtubeCursor
                     )
+                    SearchSource.MUSIC_SERVER, is SearchSource.Mod,
                     SearchSource.LINK_RECOGNITION -> return@launch
                 }
                 if (source == SearchSource.NETEASE && !isNeteaseSearchAllowed()) {
@@ -621,7 +695,7 @@ class ExploreViewModel @JvmOverloads constructor(
     }
 
     private fun searchBilibili(keyword: String, matchQuery: String, requestVersion: Long) {
-        val type = _uiState.value.selectedBilibiliSearchType
+        val type = uiState.value.selectedBilibiliSearchType
         searchJob = viewModelScope.launch {
             try {
                 val result = fetchBilibiliSearchPage(keyword, matchQuery, page = 1, type = type)
@@ -653,7 +727,7 @@ class ExploreViewModel @JvmOverloads constructor(
                         searching = false,
                         searchError = feedbackText(
                             CoreCommonR.string.error_bilibili_search,
-                            e.message ?: feedbackText(CoreCommonR.string.github_sync_failed_message)
+                            failureReason(e)
                         ),
                         searchResults = emptyList(),
                         searchItems = emptyList(),
@@ -673,14 +747,15 @@ class ExploreViewModel @JvmOverloads constructor(
         page: Int,
         type: BilibiliExploreSearchType
     ): ExploreSearchFetchResult = withContext(Dispatchers.IO) {
-        biliClient.fetchExplorePage(keyword, matchQuery, page, type)
+        val words = modSearchWords.of("bilibili", keyword, page)
+        biliClient.fetchExplorePage(words, if (words == keyword) matchQuery else words, page, type).adjustedByMods("bilibili", keyword)
     }
 
     private fun beginSearchRequest(keyword: String, displayQuery: String): Long {
         searchJob?.cancel()
         searchMoreJob?.cancel()
         val requestVersion = invalidateSearchRequest()
-        _uiState.value = _uiState.value.copy(
+        uiState.value = uiState.value.copy(
             searching = true,
             searchError = null,
             searchResults = emptyList(),
@@ -702,7 +777,7 @@ class ExploreViewModel @JvmOverloads constructor(
     }
 
     private fun isSearchRequestCurrent(requestVersion: Long, source: SearchSource): Boolean {
-        val currentState = _uiState.value
+        val currentState = uiState.value
         return searchRequestVersion == requestVersion && currentState.selectedSearchSource == source
     }
 
@@ -712,18 +787,18 @@ class ExploreViewModel @JvmOverloads constructor(
         transform: (ExploreUiState) -> ExploreUiState
     ) {
         if (!isSearchRequestCurrent(requestVersion, source)) {
-            val currentState = _uiState.value
+            val currentState = uiState.value
             NPLogger.d(
                 TAG,
                 "drop stale search update: source=$source, request=$requestVersion, currentRequest=$searchRequestVersion, currentSource=${currentState.selectedSearchSource}"
             )
             return
         }
-        _uiState.value = transform(_uiState.value)
+        uiState.value = transform(uiState.value)
     }
 
     fun loadHighQuality(cat: String? = null) {
-        val currentState = _uiState.value
+        val currentState = uiState.value
         val realCat = cat ?: currentState.selectedTag
         val cookies = neteaseRepo.getCookiesOnce()
         if (
@@ -739,7 +814,7 @@ class ExploreViewModel @JvmOverloads constructor(
 
         highQualityLoadJob?.cancel()
         highQualityLoadCookies = cookies.toMap()
-        _uiState.value = currentState.copy(
+        uiState.value = currentState.copy(
             loading = true,
             error = null,
             selectedTag = realCat
@@ -758,7 +833,7 @@ class ExploreViewModel @JvmOverloads constructor(
                 val mapped = parseExploreHighQualityPlaylists(raw)
                 NPLogger.d(TAG, "loadHighQuality success: tag=$realCat, count=${mapped.size}")
 
-                _uiState.value = _uiState.value.copy(
+                uiState.value = uiState.value.copy(
                     loading = false,
                     error = null,
                     playlists = mapped,
@@ -773,11 +848,11 @@ class ExploreViewModel @JvmOverloads constructor(
                     "loadHighQuality failed: tag=$realCat, restorePrevious=$shouldRestorePreviousContent",
                     e
                 )
-                _uiState.value = _uiState.value.copy(
+                uiState.value = uiState.value.copy(
                     loading = false,
                     error = feedbackText(
                         CoreCommonR.string.error_load_playlist,
-                        e.message ?: feedbackText(CoreCommonR.string.github_sync_failed_message)
+                        failureReason(e)
                     ),
                     playlists = if (shouldRestorePreviousContent) previousPlaylists else emptyList(),
                     selectedTag = if (shouldRestorePreviousContent) previousTag else realCat
@@ -792,7 +867,7 @@ class ExploreViewModel @JvmOverloads constructor(
             clearNeteaseSearchForAuthRequired()
             return
         }
-        val type = _uiState.value.selectedNeteaseSearchType
+        val type = uiState.value.selectedNeteaseSearchType
         searchJob = viewModelScope.launch {
             try {
                 if (!isNeteaseSearchAllowed()) {
@@ -851,7 +926,7 @@ class ExploreViewModel @JvmOverloads constructor(
         searchJob?.cancel()
         searchMoreJob?.cancel()
         invalidateSearchRequest()
-        _uiState.value = _uiState.value.withNeteaseAuthRequired(
+        uiState.value = uiState.value.withNeteaseAuthRequired(
             error = feedbackText(CoreCommonR.string.netease_login_required_search)
         )
     }
@@ -860,7 +935,11 @@ class ExploreViewModel @JvmOverloads constructor(
         searchJob = viewModelScope.launch {
             try {
                 val target = recognizeExploreLink(input)
-                if (target == null) {
+                val item = withContext(Dispatchers.IO) {
+                    if (target != null) resolveExploreLinkTarget(target) else openModLink(input, AppContainer.mods.sources.links)
+                }
+                if (item == null) {
+                    NPLogger.w(TAG, "link not recognized: request=$requestVersion, inputLength=${input.length}")
                     updateSearchStateIfCurrent(requestVersion, SearchSource.LINK_RECOGNITION) {
                         it.copy(
                             searching = false,
@@ -874,13 +953,7 @@ class ExploreViewModel @JvmOverloads constructor(
                     return@launch
                 }
 
-                val item = withContext(Dispatchers.IO) {
-                    resolveExploreLinkTarget(target)
-                }
-                NPLogger.d(
-                    TAG,
-                    "link recognized: request=$requestVersion, target=$target, item=${item.stableKey}"
-                )
+                NPLogger.d(TAG, "link recognized: request=$requestVersion, target=$target, item=${item.stableKey}")
                 updateSearchStateIfCurrent(requestVersion, SearchSource.LINK_RECOGNITION) {
                     val items = listOf(item)
                     it.copy(
@@ -902,7 +975,7 @@ class ExploreViewModel @JvmOverloads constructor(
                         searching = false,
                         searchError = feedbackText(
                             CoreCommonR.string.error_link_recognition,
-                            e.message ?: feedbackText(CoreCommonR.string.github_sync_failed_message)
+                            failureReason(e)
                         ),
                         searchResults = emptyList(),
                         searchItems = emptyList(),
@@ -996,7 +1069,7 @@ class ExploreViewModel @JvmOverloads constructor(
                 raw = neteaseClient.getPlaylistDetail(playlistId),
                 fallbackId = playlistId
             )
-        }.getOrElse {
+        }.logFallback(TAG) { "linked NetEase playlist metadata failed: id=$playlistId" }.getOrElse {
             PlaylistSummary(
                 id = playlistId,
                 name = app.getString(CoreCommonR.string.explore_link_netease_playlist_fallback, playlistId),
@@ -1014,7 +1087,7 @@ class ExploreViewModel @JvmOverloads constructor(
                 fallbackId = artistId,
                 fallbackName = app.getString(CoreCommonR.string.explore_link_netease_artist_fallback, artistId)
             )
-        }.getOrElse {
+        }.logFallback(TAG) { "linked NetEase artist metadata failed: id=$artistId" }.getOrElse {
             NeteaseSearchArtistResult(
                 artist = NeteaseArtistSummary(
                     id = artistId,
@@ -1063,7 +1136,7 @@ class ExploreViewModel @JvmOverloads constructor(
 
         val collected = runCatching {
             biliClient.getUserCollectedFavFolders(ownerMid)
-        }.getOrDefault(emptyList())
+        }.logFallback(TAG) { "linked Bilibili collected folders failed: mid=$ownerMid" }.getOrDefault(emptyList())
         collected.firstOrNull { it.fid == folderId || it.mediaId == folderId }?.let { folder ->
             return hydrateLinkedBiliFolder(folder, BiliPlaylistKind.COLLECTED_FAVORITE)
         }
@@ -1079,7 +1152,7 @@ class ExploreViewModel @JvmOverloads constructor(
         }
         val detail = runCatching {
             biliClient.getFavFolderInfo(folder.mediaId)
-        }.getOrDefault(folder)
+        }.logFallback(TAG) { "linked Bilibili folder detail failed: mediaId=${folder.mediaId}" }.getOrDefault(folder)
         return detail.toExploreBiliPlaylist(fallbackKind)
     }
 
@@ -1132,7 +1205,7 @@ class ExploreViewModel @JvmOverloads constructor(
         val matched = runCatching {
             AppContainer.youtubeMusicClient.search(target.videoId, limit = 5)
                 .firstOrNull { it.videoId == target.videoId }
-        }.getOrNull()
+        }.logFallback(TAG) { "linked YouTube video search failed: videoId=${target.videoId}" }.getOrNull()
         if (matched != null) {
             val matchedSong = matched.toSongItem(app)
             return matchedSong.copy(
@@ -1149,7 +1222,7 @@ class ExploreViewModel @JvmOverloads constructor(
 
         val metadata = runCatching {
             AppContainer.youtubeMusicClient.getVideoMetadata(target.videoId)
-        }.getOrNull()
+        }.logFallback(TAG) { "linked YouTube video metadata failed: videoId=${target.videoId}" }.getOrNull()
         val displayAlbum = app.getString(CoreCommonR.string.youtube_search_type_video)
         val displayName = metadata?.title.orEmpty().ifBlank {
             app.getString(CoreCommonR.string.explore_link_youtube_video_fallback, target.videoId)
@@ -1193,7 +1266,7 @@ class ExploreViewModel @JvmOverloads constructor(
                 coverUrl = detail.coverUrl,
                 trackCount = detail.trackCount ?: detail.tracks.size
             )
-        }.getOrElse {
+        }.logFallback(TAG) { "linked YouTube playlist metadata failed: browseId=$browseId" }.getOrElse {
             YouTubeMusicPlaylist(
                 browseId = browseId,
                 playlistId = playlistId.removePrefix("VL"),
@@ -1238,9 +1311,10 @@ class ExploreViewModel @JvmOverloads constructor(
         type: NeteaseExploreSearchType
     ): ExploreSearchFetchResult {
         val offset = (page - 1).coerceAtLeast(0) * NETEASE_SEARCH_PAGE_SIZE
+        val words = modSearchWords.of("netease", keyword, page)
         val raw = withContext(Dispatchers.IO) {
             neteaseClient.searchSongs(
-                keyword = keyword,
+                keyword = words,
                 limit = NETEASE_SEARCH_PAGE_SIZE,
                 offset = offset,
                 type = type.apiType,
@@ -1249,7 +1323,7 @@ class ExploreViewModel @JvmOverloads constructor(
         }
         val parsed = parseNeteaseSearchResults(raw, type)
         val items = if (type == NeteaseExploreSearchType.SONG) {
-            rankExploreSongSearchResults(matchQuery, parsed.items.mapNotNull {
+            rankExploreSongSearchResults(if (words == keyword) matchQuery else words, parsed.items.mapNotNull {
                 (it as? ExploreSearchResult.Song)?.song
             }).map { ExploreSearchResult.Song(it) }
         } else {
@@ -1264,7 +1338,7 @@ class ExploreViewModel @JvmOverloads constructor(
                 pageItemCount = parsed.items.size,
                 pageSize = NETEASE_SEARCH_PAGE_SIZE
             )
-        )
+        ).adjustedByMods("netease", keyword)
     }
 
     suspend fun getVideoInfoByAvid(avid: Long): VideoBasicInfo {
@@ -1292,24 +1366,25 @@ class ExploreViewModel @JvmOverloads constructor(
         cursor: YouTubeMusicSearchCursor? = null
     ): ExploreSearchFetchResult = withContext(Dispatchers.IO) {
         val client = AppContainer.youtubeMusicClient
+        val words = modSearchWords.of("youtube", keyword, page)
         fun <T> YouTubeMusicSearchPage<T>.asExplorePage(items: List<ExploreSearchResult>) =
             ExploreSearchFetchResult(items, page, next != null, next)
 
         when (type) {
             YouTubeExploreSearchType.SONG,
             YouTubeExploreSearchType.VIDEO -> {
-                val response = client.searchPage(keyword, requireNotNull(type.filter), cursor)
-                val songs = rankExploreSongSearchResults(matchQuery, response.items.map { it.toSongItem(app) })
-                response.asExplorePage(songs.map(ExploreSearchResult::Song))
+                val response = client.searchPage(words, requireNotNull(type.filter), cursor)
+                val songs = rankExploreSongSearchResults(if (words == keyword) matchQuery else words, response.items.map { it.toSongItem(app) })
+                response.asExplorePage(songs.map(ExploreSearchResult::Song)).adjustedByMods("youtube", keyword)
             }
             YouTubeExploreSearchType.ALBUM,
             YouTubeExploreSearchType.FEATURED_PLAYLIST,
             YouTubeExploreSearchType.COMMUNITY_PLAYLIST -> {
-                val response = client.searchCollectionsPage(keyword, requireNotNull(type.filter), cursor)
+                val response = client.searchCollectionsPage(words, requireNotNull(type.filter), cursor)
                 response.asExplorePage(response.items.mapNotNull { it.toCreatorPlaylist() }.map(ExploreSearchResult::YouTubePlaylist))
             }
             YouTubeExploreSearchType.CREATOR -> {
-                val response = client.searchCreatorsPage(keyword, cursor)
+                val response = client.searchCreatorsPage(words, cursor)
                 response.asExplorePage(response.items.map(ExploreSearchResult::YouTubeCreator))
             }
         }
@@ -1317,10 +1392,12 @@ class ExploreViewModel @JvmOverloads constructor(
 
     private fun searchYouTubeMusic(keyword: String, matchQuery: String, requestVersion: Long) {
         if (!youtubeEnabled) return
-        val searchType = _uiState.value.selectedYouTubeMusicSearchType
+        AppContainer.youTubeWarmUp.onSearch()
+        val searchType = uiState.value.selectedYouTubeMusicSearchType
         searchJob = viewModelScope.launch {
             try {
                 val result = fetchYouTubeSearchPage(keyword, matchQuery, searchType, page = 1)
+                NPLogger.d(TAG, "search YouTube success: request=$requestVersion, type=$searchType, count=${result.items.size}, hasMore=${result.hasMore}")
                 updateSearchStateIfCurrent(requestVersion, SearchSource.YOUTUBE_MUSIC) {
                     nextYouTubeSearchCursor = result.nextYouTubeCursor
                     it.copy(
@@ -1336,6 +1413,7 @@ class ExploreViewModel @JvmOverloads constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                NPLogger.e(TAG, "search YouTube failed: request=$requestVersion, type=$searchType, keyword=$keyword", e)
                 updateSearchStateIfCurrent(requestVersion, SearchSource.YOUTUBE_MUSIC) {
                     it.copy(searching = false, searchError = searchErrorMessage(SearchSource.YOUTUBE_MUSIC, e))
                 }
@@ -1352,7 +1430,7 @@ class ExploreViewModel @JvmOverloads constructor(
             return
         }
         ytMusicPlaylistsPending = false
-        _uiState.value = _uiState.value.copy(ytMusicPlaylistsLoading = true, ytMusicPlaylistsError = null)
+        uiState.value = uiState.value.copy(ytMusicPlaylistsLoading = true, ytMusicPlaylistsError = null)
         NPLogger.d(TAG, "loadYtMusicPlaylists start")
         ytMusicPlaylistsJob = viewModelScope.launch {
             try {
@@ -1370,7 +1448,7 @@ class ExploreViewModel @JvmOverloads constructor(
                     )
                 }
                 NPLogger.d(TAG, "loadYtMusicPlaylists success: count=${playlists.size}")
-                _uiState.value = _uiState.value.copy(
+                uiState.value = uiState.value.copy(
                     ytMusicPlaylistsLoading = false,
                     ytMusicPlaylists = playlists,
                     ytMusicPlaylistsError = null
@@ -1378,10 +1456,10 @@ class ExploreViewModel @JvmOverloads constructor(
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 NPLogger.e(TAG, "loadYtMusicPlaylists failed", e)
-                _uiState.value = _uiState.value.copy(
+                uiState.value = uiState.value.copy(
                     ytMusicPlaylistsLoading = false,
-                    ytMusicPlaylistsError = feedbackText(CoreCommonR.string.error_youtube_search,
-                        e.message ?: feedbackText(CoreCommonR.string.github_sync_failed_message))
+                    ytMusicPlaylistsError = failureReason(e),
+                    ytMusicSignInHelps = youTubeSignInHelps(e, AppContainer.youtubeAuthRepo.getAuthOnce())
                 )
             } finally {
                 val completedJob = coroutineContext[Job]
@@ -1397,7 +1475,7 @@ class ExploreViewModel @JvmOverloads constructor(
     }
 
     private fun disableYouTubeSource() {
-        if (_uiState.value.selectedSearchSource == SearchSource.YOUTUBE_MUSIC) {
+        if (uiState.value.selectedSearchSource == SearchSource.YOUTUBE_MUSIC) {
             searchJob?.cancel()
             searchMoreJob?.cancel()
             invalidateSearchRequest()
@@ -1405,16 +1483,17 @@ class ExploreViewModel @JvmOverloads constructor(
         ytMusicPlaylistsJob?.cancel()
         ytMusicPlaylistsJob = null
         ytMusicPlaylistsPending = false
-        _uiState.value = _uiState.value.withYouTubeDisabled()
+        uiState.value = uiState.value.withYouTubeDisabled()
     }
 
     private fun searchErrorMessage(source: SearchSource, error: Exception): UiText {
-        val fallback = error.message ?: feedbackText(CoreCommonR.string.github_sync_failed_message)
+        val reason = failureReason(error)
         return when (source) {
-            SearchSource.NETEASE -> feedbackText(CoreCommonR.string.error_netease_search, neteaseSearchFailureReason(error))
-            SearchSource.BILIBILI -> feedbackText(CoreCommonR.string.error_bilibili_search, fallback)
-            SearchSource.YOUTUBE_MUSIC -> feedbackText(CoreCommonR.string.error_youtube_search, fallback)
-            SearchSource.LINK_RECOGNITION -> feedbackText(CoreCommonR.string.error_link_recognition, fallback)
+            SearchSource.NETEASE -> feedbackText(CoreCommonR.string.error_netease_search, reason)
+            SearchSource.BILIBILI -> feedbackText(CoreCommonR.string.error_bilibili_search, reason)
+            SearchSource.YOUTUBE_MUSIC -> feedbackText(CoreCommonR.string.error_youtube_search, reason)
+            SearchSource.MUSIC_SERVER, is SearchSource.Mod -> feedbackText(CoreCommonR.string.server_action_failed)
+            SearchSource.LINK_RECOGNITION -> feedbackText(CoreCommonR.string.error_link_recognition, reason)
         }
     }
 }
@@ -1501,10 +1580,20 @@ internal suspend fun BiliClient.fetchExplorePage(
 }
 
 private fun SearchVideoPage.toExplorePage(rankBy: String? = null): ExploreSearchFetchResult {
-    val songs = items.distinctBy { it.aid }.map { it.toSongItem() }
+    val distinctItems = items.distinctBy { it.aid }
+    val songs = distinctItems.map { it.toSongItem() }
+    val metaByAid = distinctItems.associate { item ->
+        item.aid to BiliSearchVideoMeta(
+            titleHtml = item.titleHtml,
+            playCount = item.play,
+            danmakuCount = item.danmaku
+        )
+    }
     val ordered = if (rankBy == null) songs else rankExploreSongSearchResults(rankBy, songs)
     return ExploreSearchFetchResult(
-        items = ordered.map(ExploreSearchResult::Song),
+        items = ordered.map { song ->
+            ExploreSearchResult.Song(song = song, biliMeta = metaByAid[song.id])
+        },
         page = page,
         hasMore = page < numPages && songs.isNotEmpty()
     )

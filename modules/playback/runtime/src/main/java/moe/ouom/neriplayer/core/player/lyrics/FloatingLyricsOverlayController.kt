@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
@@ -23,10 +24,15 @@ import android.view.WindowManager
 import android.widget.LinearLayout
 import androidx.core.graphics.toColorInt
 import androidx.core.net.toUri
+import androidx.core.view.children
 import androidx.core.view.isVisible
+import moe.ouom.neriplayer.common.logging.NPLogger
+import moe.ouom.neriplayer.common.logging.logFailure
+import moe.ouom.neriplayer.common.logging.logFallback
 import moe.ouom.neriplayer.data.model.settings.lyrics.FLOATING_LYRICS_ALIGNMENT_LEFT
 import moe.ouom.neriplayer.data.model.settings.lyrics.FLOATING_LYRICS_ALIGNMENT_RIGHT
 import moe.ouom.neriplayer.data.model.settings.lyrics.FloatingLyricsPreferences
+import moe.ouom.neriplayer.data.model.settings.lyrics.FloatingLyricsSideIsland
 import moe.ouom.neriplayer.data.model.settings.lyrics.FLOATING_LYRICS_TRANSLATION_STYLE_SCALE
 import moe.ouom.neriplayer.data.model.settings.lyrics.normalizeFloatingLyricsColorHex
 import moe.ouom.neriplayer.data.model.settings.lyrics.resolveFloatingLyricsPositionX
@@ -35,9 +41,14 @@ import moe.ouom.neriplayer.data.model.settings.lyrics.resolveFloatingLyricsWidth
 import moe.ouom.neriplayer.data.model.settings.lyrics.FLOATING_LYRICS_LONG_LINE_WRAP
 import moe.ouom.neriplayer.data.model.settings.lyrics.FLOATING_LYRICS_PREVIEW_ALPHA_SCALE
 import moe.ouom.neriplayer.core.player.lyrics.floating.FloatingLyricsContent
+import moe.ouom.neriplayer.core.player.lyrics.floating.LyricClock
+import moe.ouom.neriplayer.core.player.lyrics.floating.island.SideIslandLine
+import moe.ouom.neriplayer.core.player.lyrics.floating.island.SideLyricsIslandWindow
 import kotlin.math.roundToInt
 
 private const val CONTENT_UPDATE_COALESCE_MS = 16L
+
+private const val TAG = "NERI-FloatingLyrics"
 
 internal class FloatingLyricsOverlayController {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -56,9 +67,14 @@ internal class FloatingLyricsOverlayController {
     private var displayedContent = FloatingLyricsContent()
     private var pendingContent = FloatingLyricsContent()
     private var playbackActive = false
+    private var playedSongKey: String? = null
     private var longPressDragController: FloatingLyricsLongPressDragController? = null
     private var longPressDragInProgress = false
     private var positionChangeListener: ((Float, Float, Boolean) -> Unit)? = null
+    private var sideIsland: SideLyricsIslandWindow? = null
+    private var sideIslandCoverColor: Int? = null
+    private var lyricClock = LyricClock()
+    private var sideIslandChangeListener: ((FloatingLyricsSideIsland) -> Unit)? = null
     private var temporarilyHidden = false
     private var contentUpdateScheduled = false
     private val contentUpdateRunnable = Runnable {
@@ -78,6 +94,7 @@ internal class FloatingLyricsOverlayController {
         updateLayout()
     }
     private var startedActivityCount = 0
+    private var missingPermissionLogged = false
 
     fun initialize(app: Application) {
         if (application === app) {
@@ -111,6 +128,7 @@ internal class FloatingLyricsOverlayController {
                 runOnMain {
                     rootView?.requestLayout()
                     scheduleLayoutUpdate()
+                    sideIsland?.onConfigurationChanged()
                 }
             }
 
@@ -128,6 +146,33 @@ internal class FloatingLyricsOverlayController {
         }
     }
 
+    fun setSideIslandChangeListener(listener: ((FloatingLyricsSideIsland) -> Unit)?) {
+        runOnMain {
+            sideIslandChangeListener = listener
+        }
+    }
+
+    fun setSideIslandCoverColor(color: Int?) {
+        runOnMain {
+            sideIslandCoverColor = color
+            sideIsland?.setCoverColor(color)
+        }
+    }
+
+    fun updateLyricClock(positionMs: Long, isPlaying: Boolean, speed: Float) {
+        runOnMain {
+            lyricClock = lyricClock.next(positionMs, isPlaying, speed, SystemClock.elapsedRealtime())
+            sideIsland?.setClock(lyricClock)
+        }
+    }
+
+    fun seekLyricClock(positionMs: Long) {
+        runOnMain {
+            lyricClock = lyricClock.seekTo(positionMs, SystemClock.elapsedRealtime())
+            sideIsland?.setClock(lyricClock)
+        }
+    }
+
     /** 设置页全屏调整位置时先收起，免得正在播放的歌词和示例歌词叠在一起 */
     fun setTemporarilyHidden(hidden: Boolean) {
         runOnMain {
@@ -142,6 +187,11 @@ internal class FloatingLyricsOverlayController {
             preferences = nextPreferences.normalized()
             if (!shouldShowOverlay()) {
                 removeOverlay()
+                return@runOnMain
+            }
+            if (showSideIsland()) return@runOnMain
+            if (displayedContent.lyric.isNullOrBlank()) {
+                removeTextOverlay()
                 return@runOnMain
             }
             val needsInitialText = rootView == null
@@ -163,6 +213,14 @@ internal class FloatingLyricsOverlayController {
     internal fun updateContent(content: FloatingLyricsContent) {
         runOnMain {
             if (pendingContent == content) return@runOnMain
+            if (content.songKey != pendingContent.songKey) {
+                playedSongKey = content.songKey.takeIf { playbackActive }
+            } else if (pendingContent.silenceMs != null && content.silenceMs != null &&
+                pendingContent.islandLine == content.islandLine
+            ) {
+                // 间隔倒计时不需要每次都刷新悬浮窗
+                return@runOnMain
+            }
             pendingContent = content
             scheduleContentUpdate()
         }
@@ -174,6 +232,8 @@ internal class FloatingLyricsOverlayController {
                 return@runOnMain
             }
             playbackActive = isPlaying
+            if (isPlaying) playedSongKey = pendingContent.songKey
+            if (preferences.sideIsland.enabled) syncOverlay()
             lyricTextView?.setPlaybackActive(isPlaying)
             translationTextView?.setPlaybackActive(isPlaying)
             nextLyricTextView?.let { it.setPlaybackActive(isPlaying && it.isVisible) }
@@ -200,7 +260,11 @@ internal class FloatingLyricsOverlayController {
             layoutUpdateScheduled = false
             startedActivityCount = 0
             playbackActive = false
+            playedSongKey = null
+            lyricClock = LyricClock()
             positionChangeListener = null
+            sideIslandChangeListener = null
+            sideIsland = null
             temporarilyHidden = false
             displayedContent = FloatingLyricsContent()
             pendingContent = FloatingLyricsContent()
@@ -220,6 +284,7 @@ internal class FloatingLyricsOverlayController {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return runCatching { context.startActivity(intent) }
             .recoverCatching { context.startActivity(fallbackIntent) }
+            .logFailure(TAG) { "open overlay permission settings failed" }
             .isSuccess
     }
 
@@ -229,6 +294,11 @@ internal class FloatingLyricsOverlayController {
                 removeOverlay()
                 return@runOnMain
             }
+            if (showSideIsland()) return@runOnMain
+            if (displayedContent.lyric.isNullOrBlank()) {
+                removeTextOverlay()
+                return@runOnMain
+            }
             ensureOverlay()
             updateOverlayStyle()
             updateOverlayText()
@@ -236,15 +306,47 @@ internal class FloatingLyricsOverlayController {
         }
     }
 
+    private fun showSideIsland(): Boolean {
+        val app = application
+        val manager = windowManager
+        if (!preferences.sideIsland.enabled || app == null || manager == null) {
+            sideIsland?.hide()
+            return false
+        }
+        val island = sideIsland ?: SideLyricsIslandWindow(app, manager, ::persistSideIsland).also {
+            it.setCoverColor(sideIslandCoverColor)
+            it.setClock(lyricClock)
+            sideIsland = it
+        }
+        val shown = island.show(SideIslandLine.from(displayedContent), preferences.sideIsland)
+        if (shown) removeTextOverlay()
+        return shown
+    }
+
+    private fun persistSideIsland(state: FloatingLyricsSideIsland) {
+        preferences = preferences.copy(sideIsland = state)
+        sideIslandChangeListener?.invoke(state)
+    }
+
     private fun shouldShowOverlay(): Boolean {
         val app = application ?: return false
-        if (temporarilyHidden || !preferences.enabled || displayedContent.lyric.isNullOrBlank()) {
+        if (temporarilyHidden || !preferences.enabled || !hasContentToShow()) {
             return false
         }
         if (!hasOverlayPermission(app)) {
+            // 每行歌词都会走到这里，缺权限只在刚变成缺失时记一次
+            if (!missingPermissionLogged) NPLogger.w(TAG, "floating lyrics enabled but overlay permission is missing")
+            missingPermissionLogged = true
             return false
         }
+        missingPermissionLogged = false
         return !isHiddenWhileAppIsVisible()
+    }
+
+    /** 小岛在没有歌词时收成细线，但打开应用后还没播放过就不该冒出来 */
+    private fun hasContentToShow(): Boolean {
+        if (!displayedContent.lyric.isNullOrBlank()) return true
+        return preferences.sideIsland.enabled && playedSongKey != null && playedSongKey == displayedContent.songKey
     }
 
     private fun isHiddenWhileAppIsVisible(): Boolean =
@@ -285,11 +387,23 @@ internal class FloatingLyricsOverlayController {
         secondNextLyricTextView = secondNext
         title.setPlaybackActive(playbackActive)
         translation.setPlaybackActive(playbackActive)
+        // applyStoredPosition 要量 rootView 的尺寸，必须先赋值；否则窗口会先出现在左上角再跳到保存的位置
         rootView = root
-        layoutParams = buildLayoutParams().also { params ->
-            applyStoredPosition(params)
-            manager.addView(root, params)
+        val params = buildLayoutParams().also(::applyStoredPosition)
+        val added = runCatching { manager.addView(root, params) }
+            .onFailure { NPLogger.w(TAG, "floating lyrics overlay could not be added", it) }
+            .isSuccess
+        if (!added) {
+            // 权限被收回或系统拒绝窗口时保持未显示状态，下次同步再试
+            rootView = null
+            lyricTextView = null
+            translationTextView = null
+            nextLyricTextView = null
+            secondNextLyricTextView = null
+            return
         }
+        layoutParams = params
+        NPLogger.d(TAG, "floating lyrics overlay shown: x=${params.x}, y=${params.y}, width=${params.width}")
     }
 
     private fun buildLayoutParams(): WindowManager.LayoutParams {
@@ -408,20 +522,32 @@ internal class FloatingLyricsOverlayController {
         }
         configurePreviewStyle(nextLyricTextView, textColor, outlineColor, alignmentFactor)
         configurePreviewStyle(secondNextLyricTextView, textColor, outlineColor, alignmentFactor)
+        updateOverlayLineSpacing()
         updateOverlayMinimumHeight()
         scheduleLayoutUpdate()
         appliedStylePreferences = preferences
     }
 
+    private fun updateOverlayLineSpacing() {
+        val root = rootView ?: return
+        root.children.forEachIndexed { index, child ->
+            val view = child as AnimatedOutlinedLyricTextView
+            view.setLineSpacingScale(preferences.lineSpacingScale)
+            val params = view.layoutParams as LinearLayout.LayoutParams
+            val topMargin = if (index == 0) 0 else view.lineSpacingAdjustmentPx.roundToInt()
+            if (params.topMargin != topMargin) {
+                params.topMargin = topMargin
+                view.layoutParams = params
+            }
+        }
+    }
+
     private fun updateOverlayMinimumHeight() {
-        val lyricHeight = lyricTextView?.preferredMeasuredHeightPx() ?: 0
-        val translationHeight = translationTextView?.takeIf { it.isVisible }
-            ?.preferredMeasuredHeightPx() ?: 0
-        val nextHeight = nextLyricTextView?.takeIf { it.isVisible }
-            ?.preferredMeasuredHeightPx() ?: 0
-        val secondNextHeight = secondNextLyricTextView?.takeIf { it.isVisible }
-            ?.preferredMeasuredHeightPx() ?: 0
-        rootView?.minimumHeight = lyricHeight + translationHeight + nextHeight + secondNextHeight
+        val root = rootView ?: return
+        root.minimumHeight = root.children.filter { it.isVisible }.sumOf { child ->
+            val view = child as AnimatedOutlinedLyricTextView
+            view.preferredMeasuredHeightPx() + (view.layoutParams as LinearLayout.LayoutParams).topMargin
+        }
     }
 
     private fun configurePreviewStyle(
@@ -568,10 +694,20 @@ internal class FloatingLyricsOverlayController {
     }
 
     private fun removeOverlay() {
+        sideIsland?.hide()
+        removeTextOverlay()
+    }
+
+    private fun removeTextOverlay() {
         val manager = windowManager
         val view = rootView
         if (manager != null && view != null) {
-            runCatching { manager.removeView(view) }
+            runCatching { manager.removeView(view) }.logFallback(TAG) { "remove floating lyrics overlay failed" }
+            NPLogger.d(
+                TAG,
+                "floating lyrics overlay removed: enabled=${preferences.enabled}, temporarilyHidden=$temporarilyHidden, " +
+                    "hiddenInApp=${isHiddenWhileAppIsVisible()}, hasLyric=${!displayedContent.lyric.isNullOrBlank()}"
+            )
         }
         rootView = null
         longPressDragController?.cancel()

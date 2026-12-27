@@ -12,6 +12,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import moe.ouom.neriplayer.common.logging.NPLogger
+import moe.ouom.neriplayer.common.logging.logFallback
 import moe.ouom.neriplayer.common.time.elapsedMillisSince
 import moe.ouom.neriplayer.core.download.DOWNLOAD_MANAGER_TAG as TAG
 import moe.ouom.neriplayer.core.download.DownloadLibrarySnapshot
@@ -45,6 +46,7 @@ import moe.ouom.neriplayer.core.download.processing.ManagedLibraryProcessingCoor
 import moe.ouom.neriplayer.core.download.reconcile.ManagedLibraryReconciler
 import moe.ouom.neriplayer.core.download.storage.metadata.ManagedMetadataReadUnavailableException
 import moe.ouom.neriplayer.core.download.storage.migration.recovery.ManagedDownloadMigrationCheckpointStore
+import moe.ouom.neriplayer.data.local.storage.LocalStorageRootGeneration
 import moe.ouom.neriplayer.data.model.download.DownloadedSong
 import moe.ouom.neriplayer.data.model.download.EmptyScanDecision
 import moe.ouom.neriplayer.data.model.download.EmptyScanObservation
@@ -98,11 +100,17 @@ internal class DownloadCatalogScan(
                 var nextForceRefresh = forceRefresh
                 var automaticEmptyConfirmations = 0
                 while (true) {
+                    val folderGeneration = LocalStorageRootGeneration.current()
                     latestOutcome = reloadDownloadedSongs(
                         context,
                         forceRefresh = nextForceRefresh
                     )
+                    // 每轮发布都要通知，后面排队的强刷可能失败
+                    (latestOutcome as? ManagedLibraryRefreshOutcome.Published)?.let { published ->
+                        port.schedulePostponedArtifactRecovery(context, published.rootKey)
+                    }
                     val preserveReason = (latestOutcome as? ManagedLibraryRefreshOutcome.Preserved)?.reason
+                    if (latestOutcome.interruptsEmptyScans()) managedLibraryReconciler.reset()
                     if (nextForceRefresh && automaticEmptyConfirmations < MAX_AUTOMATIC_EMPTY_CONFIRMATIONS &&
                         (preserveReason == ManagedLibraryRefreshPreserveReason.EMPTY_ROOT_CONFIRMATION_PENDING ||
                             preserveReason == ManagedLibraryRefreshPreserveReason.SUSPICIOUS_EMPTY_RESULT)
@@ -112,7 +120,8 @@ internal class DownloadCatalogScan(
                         automaticEmptyConfirmations++
                         continue
                     }
-                    nextForceRefresh = consumePendingRefreshRequest() ?: break
+                    nextForceRefresh = consumePendingRefreshRequest(folderGeneration) ?: break
+                    automaticEmptyConfirmations = 0
                 }
                 if (latestOutcome is ManagedLibraryRefreshOutcome.Published) {
                     DownloadHosts.environment.scheduleQuarantineRecovery(context)
@@ -124,7 +133,7 @@ internal class DownloadCatalogScan(
                 ) {
                     runCatching {
                         ManagedDownloadMigrationCheckpointStore(context).readRequest()?.autoResume == true
-                    }.getOrDefault(true)
+                    }.logFallback(TAG) { "读取迁移请求失败，按仍在迁移处理" }.getOrDefault(true)
                 } else {
                     false
                 }
@@ -135,14 +144,12 @@ internal class DownloadCatalogScan(
                     retryState.operationId?.let { operationId ->
                         // 只允许升级完成后开始的扫描收尾，期间重新恢复升级会使旧扫描失效
                         val expectedState = processingStateAtStart.takeIf { legacyUpgrade }
-                        if (latestOutcome is ManagedLibraryRefreshOutcome.Published) {
-                            ManagedLibraryProcessingCoordinator.complete(context, operationId, expectedState)
-                        } else {
-                            ManagedLibraryProcessingCoordinator.waitingForRetry(
-                                context,
-                                operationId,
-                                expectedState
-                            )
+                        when {
+                            latestOutcome !is ManagedLibraryRefreshOutcome.Published ->
+                                ManagedLibraryProcessingCoordinator.waitingForRetry(context, operationId, expectedState)
+                            legacyUpgrade ->
+                                ManagedLibraryProcessingCoordinator.complete(context, operationId, expectedState)
+                            else -> port.endDirectoryChange(context, operationId)
                         }
                     }
                 }
@@ -196,12 +203,13 @@ internal class DownloadCatalogScan(
         catalogRefresh.updateRefreshing(true)
         try {
             val scanStartedAtNs = System.nanoTime()
+            val folder = ScannedFolder.current(context)
             val metadataRevisionAtScanStart = downloadedSongCatalog.metadataRevision()
             val catalogRevisionAtScanStart = downloadedSongCatalog.persistenceRevision()
             val fastIndexRebuildToken = runCatching {
                 ManagedDownloadStorage.captureFastIndexRebuildToken(context)
             }.onFailure { error ->
-                NPLogger.w(TAG, "无法建立 Managed SAF fast index 扫描令牌: ${error.message}")
+                NPLogger.w(TAG, "无法建立 Managed SAF fast index 扫描令牌: ${error.message}", error)
             }.getOrNull()
             var snapshot = ManagedDownloadStorage.buildDownloadLibrarySnapshot(
                 context = context,
@@ -250,7 +258,7 @@ internal class DownloadCatalogScan(
             preserveIncompleteCatalogScan(context, snapshot, songs.size, forceRefresh)?.let { return it }
             val refreshOutcome = downloadedSongCatalog.metadataSyncMutex.withLock {
                 publishReloadedCatalogLocked(
-                    context, snapshot, songs, forceRefresh, scanId,
+                    context, folder, snapshot, songs, forceRefresh, scanId,
                     metadataRevisionAtScanStart, catalogRevisionAtScanStart
                 )
             }
@@ -363,13 +371,18 @@ internal class DownloadCatalogScan(
                 }
                 return false
             }
+            NPLogger.w(
+                TAG,
+                "确认下载目录为空，将清空已下载歌曲列表: existing=${existingSongs.size}, " +
+                    "root=$scanRootKey, previousRoot=${downloadedSongCatalog.rootKey}"
+            )
             runCatching {
                 managedDownloadArtifactCoordinator.reconcileEmptyConfirmed(
                     context = context,
                     rootKey = scanRootKey
                 )
             }.onFailure { error ->
-                NPLogger.w(TAG, "确认下载目录为空后清理 artifact 失败: ${error.message}")
+                NPLogger.w(TAG, "确认下载目录为空后清理 artifact 失败: ${error.message}", error)
             }
         } else if (songs.isNotEmpty()) {
             managedLibraryReconciler.reset()
@@ -379,6 +392,7 @@ internal class DownloadCatalogScan(
 
     private suspend fun publishReloadedCatalogLocked(
         context: Context,
+        folder: ScannedFolder,
         snapshot: DownloadLibrarySnapshot,
         songs: List<DownloadedSong>,
         forceRefresh: Boolean,
@@ -390,6 +404,7 @@ internal class DownloadCatalogScan(
             NPLogger.d(TAG, "下载删除进行中，拒绝发布过期目录扫描")
             return null
         }
+        if (!folder.isCurrent()) return folder.superseded()
         if (metadataRevisionAtScanStart != downloadedSongCatalog.metadataRevision()) {
             NPLogger.d(TAG, "跳过过期下载目录扫描结果: metadata changed during scan")
             catalogPublication.scheduleCatalogReconcile(context, forceRefresh = true)
@@ -399,8 +414,8 @@ internal class DownloadCatalogScan(
         }
 
         val existingSongs = downloadedSongCatalog.songs.value
-        // 记录本次扫描的存储根标识，用于和已有 catalog 的根目录比对
-        val scanRootKey = ManagedDownloadStorage.currentSnapshotRootKey(context)
+        // 用开扫时记下的目录，不能在这里重新读：刚换的新目录还没扫过
+        val scanRootKey = folder.rootKey
         // 同一根目录的扫描突然变空时先保留旧 catalog，因为 DocumentsProvider
         // 可能只返回了空游标或暂时无法列举。换根后的空目录可以直接采用
         // 只有完整扫描确认目录确实为空，或者应用内删除已经发布空结果时才清空旧 catalog
@@ -411,9 +426,9 @@ internal class DownloadCatalogScan(
             return ManagedLibraryRefreshOutcome.Preserved(ManagedLibraryRefreshPreserveReason.SUSPICIOUS_EMPTY_RESULT)
         }
         runCatching {
-            managedDownloadArtifactCoordinator.reconcileCatalog(context, songs)
+            managedDownloadArtifactCoordinator.reconcileCatalog(context, songs, scannedRootKey = scanRootKey)
         }.onFailure { error ->
-            NPLogger.w(TAG, "扫描后回填下载 artifact 索引失败: ${error.message}")
+            NPLogger.w(TAG, "扫描后回填下载 artifact 索引失败: ${error.message}", error)
         }
         if (existingSongs != songs) {
             if (
@@ -422,9 +437,12 @@ internal class DownloadCatalogScan(
                     songs = songs,
                     scanRootKey = scanRootKey,
                     expectedCatalogRevision = catalogRevisionAtScanStart,
-                    expectedMetadataRevision = metadataRevisionAtScanStart
+                    expectedMetadataRevision = metadataRevisionAtScanStart,
+                    isFolderCurrent = folder::isCurrent
                 )
             ) {
+                // 写下载记录要花时间，这期间也可能换目录
+                if (!folder.isCurrent()) return folder.superseded()
                 NPLogger.d(
                     TAG,
                     "跳过与 core/catalog 增量发布冲突的下载目录扫描: " +
@@ -435,8 +453,11 @@ internal class DownloadCatalogScan(
                     ManagedLibraryRefreshPreserveReason.SUPERSEDED_BY_METADATA_CHANGE
                 )
             }
-        } else if (!downloadedSongCatalog.ready) {
+            NPLogger.i(TAG, "已下载歌曲列表随扫描更新: previous=${existingSongs.size}, now=${songs.size}, root=$scanRootKey")
+        } else if (!downloadedSongCatalog.ready || downloadedSongCatalog.rootKey != scanRootKey) {
+            // 两个目录的歌一样时也要换掉目录标识，否则下次会误以为刚换过目录，扫到一遍空就清空
             synchronized(downloadedSongCatalog.mutationLock) {
+                if (!folder.isCurrent()) return folder.superseded()
                 if (
                     catalogRevisionAtScanStart !=
                         downloadedSongCatalog.persistenceRevision() ||
@@ -557,7 +578,7 @@ internal class DownloadCatalogScan(
             NPLogger.w(TAG, "删除待收敛时 metadata 暂不可读，保留目录: count=${error.references.size}")
             return ManagedLibraryRefreshOutcome.Preserved(ManagedLibraryRefreshPreserveReason.INCOMPLETE_METADATA_READ)
         } catch (error: Exception) {
-            NPLogger.w(TAG, "删除待收敛时刷新未能确认物理目录，保留现有 catalog: ${error.message}")
+            NPLogger.w(TAG, "删除待收敛时刷新未能确认物理目录，保留现有 catalog: ${error.message}", error)
             return ManagedLibraryRefreshOutcome.Failed(error.message ?: error::class.java.simpleName)
         } finally {
             catalogRefresh.updateRefreshing(false)
@@ -602,7 +623,7 @@ internal class DownloadCatalogScan(
                     } catch (error: CancellationException) {
                         throw error
                     } catch (error: Throwable) {
-                        NPLogger.w(TAG, "写入 Managed SAF fast index 失败: ${error.message}")
+                        NPLogger.w(TAG, "写入 Managed SAF fast index 失败: ${error.message}", error)
                     }
                 }
             }
@@ -646,7 +667,8 @@ internal class DownloadCatalogScan(
                         } catch (error: Throwable) {
                             NPLogger.w(
                                 TAG,
-                                "$failureLogPrefix: ${rebuildItem.audio.name} - ${error.message}"
+                                "$failureLogPrefix: ${rebuildItem.audio.name} - ${error.message}",
+                                error
                             )
                             null
                         }
@@ -734,7 +756,7 @@ internal class DownloadCatalogScan(
         runCatching {
             managedDownloadArtifactCoordinator.reconcileCatalog(context, restoredSongs)
         }.onFailure { error ->
-            NPLogger.w(TAG, "回填下载 artifact 索引失败: ${error.message}")
+            NPLogger.w(TAG, "回填下载 artifact 索引失败: ${error.message}", error)
         }
         // Room 恢复会拒绝其他根目录的 catalog，因此访问 SAF 前先发布当前 catalog
         downloadedSongCatalog.updateRootKey(ManagedDownloadStorage.currentSnapshotRootKey(context))
@@ -742,6 +764,7 @@ internal class DownloadCatalogScan(
     }
 
     internal suspend fun restoreFastIndexPreview(context: Context): Boolean {
+        val rootKey = ManagedDownloadStorage.currentSnapshotRootKey(context)
         val snapshot = ManagedDownloadStorage.restoreFastIndexPreview(context) ?: return false
         val rebuildPlan = ManagedLibraryRebuilder.plan(
             snapshot = snapshot,
@@ -754,9 +777,10 @@ internal class DownloadCatalogScan(
             failureLogPrefix = "解析 Managed fast index 预览失败",
             verifySnapshotReferences = false
         ))
-        if (songs.isEmpty()) return false
+        // 整理歌曲期间换了目录，这些歌就不能再显示出来
+        if (songs.isEmpty() || rootKey != ManagedDownloadStorage.currentSnapshotRootKey(context)) return false
         catalogPublication.publishDownloadedSongs(context, songs, persistCatalog = false)
-        downloadedSongCatalog.updateRootKey(ManagedDownloadStorage.currentSnapshotRootKey(context))
+        downloadedSongCatalog.updateRootKey(rootKey)
         NPLogger.d(TAG, "从 Managed SAF fast index 恢复预览: songs=${songs.size}")
         return true
     }
@@ -780,9 +804,11 @@ internal class DownloadCatalogScan(
         return persisted
     }
 
-    private fun consumePendingRefreshRequest(): Boolean? = port.withCatalogRefreshMonitor {
-        val shouldRefreshAgain = catalogRefresh.pendingRefresh
-        val shouldForceRefresh = catalogRefresh.pendingForceRefresh
+    /** [folderGeneration] 是刚扫完的那一轮开始时的目录；之后换过目录就再扫一轮，等结果的人要的是新目录 */
+    private fun consumePendingRefreshRequest(folderGeneration: Long): Boolean? = port.withCatalogRefreshMonitor {
+        val folderChanged = folderGeneration != LocalStorageRootGeneration.current()
+        val shouldRefreshAgain = catalogRefresh.pendingRefresh || folderChanged
+        val shouldForceRefresh = catalogRefresh.pendingForceRefresh || folderChanged
         catalogRefresh.clearPendingRefresh()
         if (!shouldRefreshAgain) {
             catalogRefresh.updateActiveForceRefresh(false)
@@ -800,6 +826,39 @@ internal class DownloadCatalogScan(
     }
 }
 
+/** 一轮扫描开始时的下载目录 */
+private class ScannedFolder(private val generation: Long, val rootKey: String) {
+    fun isCurrent(): Boolean = generation == LocalStorageRootGeneration.current()
+
+    fun superseded(): ManagedLibraryRefreshOutcome {
+        NPLogger.i(TAG, "扫描期间换了下载目录，丢弃旧目录的结果: scanRoot=$rootKey")
+        return ManagedLibraryRefreshOutcome.Preserved(ManagedLibraryRefreshPreserveReason.SUPERSEDED_BY_ROOT_CHANGE)
+    }
+
+    companion object {
+        // 先记编号再读目录，中间换了目录也只会多扫一轮
+        suspend fun current(context: Context) = ScannedFolder(
+            generation = LocalStorageRootGeneration.current(),
+            rootKey = ManagedDownloadStorage.currentSnapshotRootKey(context)
+        )
+    }
+}
+
+/** 连续两遍空结果才能清空下载列表，这样的一轮没有读成目录，前面的空结果就不再算数 */
+private fun ManagedLibraryRefreshOutcome.interruptsEmptyScans(): Boolean = when (this) {
+    is ManagedLibraryRefreshOutcome.Published -> false
+    is ManagedLibraryRefreshOutcome.Failed -> true
+    is ManagedLibraryRefreshOutcome.Preserved -> when (reason) {
+        ManagedLibraryRefreshPreserveReason.INCOMPLETE_ROOT_ENUMERATION,
+        ManagedLibraryRefreshPreserveReason.INCOMPLETE_METADATA_READ,
+        ManagedLibraryRefreshPreserveReason.SUPERSEDED_BY_METADATA_CHANGE,
+        ManagedLibraryRefreshPreserveReason.SUPERSEDED_BY_ROOT_CHANGE -> true
+        ManagedLibraryRefreshPreserveReason.DOWNLOAD_CLEAR_IN_PROGRESS,
+        ManagedLibraryRefreshPreserveReason.EMPTY_ROOT_CONFIRMATION_PENDING,
+        ManagedLibraryRefreshPreserveReason.SUSPICIOUS_EMPTY_RESULT -> false
+    }
+}
+
 internal interface DownloadCatalogScanPort {
     suspend fun awaitAllDownloadedSongDeletions(): Boolean
 
@@ -807,5 +866,9 @@ internal interface DownloadCatalogScanPort {
 
     suspend fun isFullLibraryDeleteCancellationSettled(context: Context): Boolean
 
+    fun schedulePostponedArtifactRecovery(context: Context, publishedRootKey: String?)
+
     fun <T> withCatalogRefreshMonitor(block: () -> T): T
+
+    suspend fun endDirectoryChange(context: Context, operationId: String)
 }

@@ -50,6 +50,7 @@ import moe.ouom.neriplayer.common.concurrent.RequestGeneration
 import moe.ouom.neriplayer.common.coroutines.runCatchingNonCancellation
 import moe.ouom.neriplayer.data.model.BiliUploaderSummary
 import moe.ouom.neriplayer.ui.viewmodel.playlist.BiliVideoItem
+import moe.ouom.neriplayer.ui.i18n.failureReason
 
 private const val TAG = "NERI-BiliUploaderVM"
 
@@ -129,7 +130,7 @@ class BiliUploaderDetailViewModel internal constructor(
                         loading = false,
                         error = feedbackText(
                             CoreCommonR.string.bili_uploader_load_failed,
-                            error.message ?: error.javaClass.simpleName
+                            failureReason(error)
                         )
                     )
                 }
@@ -155,7 +156,7 @@ class BiliUploaderDetailViewModel internal constructor(
         val request = requests.capture()
         val mid = uploaderMid
         val nextPage = videoPage + 1
-        _uiState.update { it.copy(videosLoadingMore = true) }
+        _uiState.update { it.copy(videosLoadingMore = true, error = null) }
         videosLoadJob = viewModelScope.launch {
             runCatchingNonCancellation {
                 withContext(ioDispatcher) {
@@ -179,7 +180,7 @@ class BiliUploaderDetailViewModel internal constructor(
                         videosLoadingMore = false,
                         error = feedbackText(
                             CoreCommonR.string.bili_uploader_load_failed,
-                            error.message ?: error.javaClass.simpleName
+                            failureReason(error)
                         )
                     )
                 }
@@ -193,7 +194,7 @@ class BiliUploaderDetailViewModel internal constructor(
         val request = requests.capture()
         val mid = uploaderMid
         val nextPage = contentPage + 1
-        _uiState.update { it.copy(contentsLoadingMore = true) }
+        _uiState.update { it.copy(contentsLoadingMore = true, error = null) }
         contentsLoadJob = viewModelScope.launch {
             runCatchingNonCancellation {
                 withContext(ioDispatcher) {
@@ -220,7 +221,7 @@ class BiliUploaderDetailViewModel internal constructor(
                         contentsLoadingMore = false,
                         error = feedbackText(
                             CoreCommonR.string.bili_uploader_load_failed,
-                            error.message ?: error.javaClass.simpleName
+                            failureReason(error)
                         )
                     )
                 }

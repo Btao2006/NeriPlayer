@@ -1,5 +1,6 @@
 package moe.ouom.neriplayer.data.sync.store.github
 
+import androidx.annotation.VisibleForTesting
 import android.content.SharedPreferences
 import moe.ouom.neriplayer.data.model.SongIdentity
 import moe.ouom.neriplayer.data.model.config.GitHubSyncConfigSnapshot
@@ -43,6 +44,10 @@ class SecureTokenStorage internal constructor(
     )
 
     companion object {
+        /** 给其它模块测试用的实例：删除记录留在偏好里，不落盘也不 fsync */
+        @VisibleForTesting
+        fun forTest(preferences: SharedPreferences): SecureTokenStorage = SecureTokenStorage(preferences)
+
         // 旧同步间隔不包含凭据，迁移时无需初始化账号和删除记录存储
         fun readLegacyPlayHistoryUpdateModeName(context: Context): String? = try {
             openPreferences(context).getString(KEY_PLAY_HISTORY_UPDATE_MODE, null)
@@ -106,6 +111,10 @@ class SecureTokenStorage internal constructor(
 
     fun saveLastSyncTime(timestamp: Long) = configuration.saveLastSyncTime(timestamp)
 
+    fun playlistCheckpoint(): String? = configuration.playlistCheckpoint()
+
+    fun savePlaylistCheckpoint(checkpoint: String) = configuration.savePlaylistCheckpoint(checkpoint)
+
     fun getLastSyncTime(): Long = configuration.getLastSyncTime()
 
     fun saveLastCompletedSyncTime(timestamp: Long) = configuration.saveLastCompletedSyncTime(timestamp)
@@ -166,6 +175,8 @@ class SecureTokenStorage internal constructor(
 
     fun removeRecentPlayDeletion(identity: SongIdentity) = recent.removeRecentPlayDeletion(identity)
 
+    fun removeRecentPlayDeletions(deletions: Set<SyncRecentPlayDeletion>) = recent.removeRecentPlayDeletions(deletions)
+
     fun getPlaylistUsageDeletions(): Map<String, Long> = usage.getPlaylistUsageDeletions()
 
     fun getPlaylistUsageDeletionsConfirmed(): Map<String, Long> = usage.getPlaylistUsageDeletionsConfirmed()
@@ -210,6 +221,8 @@ class SecureTokenStorage internal constructor(
 
     fun retainLegacyLyricCandidates(candidates: List<SyncSong>) = lyricOverrides.retainLegacyLyricCandidates(candidates)
 
+    fun compactLegacyLyrics(): Boolean = lyricOverrides.compactLegacyLyrics()
+
     fun isLegacyLyricArchiveRecovered(namespace: String, sourceHash: String): Boolean =
         legacyLyricArchiveReceipts.isCompleted(namespace, sourceHash)
 
@@ -227,7 +240,9 @@ class SecureTokenStorage internal constructor(
     val lyricOverridesVersion: StateFlow<Long>
         get() = lyricOverrides.version
 
-    fun recordLyricOverride(song: SyncSong) = lyricOverrides.recordLyricOverride(song)
+    fun recordLyricOverride(song: SyncSong) = recordLyricOverrides(listOf(song))
+
+    fun recordLyricOverrides(songs: List<SyncSong>) = lyricOverrides.recordLyricOverrides(songs)
 
     fun setLyricOverridesIfMutationVersion(expected: Long, overrides: List<SyncSong>): Boolean =
         lyricOverrides.setLyricOverridesIfMutationVersion(expected, overrides)

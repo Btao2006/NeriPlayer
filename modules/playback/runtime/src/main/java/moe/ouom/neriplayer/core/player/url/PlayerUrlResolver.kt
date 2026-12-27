@@ -3,6 +3,8 @@ package moe.ouom.neriplayer.core.player.url
 import moe.ouom.neriplayer.common.R as CoreCommonR
 import moe.ouom.neriplayer.common.logging.playbackLogReference
 import moe.ouom.neriplayer.data.model.youtube.playback.YouTubePlayableAudio
+import moe.ouom.neriplayer.data.model.extension.ModQualityKey
+import moe.ouom.neriplayer.data.model.extension.PlaybackLimit
 import moe.ouom.neriplayer.data.model.playback.PlaybackAudioInfo
 import moe.ouom.neriplayer.data.model.playback.PlaybackAudioSource
 import moe.ouom.neriplayer.data.model.playback.PlaybackQualityOption
@@ -52,7 +54,7 @@ internal fun qualityLabelForNetease(key: String, getLocalizedString: (Int) -> St
     "jyeffect" -> getLocalizedString(CoreCommonR.string.quality_hd_surround)
     "sky" -> getLocalizedString(CoreCommonR.string.quality_surround)
     "jymaster" -> getLocalizedString(CoreCommonR.string.settings_audio_quality_jymaster)
-    else -> key
+    else -> ModQualityKey.idOf(key) ?: key
 }
 
 internal fun qualityLabelForBili(key: String, getLocalizedString: (Int) -> String): String = when (key) {
@@ -158,7 +160,8 @@ internal fun buildNeteasePlaybackAudioInfo(
             null
         } else {
             parsed.bitrateKbps ?: estimateBitrateKbps(parsed.contentLength, fallbackDurationMs)
-        }
+        },
+        limit = parsed.notice?.let { PlaybackLimit(PlaybackLimit.Kind.Preview) }
     )
 }
 
@@ -337,24 +340,23 @@ internal fun shouldRetryNeteaseWithLowerQualityAfterLogin(
     return qualityIndex in 0 until lastQualityIndex
 }
 
+/** 接口给的地址常是 http，同一个地址换成 https 也能取 */
+internal fun neteaseStreamUrl(url: String): String =
+    if (url.startsWith("http://")) url.replaceFirst("http://", "https://") else url
+
 internal fun buildNeteaseSuccessResult(
     parsed: NeteasePlaybackResponseParser.PlaybackResult.Success,
     resolvedQualityKey: String,
     fallbackDurationMs: Long,
     getLocalizedString: (Int) -> String
 ): SongUrlResult.Success {
-    val finalUrl = if (parsed.url.startsWith("http://")) {
-        parsed.url.replaceFirst("http://", "https://")
-    } else {
-        parsed.url
-    }
     val noticeMessage = when (parsed.notice) {
         NeteasePlaybackResponseParser.Notice.PREVIEW_CLIP ->
             getLocalizedString(CoreCommonR.string.player_netease_preview_only)
         null -> null
     }
     return SongUrlResult.Success(
-        url = finalUrl,
+        url = neteaseStreamUrl(parsed.url),
         mimeType = normalizeNeteaseMimeType(parsed.type),
         noticeMessage = noticeMessage,
         expectedContentLength = parsed.contentLength,
@@ -363,7 +365,7 @@ internal fun buildNeteaseSuccessResult(
             resolvedQualityKey = resolvedQualityKey,
             fallbackDurationMs = fallbackDurationMs,
             getLocalizedString = getLocalizedString
-        ),
+        ).copy(limit = noticeMessage?.let { PlaybackLimit(PlaybackLimit.Kind.Preview, message = it) }),
         isPreviewClip = parsed.notice == NeteasePlaybackResponseParser.Notice.PREVIEW_CLIP
     )
 }

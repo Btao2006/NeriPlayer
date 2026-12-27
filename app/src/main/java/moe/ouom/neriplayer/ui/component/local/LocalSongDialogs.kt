@@ -35,8 +35,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import moe.ouom.neriplayer.common.logging.logFailure
 import moe.ouom.neriplayer.ui.component.overlay.DensityScaledAlertDialog as AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
+import moe.ouom.neriplayer.ui.component.control.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -60,6 +61,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.ouom.neriplayer.common.R as CoreCommonR
+import moe.ouom.neriplayer.ui.component.overlay.DialogMessage
 import moe.ouom.neriplayer.ui.theme.NeriDesign
 import moe.ouom.neriplayer.data.model.local.LocalMediaDetails
 import moe.ouom.neriplayer.data.local.media.LocalMediaSupport
@@ -72,6 +74,7 @@ import moe.ouom.neriplayer.util.format.formatDuration
 import moe.ouom.neriplayer.common.format.formatFileSize
 import moe.ouom.neriplayer.ui.i18n.UiText
 import moe.ouom.neriplayer.ui.i18n.asString
+import moe.ouom.neriplayer.ui.i18n.failureReason
 
 internal data class LocalSongDetailsLoadState(
     val details: LocalMediaDetails?,
@@ -114,7 +117,8 @@ fun LocalSongDetailsDialog(
                 details = loadState.details
                 error = loadState.error
             }
-            .onFailure { error = UiText.Literal(it.message ?: it.javaClass.simpleName) }
+            .logFailure("LocalSongDetails") { "Read local song details failed: songId=${song.id}" }
+            .onFailure { error = failureReason(it) }
     }
 
     AlertDialog(
@@ -247,7 +251,7 @@ fun LocalSongSyncConfirmDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(CoreCommonR.string.local_song_sync_confirm_title)) },
-        text = { Text(stringResource(CoreCommonR.string.local_song_sync_confirm_message, actionLabel)) },
+        text = { DialogMessage(stringResource(CoreCommonR.string.local_song_sync_confirm_message, actionLabel)) },
         confirmButton = {
             HapticTextButton(onClick = onConfirm) {
                 Text(stringResource(CoreCommonR.string.action_confirm))

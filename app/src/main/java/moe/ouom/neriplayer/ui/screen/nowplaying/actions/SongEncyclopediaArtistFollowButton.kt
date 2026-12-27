@@ -13,7 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import moe.ouom.neriplayer.ui.component.control.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -22,7 +22,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -49,6 +48,7 @@ import moe.ouom.neriplayer.ui.screen.artist.toggleCreatorFollow
 import moe.ouom.neriplayer.ui.screen.artist.creatorFollowFailureText
 import moe.ouom.neriplayer.ui.i18n.UiText
 import moe.ouom.neriplayer.ui.i18n.asString
+import moe.ouom.neriplayer.ui.util.rememberStorageSafeScope
 import java.io.IOException
 
 /**
@@ -86,7 +86,7 @@ internal fun SongEncyclopediaArtistFollowButton(
         if (followed) CoreCommonR.string.artist_followed else CoreCommonR.string.artist_follow
     )
 
-    val scope = rememberCoroutineScope()
+    val scope = rememberStorageSafeScope()
     var updating by remember(artist.artistId) { mutableStateOf(false) }
     var error by remember(artist.artistId) { mutableStateOf<UiText?>(null) }
 

@@ -1,5 +1,7 @@
 package moe.ouom.neriplayer.ui.screen.nowplaying
 
+import moe.ouom.neriplayer.ui.component.overlay.DialogMessage
+import moe.ouom.neriplayer.ui.theme.NeriMotion
 import moe.ouom.neriplayer.ui.theme.neriRoundedShape
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -22,10 +24,9 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.LibraryMusic
-import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SmallFloatingActionButton
+import moe.ouom.neriplayer.ui.component.control.FloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -128,13 +129,12 @@ private fun NowPlayingQueueQuickActionButton(
                 maxLines = 1
             )
         }
-        SmallFloatingActionButton(
+        FloatingActionButton(
             onClick = {
                 context.performHapticFeedback(HapticFeedbackEffect.Click)
                 onClick()
             },
-            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-            elevation = FloatingActionButtonDefaults.elevation()
+            small = true
         ) {
             Icon(
                 imageVector = icon,
@@ -165,8 +165,8 @@ internal fun NowPlayingQueueQuickActionsFab(
     ) {
         AnimatedVisibility(
             visible = expanded,
-            enter = fadeIn() + scaleIn(),
-            exit = fadeOut() + scaleOut()
+            enter = fadeIn() + scaleIn(NeriMotion.smooth()),
+            exit = fadeOut() + scaleOut(NeriMotion.smooth())
         ) {
             QueueQuickActionItems(
                 hasSourceRoute = hasSourceRoute,
@@ -324,7 +324,7 @@ internal fun NowPlayingQueueRemoveConfirmDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(CoreCommonR.string.nowplaying_queue_remove_confirm_title)) },
         text = {
-            Text(
+            DialogMessage(
                 pluralStringResource(
                     CoreCommonR.plurals.nowplaying_queue_remove_confirm_message,
                     selectedCount,

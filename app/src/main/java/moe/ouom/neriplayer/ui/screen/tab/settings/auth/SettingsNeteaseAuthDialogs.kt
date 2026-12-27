@@ -30,6 +30,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import moe.ouom.neriplayer.common.logging.NPLogger
+import moe.ouom.neriplayer.ui.component.overlay.DialogMessage
 import moe.ouom.neriplayer.ui.i18n.UiText
 import moe.ouom.neriplayer.ui.i18n.asString
 import androidx.compose.ui.platform.LocalContext
@@ -82,7 +84,7 @@ internal fun SettingsNeteaseAuthDialogs(
         MiuixSettingsDialog(
             onDismissRequest = onDismissConfirmDialog,
             title = { Text(stringResource(CoreCommonR.string.login_confirm_send_code)) },
-            text = { Text(stringResource(CoreCommonR.string.login_send_code_to, confirmPhoneMasked ?: "")) },
+            text = { DialogMessage(stringResource(CoreCommonR.string.login_send_code_to, confirmPhoneMasked ?: "")) },
             confirmButton = {
                 MiuixSettingsTextButton(
                     onClick = {
@@ -117,6 +119,7 @@ internal fun SettingsNeteaseAuthDialogs(
             val webLoginLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.StartActivityForResult()
             ) { result ->
+                NPLogger.i("SettingsAuthDialogs", "NetEase login page closed: resultCode=${result.resultCode}")
                 if (result.resultCode == android.app.Activity.RESULT_OK) {
                     val json = result.data?.getStringExtra(NeteaseQrLoginActivity.RESULT_COOKIE) ?: "{}"
                     vm.importCookiesFromMap(parseCookieMap(json))
@@ -167,7 +170,7 @@ internal fun SettingsNeteaseAuthDialogs(
 
 }
 
-private fun parseCookieMap(json: String): Map<String, String> {
+internal fun parseCookieMap(json: String): Map<String, String> {
     return JSONObject(json).let { obj ->
         val keys = obj.keys()
         val result = linkedMapOf<String, String>()

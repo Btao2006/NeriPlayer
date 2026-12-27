@@ -44,16 +44,13 @@ import moe.ouom.neriplayer.activity.MainActivity
 import moe.ouom.neriplayer.common.R as CoreCommonR
 import moe.ouom.neriplayer.core.di.AppContainer
 import moe.ouom.neriplayer.core.player.PlayerManager
-import moe.ouom.neriplayer.core.player.persistence.PlaybackQueueRoomStore
 import moe.ouom.neriplayer.core.player.persistence.stats.flushPlaybackStatsPendingWrites
 import moe.ouom.neriplayer.core.startup.debug.DebugBuildWarningRepository
 import moe.ouom.neriplayer.core.startup.debug.debugBuildWarningDataStore
-import moe.ouom.neriplayer.data.local.database.NeriUserDataDatabase
 import moe.ouom.neriplayer.data.local.media.LocalMediaSupport
 import moe.ouom.neriplayer.data.local.playlist.LocalPlaylistRepository
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.model.history.PlayedEntry
-import moe.ouom.neriplayer.data.model.playback.PersistedState
 import moe.ouom.neriplayer.data.model.settings.appearance.AdvancedBlurQuality
 import moe.ouom.neriplayer.data.model.settings.appearance.UiStyle
 import moe.ouom.neriplayer.data.model.settings.lyrics.LyricSourcePreference
@@ -65,6 +62,7 @@ import moe.ouom.neriplayer.data.stats.PlaybackStatsQuery
 import moe.ouom.neriplayer.data.sync.store.github.SecureTokenStorage
 import moe.ouom.neriplayer.navigation.Destinations
 import moe.ouom.neriplayer.testing.ManualInstrumentedTest
+import moe.ouom.neriplayer.testing.SavedPlaybackQueue
 import moe.ouom.neriplayer.testutil.UiFailureDiagnostics
 import moe.ouom.neriplayer.testutil.assumeComposeHostAvailable
 import org.junit.Assume.assumeTrue
@@ -95,7 +93,7 @@ class NowPlayingManualPerformanceReplayTest {
         val uiStyle = UiStyle.entries.singleOrNull { it.name.equals(requestedStyle, ignoreCase = true) }
             ?: error("未知主题: $requestedStyle")
         val restoreSettings = runBlocking { saveSettings(settings) }
-        val savedQueue = runBlocking { SavedQueue.read(context) }
+        val savedQueue = runBlocking { SavedPlaybackQueue.read(context, UiTimeoutMs) }
         val promptKey = booleanPreferencesKey("preview_theme_prompt_answered")
         val densityKey = floatPreferencesKey("ui_density_scale")
         val warningKey = booleanPreferencesKey("acknowledged")
@@ -220,6 +218,10 @@ class NowPlayingManualPerformanceReplayTest {
             waitUntil("second fixture song playing") {
                 PlayerManager.currentSongFlow.value?.id == songs[1].id && PlayerManager.isPlayingFlow.value
             }
+            val roundTrips = InstrumentationRegistry.getArguments().getString("lyricsRoundTrips")?.toInt() ?: 0
+            repeat(roundTrips) { index ->
+                replayLyricsRoundTrip(scenario, output, index)
+            }
             if (InstrumentationRegistry.getArguments().getString("captureCleanPanels") == "true") {
                 saveWindow(output, "player")
                 clickText(context.getString(CoreCommonR.string.nowplaying_more_options))
@@ -273,6 +275,19 @@ class NowPlayingManualPerformanceReplayTest {
         }
     }
 
+    private fun replayLyricsRoundTrip(scenario: ActivityScenario<MainActivity>, output: File, index: Int) {
+        val lyrics = context.getString(CoreCommonR.string.lyrics_title)
+        val cover = context.getString(CoreCommonR.string.lyrics_back_to_cover)
+        fun awaitButton(label: String) = waitUntil("toolbar button '$label' visible") {
+            nativeNodes(label).any { it.contentDescription?.toString() == label }
+        }
+        awaitButton(lyrics)
+        measure(scenario, output, "cover-to-lyrics-$index") { clickText(lyrics, bottommost = true) }
+        awaitButton(cover)
+        measure(scenario, output, "lyrics-to-cover-$index") { clickText(cover, bottommost = true) }
+        awaitButton(lyrics)
+    }
+
     private fun assumeNoSyncTargets() {
         val noTargets = runCatching {
             // 不打开 WebDavStorage，避免开库失败时的恢复流程改动已有账号
@@ -289,7 +304,8 @@ class NowPlayingManualPerformanceReplayTest {
 
     private fun scenarioWindow(scenario: ActivityScenario<MainActivity>): Window? {
         var window: Window? = null
-        scenario.onActivity { window = it.window }
+        // 逐字动画在高刷下可能持续刷新，读取窗口无需等待主线程空闲
+        instrumentation.runOnMainSync { scenario.onActivity { window = it.window } }
         return window
     }
 
@@ -354,7 +370,8 @@ class NowPlayingManualPerformanceReplayTest {
                 frame.getMetric(FrameMetrics.GPU_DURATION)
             } else -1L
             val row = longArrayOf(SystemClock.elapsedRealtimeNanos(), dropped.toLong()) +
-                LongArray(metrics.size) { frame.getMetric(metrics[it]) } + longArrayOf(deadline, gpu)
+                LongArray(metrics.size) { frame.getMetric(metrics[it]) } +
+                longArrayOf(deadline, gpu, frame.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP))
             synchronized(samples) { samples.add(row) }
         }
 
@@ -371,7 +388,7 @@ class NowPlayingManualPerformanceReplayTest {
                 check(drained.await(2, TimeUnit.SECONDS)) { "FrameMetrics callback queue did not drain" }
                 val rows = synchronized(samples) { samples.toList() }
                 file.bufferedWriter().use { writer ->
-                    writer.appendLine("callbackMonotonicNs,droppedReports,totalNs,drawNs,layoutNs,animationNs,syncNs,commandNs,swapNs,unknownNs,deadlineNs,gpuNs")
+                    writer.appendLine("callbackMonotonicNs,droppedReports,totalNs,drawNs,layoutNs,animationNs,syncNs,commandNs,swapNs,unknownNs,deadlineNs,gpuNs,intendedVsyncNs")
                     rows.forEach { writer.appendLine(it.joinToString(",")) }
                 }
                 check(rows.isNotEmpty()) { "没有收到 FrameMetrics，不能生成性能对比" }
@@ -406,6 +423,7 @@ class NowPlayingManualPerformanceReplayTest {
         }
         inject(MotionEvent.ACTION_DOWN)
         SystemClock.sleep(48L)
+        Log.i(Tag, "nativeRelease upNs=${System.nanoTime()}")
         inject(MotionEvent.ACTION_UP)
     }
 
@@ -535,28 +553,6 @@ class NowPlayingManualPerformanceReplayTest {
         check(repository.awaitInitialized()) { "未能持久化夹具计数恢复" }
         check(repository.statsFlow.value == restored) { "夹具计数恢复影响了其它歌单统计" }
         check(repository.playCountFor(playlistId) == 0L) { "合成歌单播放计数仍存在" }
-    }
-
-    private data class SavedQueue(val roomPrimary: Boolean, val state: PersistedState?, val legacy: Map<String, ByteArray?>) {
-        suspend fun restore(context: Context) {
-            val store = PlaybackQueueRoomStore(NeriUserDataDatabase.getInstance(context))
-            if (roomPrimary && state != null) store.replaceSnapshot(state) else store.clear()
-            legacy.forEach { (name, bytes) ->
-                val file = File(context.filesDir, name)
-                if (bytes != null) file.writeBytes(bytes) else check(!file.exists() || file.delete())
-            }
-            if (!roomPrimary) store.markLegacyJsonPrimary(System.currentTimeMillis())
-        }
-
-        companion object {
-            suspend fun read(context: Context): SavedQueue {
-                val store = PlaybackQueueRoomStore(NeriUserDataDatabase.getInstance(context))
-                return SavedQueue(store.isRoomPrimary(), store.readIfRoomPrimary(),
-                    listOf("last_playlist.json", "last_playback_state.json").associateWith {
-                        File(context.filesDir, it).takeIf(File::exists)?.readBytes()
-                    })
-            }
-        }
     }
 
     private companion object {

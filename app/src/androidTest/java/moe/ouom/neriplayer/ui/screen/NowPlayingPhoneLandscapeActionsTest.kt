@@ -31,8 +31,8 @@ import moe.ouom.neriplayer.testutil.FittedTestViewport
 import moe.ouom.neriplayer.testutil.assumeComposeHostAvailable
 import moe.ouom.neriplayer.ui.screen.nowplaying.NowPlayingWideLayout
 import moe.ouom.neriplayer.ui.screen.nowplaying.cover.NowPlayingCoverActionToolbar
-import moe.ouom.neriplayer.ui.screen.nowplaying.cover.NowPlayingCoverToolbarActions
-import moe.ouom.neriplayer.ui.screen.nowplaying.cover.NowPlayingCoverToolbarStatus
+import moe.ouom.neriplayer.ui.screen.nowplaying.toolbar.PlaybackToolbarActions
+import moe.ouom.neriplayer.data.model.settings.playback.PlaybackToolbarItem
 import moe.ouom.neriplayer.ui.screen.nowplaying.cover.resolveNowPlayingCoverToolbarLayoutSpec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -84,33 +84,44 @@ class NowPlayingPhoneLandscapeActionsTest {
 
     private fun clickAuxiliaryActions(scrollToActions: Boolean = false) {
         val actions = composeRule.onAllNodes(
-            hasClickAction() and hasAnyAncestor(hasTestTag("nowPlayingPhoneAuxiliaryActions"))
+            hasClickAction() and hasAnyAncestor(hasTestTag("nowPlayingPhoneAuxiliaryActions")) and
+                !hasTestTag("karaokeToolbarButton")
         )
         actions.assertCountEquals(5)
+        // 卡拉 OK 按钮直接改动真实的播放设置，这里只确认它看得到，不去点
+        val karaoke = composeRule.onNodeWithTag("karaokeToolbarButton")
+        if (scrollToActions) karaoke.performScrollTo()
+        karaoke.assertIsDisplayed()
         repeat(5) { index ->
             val action = actions[index]
             if (scrollToActions) action.performScrollTo()
             action.assertIsDisplayed().performTouchInput { click(center) }
         }
         composeRule.runOnIdle {
-            assertEquals(listOf("queue", "timer", "volume", "lyrics", "add"), clickedActions)
+            assertEquals(listOf("queue", "volume", "lyrics", "add", "share"), clickedActions)
         }
     }
 
     private fun render(height: Dp, onNavigateUp: () -> Unit = {}) {
-        val actions = NowPlayingCoverToolbarActions(
+        val actions = PlaybackToolbarActions(
+            items = PlaybackToolbarItem.defaults + PlaybackToolbarItem.SHARE,
+            previewNotice = null,
+            sleepTimerActive = { false },
             onQueue = { clickedActions += "queue" },
             onSleepTimer = { clickedActions += "timer" },
             onVolume = { clickedActions += "volume" },
-            onLyrics = { clickedActions += "lyrics" },
-            onAddToPlaylist = { clickedActions += "add" }
+            onShare = { clickedActions += "share" },
+            onHiddenKaraokePanel = {},
+            onAudioPanel = {},
+            onAddToPlaylist = { clickedActions += "add" },
+            onLyrics = { clickedActions += "lyrics" }
         )
         composeRule.setContent {
             MaterialTheme {
                 FittedTestViewport(560.dp, height) {
                     SharedTransitionLayout {
                         val sharedTransitionScope = this
-                        AnimatedContent(targetState = false, label = "phone_actions_fixture") { lyricsShowing ->
+                        AnimatedContent(targetState = true, label = "phone_actions_fixture") { phoneLandscape ->
                             NowPlayingWideLayout(
                                 controlsAtBottom = false,
                                 progressAtBottom = false,
@@ -127,10 +138,9 @@ class NowPlayingPhoneLandscapeActionsTest {
                                             dockEnabled = true,
                                             iconSize = 20.dp,
                                             minimumTouchTarget = 48.dp,
-                                            compactHeight = compact,
-                                            lyricsAdjustBehavior = false
+                                            compactHeight = compact
                                         ),
-                                        status = NowPlayingCoverToolbarStatus(false, true, lyricsShowing, Color.Magenta),
+                                        activeColor = Color.Magenta,
                                         actions = actions,
                                         sharedTransitionScope = sharedTransitionScope,
                                         animatedVisibilityScope = this
@@ -142,7 +152,7 @@ class NowPlayingPhoneLandscapeActionsTest {
                                         if (dragAmount > 60) onNavigateUp()
                                     }
                                 },
-                                phoneLandscape = true,
+                                phoneLandscape = phoneLandscape,
                                 phoneTopActions = { Box(Modifier.height(56.dp)) }
                             )
                         }

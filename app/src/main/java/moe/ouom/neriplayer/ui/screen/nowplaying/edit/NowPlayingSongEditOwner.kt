@@ -19,7 +19,6 @@ import moe.ouom.neriplayer.common.R as CoreCommonR
 import moe.ouom.neriplayer.data.model.music.SongSearchInfo
 import moe.ouom.neriplayer.data.model.download.ManagedDownloadRestorableMetadata
 import moe.ouom.neriplayer.common.logging.NPLogger
-import moe.ouom.neriplayer.data.local.media.CustomSongCoverStorage
 import moe.ouom.neriplayer.data.local.media.LocalLyricsScanMetadata
 import moe.ouom.neriplayer.data.local.media.isLocalSong
 import moe.ouom.neriplayer.data.model.SongItem
@@ -31,6 +30,7 @@ import moe.ouom.neriplayer.lyrics.parser.resolveLyricsEditorSeed
 import moe.ouom.neriplayer.lyrics.parser.toEditableLyricsText
 import moe.ouom.neriplayer.ui.feedback.showNeriSnackbar
 import moe.ouom.neriplayer.ui.viewmodel.NowPlayingViewModel
+import moe.ouom.neriplayer.ui.i18n.describeFailure
 import moe.ouom.neriplayer.core.download.DownloadedLyricsBundle
 
 internal class NowPlayingSongEditOwner(
@@ -39,7 +39,8 @@ internal class NowPlayingSongEditOwner(
     initialBaseline: EditSongBaseline,
     private val scope: CoroutineScope,
     private val onSavingChanged: (Boolean) -> Unit,
-    private val playbackPort: NowPlayingSongEditPlaybackPort
+    private val playbackPort: NowPlayingSongEditPlaybackPort,
+    private val requestWriteAccess: suspend (SongItem, Boolean) -> Boolean = { _, _ -> true }
 ) {
     val coverUrlState = mutableStateOf(initialCoverUrl)
     val coverWasManuallyChangedState = mutableStateOf(false)
@@ -71,6 +72,8 @@ internal class NowPlayingSongEditOwner(
     val pendingCoverReplacementSongState = mutableStateOf<SongItem?>(null)
     val userHasEditedState = mutableStateOf(false)
     val isCoverImportingState = mutableStateOf(false)
+    var isFillingLyrics by mutableStateOf(false)
+        private set
     val isSavingState = mutableStateOf(false)
 
     private var lyricsEditorSeed by lyricsEditorSeedState
@@ -104,6 +107,7 @@ internal class NowPlayingSongEditOwner(
     private var lyricsLoadJob: Job? = null
     private var coverImportJob: Job? = null
     private var saveJob: Job? = null
+    private val coverPicks = EditSongCoverPicks()
 
     val onCoverUrlChange: (String) -> Unit = ::updateCoverUrl
 
@@ -112,9 +116,11 @@ internal class NowPlayingSongEditOwner(
         onSavingChanged(saving)
     }
 
-    fun canEditFields(): Boolean = !savingInProgress && !isOriginalInfoRestoring
+    fun canEditFields(): Boolean = !savingInProgress && !isOriginalInfoRestoring && !isFillingLyrics
 
     fun isLyricsButtonBusy(): Boolean = isLyricsEditorOpening || isOriginalInfoRestoring
+
+    fun isSaveButtonBusy(): Boolean = savingInProgress || isFillingLyrics
 
     fun canOpenLyricsEditor(): Boolean = canEditFields() && !isLyricsEditorOpening
 
@@ -177,9 +183,18 @@ internal class NowPlayingSongEditOwner(
         snackbarHostState: SnackbarHostState
     ) {
         if (!canStartEditAction()) return
-        viewModel.fillLyrics(context, song, result) { success, message ->
+        isFillingLyrics = true
+        viewModel.fillLyrics(context, song, result, beforeSave = { canWriteSong(song, false) }) { success, message ->
+            isFillingLyrics = false
             publishFilledLyricsResult(success, message, song, snackbarHostState)
         }
+    }
+
+    private suspend fun canWriteSong(song: SongItem, writeAudio: Boolean): Boolean {
+        if (disposed) return false
+        val target = latestSong(song)
+        if (!target.isLocalSong()) return true
+        return requestWriteAccess(target, writeAudio) && !disposed
     }
 
     private fun publishFilledLyricsResult(
@@ -325,7 +340,7 @@ internal class NowPlayingSongEditOwner(
                     )
                 }
             outcome.exceptionOrNull()?.let { error ->
-                NPLogger.e("NowPlayingSongEdit", "恢复歌曲原始信息失败", error)
+                NPLogger.e("NowPlayingSongEdit", "恢复歌曲原始信息失败: songId=${song.id}", error)
                 applyRestoredOriginalInfo(requestId, selection, baseline, null)
             }
         }
@@ -459,6 +474,10 @@ internal class NowPlayingSongEditOwner(
         launchSave {
             var dismissed = false
             try {
+                if (!canWriteSong(song, writeLocalMetadata)) {
+                    showSaveFailure(snackbarHostState, resources, CoreCommonR.string.local_song_write_permission_required)
+                    return@launchSave
+                }
                 val outcome = captureEditSongOperation {
                     performEditedSongSave(song, viewModel, writeLocalMetadata)
                 }
@@ -480,7 +499,7 @@ internal class NowPlayingSongEditOwner(
         return executeEditSongSave(song, saveSteps(viewModel, lyricsPlan, writeLocalMetadata))
     }
 
-    private suspend fun publishEditedSongSaveOutcome(
+    private fun publishEditedSongSaveOutcome(
         outcome: Result<EditSongSaveResult>,
         snackbarHostState: SnackbarHostState,
         resources: Resources,
@@ -494,7 +513,7 @@ internal class NowPlayingSongEditOwner(
         return publishEditedSongSaveResult(outcome.getOrThrow(), snackbarHostState, resources, onSaved)
     }
 
-    private suspend fun publishEditedSongSaveResult(
+    private fun publishEditedSongSaveResult(
         result: EditSongSaveResult,
         snackbarHostState: SnackbarHostState,
         resources: Resources,
@@ -515,17 +534,13 @@ internal class NowPlayingSongEditOwner(
         return true
     }
 
-    private suspend fun reportEditSongSaveException(
+    private fun reportEditSongSaveException(
         error: Throwable,
         snackbarHostState: SnackbarHostState,
         resources: Resources
     ) {
         NPLogger.e("NowPlayingSongEdit", "保存歌曲信息失败", error)
-        snackbarHostState.showNeriSnackbar(
-            message = resources.getString(CoreCommonR.string.toast_save_failed, error.message.orEmpty()),
-            withDismissAction = true,
-            duration = SnackbarDuration.Long
-        )
+        showSaveFailure(snackbarHostState, resources, CoreCommonR.string.toast_save_failed, error)
     }
 
     private fun finishSaveAttempt(startedAtMs: Long, writeLocalMetadata: Boolean, dismissed: Boolean) {
@@ -591,20 +606,23 @@ internal class NowPlayingSongEditOwner(
         song: SongItem,
         plan: EditSongLyricsSavePlan,
         writeLocalMetadata: Boolean
-    ): Boolean = viewModel.updateSongInfo(
-        originalSong = song,
-        newCoverUrl = editSongCoverForSave(coverUrl),
-        newName = songName,
-        newArtist = artistName,
-        restoreBaseCover = shouldRestoreCoverBase,
-        restoreBaseName = shouldRestoreTitleBase,
-        restoreBaseArtist = shouldRestoreArtistBase,
-        clearMatchedMetadata = shouldClearMatchedMetadata,
-        writeLocalMetadata = writeLocalMetadata,
-        writeLyrics = shouldWriteEditSongLyrics(song, plan, writeLocalMetadata),
-        persistManualRemoteCover = shouldPersistManualCover(),
-        restoreBaseLyrics = shouldRestoreLyrics
-    )
+    ): Boolean {
+        coverPicks.keepSubmitted(coverUrl)
+        return viewModel.updateSongInfo(
+            originalSong = song,
+            newCoverUrl = editSongCoverForSave(coverUrl),
+            newName = songName,
+            newArtist = artistName,
+            restoreBaseCover = shouldRestoreCoverBase,
+            restoreBaseName = shouldRestoreTitleBase,
+            restoreBaseArtist = shouldRestoreArtistBase,
+            clearMatchedMetadata = shouldClearMatchedMetadata,
+            writeLocalMetadata = writeLocalMetadata,
+            writeLyrics = shouldWriteEditSongLyrics(song, plan, writeLocalMetadata),
+            persistManualRemoteCover = shouldPersistManualCover(),
+            restoreBaseLyrics = shouldRestoreLyrics
+        )
+    }
 
     private fun shouldPersistManualCover(): Boolean =
         shouldPersistEditSongManualCover(coverWasManuallyChanged, shouldRestoreCoverBase)
@@ -641,6 +659,10 @@ internal class NowPlayingSongEditOwner(
         setSaving(true)
         launchSave {
             try {
+                if (!canWriteSong(song, true)) {
+                    showSaveFailure(snackbarHostState, resources, CoreCommonR.string.local_song_write_permission_required)
+                    return@launchSave
+                }
                 val outcome =
                     captureEditSongOperation { persistFetchedLyricsMetadata(song, viewModel) }
                 publishFetchedLyricsWriteBack(outcome, snackbarHostState, resources)
@@ -664,7 +686,7 @@ internal class NowPlayingSongEditOwner(
         )
     }
 
-    private suspend fun publishFetchedLyricsWriteBack(
+    private fun publishFetchedLyricsWriteBack(
         outcome: Result<Boolean>,
         snackbarHostState: SnackbarHostState,
         resources: Resources
@@ -675,7 +697,7 @@ internal class NowPlayingSongEditOwner(
         )
     }
 
-    internal suspend fun publishFetchedLyricsWriteBackSuccess(
+    internal fun publishFetchedLyricsWriteBackSuccess(
         saved: Boolean,
         snackbarHostState: SnackbarHostState,
         resources: Resources
@@ -685,29 +707,30 @@ internal class NowPlayingSongEditOwner(
         )
     }
 
-    private suspend fun reportFetchedLyricsWriteBackFailure(
+    private fun reportFetchedLyricsWriteBackFailure(
         error: Throwable,
         snackbarHostState: SnackbarHostState,
         resources: Resources
     ) {
         NPLogger.e("NowPlayingSongEdit", "回写填充歌词失败", error)
-        snackbarHostState.showNeriSnackbar(
-            message = resources.getString(CoreCommonR.string.toast_save_failed, error.message.orEmpty()),
-            withDismissAction = true,
-            duration = SnackbarDuration.Long
-        )
+        showSaveFailure(snackbarHostState, resources, CoreCommonR.string.toast_save_failed, error)
     }
 
-    private suspend fun showSaveFailure(
+    private fun showSaveFailure(
         snackbarHostState: SnackbarHostState,
         resources: Resources,
-        message: Int
+        message: Int,
+        error: Throwable? = null
     ) {
-        snackbarHostState.showNeriSnackbar(
-            message = resources.getString(message),
-            withDismissAction = true,
-            duration = SnackbarDuration.Long
-        )
+        // 提示可能一直等到用户关闭，不能让保存状态跟着它阻塞
+        scope.launch {
+            snackbarHostState.showNeriSnackbar(
+                message = if (error == null) resources.getString(message)
+                    else resources.getString(message, resources.describeFailure(error)),
+                withDismissAction = true,
+                duration = SnackbarDuration.Long
+            )
+        }
     }
 
     private fun latestSong(song: SongItem): SongItem =
@@ -727,7 +750,7 @@ internal class NowPlayingSongEditOwner(
         launchCoverImport {
             try {
                 val outcome = captureEditSongOperation {
-                    CustomSongCoverStorage.importFromUri(context, song, sourceUri)
+                    coverPicks.importFrom(context, song, sourceUri)
                 }
                 publishImportedCover(outcome, snackbarHostState, resources)
             } finally {
@@ -771,6 +794,7 @@ internal class NowPlayingSongEditOwner(
     }
 
     suspend fun saveEditorLyrics(song: SongItem, draft: EditSongLyricsDraft): Boolean {
+        if (!canWriteSong(song, draft.writeLocalMetadata)) return false
         val outcome = captureEditSongOperation { persistEditedLyrics(song, draft) }
         return publishEditorLyricsSaveOutcome(outcome, draft)
     }
@@ -1107,6 +1131,7 @@ internal class NowPlayingSongEditOwner(
         lyricsLoadJob?.cancel()
         coverImportJob?.cancel()
         saveJob?.cancel()
+        coverPicks.deleteUnsaved()
         onSavingChanged(false)
     }
 }

@@ -39,8 +39,21 @@ sealed class Destinations(val route: String, val labelResId: Int) {
             get() = ROUTE
     }
 
+    object PlaylistImport {
+        const val ROUTE = "playlist_import"
+        val route: String
+            get() = ROUTE
+    }
+
     object PlaybackStats {
         const val ROUTE = "playback_stats"
+        val route: String
+            get() = ROUTE
+    }
+
+    /** 模组的页面，也可能是模组音源里的一个歌单 */
+    object ModPage {
+        const val ROUTE = "mod_page/{link}"
         val route: String
             get() = ROUTE
     }

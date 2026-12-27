@@ -5,6 +5,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.core.player.dlna.protocol.UpnpControlClient
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.model.playback.dlna.DlnaConnectionStatus
@@ -26,6 +27,7 @@ internal class DlnaRemoteCommands(
     private val trackPort: DlnaRemoteCommandPort,
     private val pollNudge: DlnaPollNudge
 ) {
+    private val seekGuard = DlnaSeekGuard(progress, seek, session.sessionStateLock)
     private val volumeMutex = Mutex()
 
     @Volatile
@@ -59,6 +61,7 @@ internal class DlnaRemoteCommands(
             expectedConnGen = session.connectionGeneration
             expectedTrackGen = session.trackGeneration
         }
+        NPLogger.d(DLNA_CAST_LOG_TAG, "remote play requested: gen=$expectedTrackGen, loadedGen=${progress.currentTrackUriLoadedGen}")
         lockController().acquireCastLocks(forceRenew = true)
         val expectedUdn = device.udn
         session.scope.launch {
@@ -89,7 +92,11 @@ internal class DlnaRemoteCommands(
                     val seekStale = { !session.isCurrentSessionAndTrack(expectedConnGen, expectedTrackGen, expectedUdn) }
                     awaitReadyForPostPlaySeek(device, controlClient, seekStale) { session.desiredRemotePlaying }
                     if (!seekStale() && seek.seekSequence == prePausedSeekSeq) {
+                        // 与直接 seek 一样记账，否则从曲尾拖回片头的重试会被当成曲末回绕而误切歌
+                        val deferredSeekSeq = seekGuard.begin(pendingSeek, monotonicBootElapsedMs(), expectedTrackGen)
                         controlClient.seekRelTime(device, pendingSeek)
+                            .onSuccess { seekGuard.completed(deferredSeekSeq, monotonicBootElapsedMs()) }
+                            .onFailure { seekGuard.failed(deferredSeekSeq) }
                     }
                 }
                 if (!session.isCurrentSessionAndTrack(expectedConnGen, expectedTrackGen, expectedUdn)) return@onSuccess
@@ -160,6 +167,7 @@ internal class DlnaRemoteCommands(
             expectedConnGen = session.connectionGeneration
             expectedTrackGen = session.trackGeneration
         }
+        NPLogger.d(DLNA_CAST_LOG_TAG, "remote pause requested: gen=$expectedTrackGen, loadedGen=${progress.currentTrackUriLoadedGen}")
         // 暂停期间不需要低延迟 Wi-Fi 和唤醒锁，继续持有只会耗电；恢复播放时 playRemote 会重新获取
         lockController().releaseCastLocks()
         val expectedUdn = device.udn
@@ -193,18 +201,12 @@ internal class DlnaRemoteCommands(
         val device: DlnaDevice
         val expectedConnGen: Long
         val activeTrackGen: Long
+        val seekSeq: Long
         synchronized(session.sessionStateLock) {
             val state = session.castState
             device = state.activeDevice ?: return
-            seek.nextSeekSequence()
+            seekSeq = seekGuard.begin(target, monotonicBootElapsedMs(), session.trackGeneration)
             seek.deferPausedSeek(null)
-            progress.recordLastPlayingPosition(target)
-            val nowBootMs = monotonicBootElapsedMs()
-            progress.recordLastPlayingSampleTime(if (target > 0L) nowBootMs else 0L)
-            if (progress.playCommandConfirmedGen == session.trackGeneration) {
-                progress.recordPlayCommandStart(target)
-                progress.recordPlayCommandTime(nowBootMs)
-            }
             progress.resetEndPausedPolls()
             session.updateCastState { it.copy(remotePositionMs = target) }
             if (!session.rendererMediaConfirmed) {
@@ -227,8 +229,14 @@ internal class DlnaRemoteCommands(
         val expectedUdn = device.udn
 
         session.scope.launch {
-            controlClient.seekRelTime(device, target).onFailure { err ->
+            controlClient.seekRelTime(device, target).onSuccess {
+                // Seek 从 SOAP 成功返回才真正生效：从此刻重新计时生效后的抑制窗口，
+                // 避免 SOAP 在途耗时把原来 3s 窗口吃光、导致 seek 到开头被误判成曲尾回绕。
+                seekGuard.completed(seekSeq, monotonicBootElapsedMs())
+            }.onFailure { err ->
                 if (!session.isCurrentSessionAndTrack(expectedConnGen, activeTrackGen, expectedUdn)) return@onFailure
+                // 已被更新的 seek 取代，过期的目标不能再留给恢复播放时重试
+                if (!seekGuard.failed(seekSeq)) return@onFailure
                 if (!session.desiredRemotePlaying || session.castState.transportState == DlnaTransportState.PAUSED_PLAYBACK) {
                     seek.deferPausedSeek(target)
                 } else {

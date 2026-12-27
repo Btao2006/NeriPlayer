@@ -23,6 +23,7 @@ internal object PlayerManagerPlaybackServiceHostPort : PlaybackServicePlayerHost
     override val playbackSoundStateFlow get() = PlayerManager.playbackSoundStateFlow
     override val shuffleModeFlow get() = PlayerManager.shuffleModeFlow
     override val currentAudioDeviceFlow get() = PlayerManager.currentAudioDeviceFlow
+    override val bluetoothOutputConnectedFlow get() = PlayerManager.nowPlaying.bluetoothOutputConnected
     override val sleepTimerStateFlow get() = PlayerManager.sleepTimerManager.timerState
     override val externalBluetoothLyricPayloadFlow get() = PlayerManager.externalBluetoothLyricPayloadFlow
     override val externalBluetoothLyricLineFlow get() = PlayerManager.externalBluetoothLyricLineFlow
@@ -94,8 +95,12 @@ internal object PlayerManagerPlaybackServiceHostPort : PlaybackServicePlayerHost
     override fun seekTo(positionMs: Long) = PlayerManager.seekTo(positionMs)
     override fun restoreAudioRouteMute() = PlayerManager.restoreAudioRouteMute()
     override fun toggleCurrentFavorite() = PlayerManager.toggleCurrentFavorite()
+    override fun setFavorite(song: SongItem, favorite: Boolean) =
+        PlayerManager.currentSongFavorites.setFavorite(song, favorite)
     override fun setShuffle(enabled: Boolean) = PlayerManager.setShuffle(enabled)
     override fun cycleRepeatMode() = PlayerManager.cycleRepeatMode()
+    override val repeatModeFlow get() = PlayerManager.repeatModeFlow
+    override fun setRepeatMode(repeatMode: Int) = PlayerManager.queueNavigation.setRepeatModeImpl(repeatMode)
     override fun handleAudioBecomingNoisy() = PlayerManager.handleAudioBecomingNoisy()
     override fun shouldMuteListenTogetherListenerForAudioRouteLoss() =
         PlayerManager.shouldMuteListenTogetherListenerForAudioRouteLoss()

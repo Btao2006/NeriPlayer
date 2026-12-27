@@ -13,7 +13,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
-import android.util.Log
 import android.util.LruCache
 import androidx.core.graphics.drawable.toBitmap
 import coil.Coil
@@ -34,7 +33,11 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import moe.ouom.neriplayer.common.R
+import moe.ouom.neriplayer.common.appicon.AppIconArtwork
 import moe.ouom.neriplayer.common.locale.LanguageManager
+import moe.ouom.neriplayer.common.logging.NPLogger
+import moe.ouom.neriplayer.common.logging.logFallback
+import moe.ouom.neriplayer.common.logging.playbackLogReference
 import moe.ouom.neriplayer.feature.player.R as PlaybackR
 import moe.ouom.neriplayer.core.player.host.PlayerDependencies
 import moe.ouom.neriplayer.core.player.service.AudioPlayerService
@@ -78,7 +81,6 @@ internal class XiaomiSuperIslandLyricBridge(context: Context) {
     private val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
     // 复用应用的图片加载器，避免再维护一套独立的内存与磁盘缓存
     private val imageLoader by lazy { Coil.imageLoader(appContext) }
-    private val appIcon by lazy { Icon.createWithResource(appContext, appContext.applicationInfo.icon) }
     private val networkMutex = Mutex()
     private val artworkCache = object : LruCache<String, XiaomiSuperIslandArtwork>(ARTWORK_CACHE_BYTES) {
         override fun sizeOf(key: String, value: XiaomiSuperIslandArtwork): Int = value.byteCount
@@ -121,7 +123,7 @@ internal class XiaomiSuperIslandLyricBridge(context: Context) {
         scope.launch(Dispatchers.IO) {
             networkMutex.withLock {
                 if (ShizukuXmsfNetworkHelper.isMarkedBlocked(appContext)) {
-                    Log.i(TAG, "Restoring XMSF networking left blocked by a previous process")
+                    NPLogger.i(TAG, "Restoring XMSF networking left blocked by a previous process")
                     xmsfNetworkingBlocked = true
                     restoreXmsfNetworking()
                 }
@@ -131,6 +133,7 @@ internal class XiaomiSuperIslandLyricBridge(context: Context) {
 
     fun setEnabled(enabled: Boolean) = onMain {
         this.enabled = enabled
+        NPLogger.i(TAG, "Super Island lyrics enabled=$enabled, xmsfMode=${settings.xmsfBypassMode}")
         lastPayloadKey = null
         if (enabled) ensureChannel() else clearImpl()
         updateKeepAlive()
@@ -307,12 +310,17 @@ internal class XiaomiSuperIslandLyricBridge(context: Context) {
                         .build()
                 )
                 result.drawable?.toBitmap()?.let { buildXiaomiSuperIslandArtwork(it, DEFAULT_ACCENT) }
-            }.getOrNull()
+            }.logFallback(TAG) { "load Super Island artwork failed: ${playbackLogReference(source)}" }.getOrNull()
             val paletteColor = if (settings.colorSource == XiaomiSuperIslandSettings.COLOR_SOURCE_ALBUM) {
                 runCatching { PlayerDependencies.presentation.loadCoverAccentColor(appContext, source) }
+                    .logFallback(TAG) { "load cover accent color failed: ${playbackLogReference(source)}" }
                     .getOrNull()
             } else {
                 null
+            }
+            // 专辑取色模式会等封面再发布，封面拿不到时这首歌就没有岛
+            if (artwork == null && enabled && artworkSource == source) {
+                NPLogger.w(TAG, "Super Island artwork unavailable: colorSource=${settings.colorSource}, source=${playbackLogReference(source)}")
             }
             if (artwork == null || !enabled || artworkSource != source) return@launch
             artworkCache.put(source, artwork)
@@ -365,7 +373,8 @@ internal class XiaomiSuperIslandLyricBridge(context: Context) {
             artwork = request.artwork,
             activeSettings = request.settings
         )
-        Log.d(TAG, "Publishing Super Island lyric text=${request.displayLyric.take(48)}")
+        NPLogger.d(TAG, "Publishing Super Island lyric: length=${request.displayLyric.length}, progress=${request.progressPercent}, " +
+            "artwork=${request.artwork != null}, xmsfMode=${request.settings.xmsfBypassMode}")
         dispatch(notification, request.trackKey, request.settings)
     }
 
@@ -468,7 +477,7 @@ internal class XiaomiSuperIslandLyricBridge(context: Context) {
         if (blocked) {
             xmsfNetworkingBlocked = true
         } else {
-            Log.w(TAG, "XMSF bypass unavailable; sending Focus notification directly")
+            NPLogger.w(TAG, "XMSF bypass unavailable; sending Focus notification directly")
         }
         return blocked
     }
@@ -506,7 +515,7 @@ internal class XiaomiSuperIslandLyricBridge(context: Context) {
         if (restored) {
             xmsfNetworkingBlocked = false
         } else {
-            Log.w(TAG, "Unable to restore XMSF networking; keeping retry state")
+            NPLogger.w(TAG, "Unable to restore XMSF networking; keeping retry state")
         }
     }
 
@@ -543,7 +552,7 @@ internal class XiaomiSuperIslandLyricBridge(context: Context) {
                 createPicture("miui.land.pic_island", it)
             }
             val shareKey = artwork?.share?.let { createPicture("miui.focus.pic_share", it) }
-            val appKey = createPicture("miui.focus.pic_app", appIcon)
+            val appKey = createPicture("miui.focus.pic_app", AppIconArtwork.notificationAppIcon(appContext))
 
             ticker = displayLyric.ifBlank { fullLyric }
             tickerPic = appKey

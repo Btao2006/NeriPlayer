@@ -19,7 +19,12 @@ set_property(CACHE DSP_TEST_SANITIZER PROPERTY STRINGS none asan-ubsan)
 
 get_filename_component(NERI_CPP_ROOT "${CMAKE_CURRENT_LIST_DIR}/../.." REALPATH)
 include("${NERI_CPP_ROOT}/cmake/NeriNativeCompileOptions.cmake")
-add_subdirectory("${NERI_CPP_ROOT}/dsp" dsp)
+
+# 共用部分的测试跟着子模块走，这里按安卓固定的那个提交再跑一遍
+set(NERI_CORE_TESTS ON)
+set(NERI_CORE_WERROR ON)
+set(NERI_CORE_SANITIZER "${DSP_TEST_SANITIZER}")
+include("${NERI_CPP_ROOT}/cmake/NeriCoreSources.cmake")
 
 set(NERI_DSP_TEST_COMPILE_OPTIONS -UNDEBUG)
 set(NERI_DSP_TEST_LINK_OPTIONS)
@@ -27,18 +32,9 @@ if(DSP_TEST_SANITIZER STREQUAL "asan-ubsan")
     set(NERI_DSP_SANITIZER_FLAGS -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
     list(APPEND NERI_DSP_TEST_COMPILE_OPTIONS ${NERI_DSP_SANITIZER_FLAGS})
     list(APPEND NERI_DSP_TEST_LINK_OPTIONS ${NERI_DSP_SANITIZER_FLAGS})
-    target_compile_options(neri_dsp_core PRIVATE ${NERI_DSP_SANITIZER_FLAGS})
 elseif(NOT DSP_TEST_SANITIZER STREQUAL "none")
     message(FATAL_ERROR "Unknown DSP_TEST_SANITIZER=${DSP_TEST_SANITIZER}")
 endif()
-
-add_executable(neri_dsp_engine_test neri_dsp_engine_test.cpp)
-neri_configure_owned_native_target(neri_dsp_engine_test)
-target_compile_options(neri_dsp_engine_test PRIVATE ${NERI_DSP_TEST_COMPILE_OPTIONS})
-target_link_options(neri_dsp_engine_test PRIVATE ${NERI_DSP_TEST_LINK_OPTIONS})
-target_link_libraries(neri_dsp_engine_test PRIVATE neri_dsp_core Threads::Threads)
-add_test(NAME neri_dsp_engine_test COMMAND neri_dsp_engine_test)
-set_tests_properties(neri_dsp_engine_test PROPERTIES TIMEOUT 120)
 
 add_executable(neri_crash_signal_test neri_crash_signal_test.cpp)
 neri_configure_owned_native_target(neri_crash_signal_test)

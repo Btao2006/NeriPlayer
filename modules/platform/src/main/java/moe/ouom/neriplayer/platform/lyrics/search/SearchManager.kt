@@ -56,7 +56,7 @@ class SearchManager(private val searchApi: (MusicPlatform) -> SearchApi) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            NPLogger.e("SearchManager", "Failed to find match", e)
+            NPLogger.e("SearchManager", "Failed to search $platform for $keyword", e)
             throw e
         }
     }
@@ -64,7 +64,8 @@ class SearchManager(private val searchApi: (MusicPlatform) -> SearchApi) {
     suspend fun findBestSearchCandidate(
         songName: String,
         songArtist: String,
-        songDurationMs: Long
+        songDurationMs: Long,
+        platforms: List<MusicPlatform> = listOf(MusicPlatform.QQ_MUSIC, MusicPlatform.CLOUD_MUSIC)
     ): SongSearchInfo? = withContext(Dispatchers.IO) {
         if (songDurationMs <= 0L) {
             NPLogger.d(
@@ -76,11 +77,9 @@ class SearchManager(private val searchApi: (MusicPlatform) -> SearchApi) {
 
         NPLogger.d("SearchManager", "try to match $songName / $songArtist / $songDurationMs")
 
-        val searchResults = buildList {
-            addAll(searchCandidates(songName, searchApi(MusicPlatform.QQ_MUSIC), "qq"))
-            addAll(searchCandidates(songName, searchApi(MusicPlatform.CLOUD_MUSIC), "cloud"))
-        }
+        val searchResults = platforms.flatMap { searchCandidates(songName, searchApi(it), it.name) }
         if (searchResults.isEmpty()) {
+            NPLogger.d("SearchManager", "No search result for $songName on any platform")
             return@withContext null
         }
 
@@ -93,13 +92,19 @@ class SearchManager(private val searchApi: (MusicPlatform) -> SearchApi) {
         if (candidate == null) {
             NPLogger.d(
                 "SearchManager",
-                "No duration-compatible lyric match for $songName / $songArtist"
+                "No duration-compatible lyric match for $songName / $songArtist, candidates=${searchResults.size}"
+            )
+        } else {
+            NPLogger.d(
+                "SearchManager",
+                "Matched $songName / $songArtist: source=${candidate.source}, id=${candidate.id}, duration=${candidate.duration}, candidates=${searchResults.size}"
             )
         }
         candidate
     }
 
-    internal fun selectBestSearchCandidate(
+    /** 在一组搜索结果里挑出同一首歌，歌名、歌手和时长都要对上 */
+    fun selectBestSearchCandidate(
         songName: String,
         songArtist: String,
         songDurationMs: Long,
@@ -162,7 +167,8 @@ class SearchManager(private val searchApi: (MusicPlatform) -> SearchApi) {
         } catch (e: Exception) {
             NPLogger.w(
                 "SearchManager",
-                "Failed to search $label for $keyword: ${e.message}"
+                "Failed to search $label for $keyword: ${e.message}",
+                e
             )
             emptyList()
         }

@@ -7,11 +7,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.core.di.AppContainer
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.platform.subsonic.api.subsonicErrorMessageRes
 import moe.ouom.neriplayer.platform.subsonic.repository.ServerAlbum
 import moe.ouom.neriplayer.platform.subsonic.repository.SubsonicRepository
+import moe.ouom.neriplayer.platform.subsonic.repository.songsKey
 import moe.ouom.neriplayer.common.R as CoreCommonR
 
 data class ServerAlbumDetailState(
@@ -32,11 +34,19 @@ class ServerAlbumDetailViewModel(
     private var version = 0L
     private var accountsReady = false
 
-    init { loadAccounts() }
+    init {
+        loadAccounts()
+        viewModelScope.launch {
+            repository.editor.changes.collect { change ->
+                val shown = state.value.album ?: return@collect
+                if (shown.playlist && change.profileId == shown.profileId && change.playlistId == shown.id) load(force = false)
+            }
+        }
+    }
 
     fun start(album: ServerAlbum) {
         val current = state.value.album
-        val sameAlbum = current?.profileId == album.profileId && current.id == album.id
+        val sameAlbum = current?.isSameCollection(album) == true
         if (sameAlbum) {
             mutableState.value = state.value.copy(album = album)
         } else {
@@ -65,7 +75,8 @@ class ServerAlbumDetailViewModel(
                 repository.accounts.profiles.collect { reconcileProfile() }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                NPLogger.w("ServerAlbumDetail", "Load music server accounts failed", error)
                 mutableState.value = state.value.copy(
                     loading = false, error = CoreCommonR.string.server_error_load_accounts
                 )
@@ -78,6 +89,7 @@ class ServerAlbumDetailViewModel(
         val album = snapshot.album ?: return
         val profile = repository.accounts.profile(album.profileId)
         if (profile == null) {
+            NPLogger.w("ServerAlbumDetail", "Server account no longer available: profile=${album.profileId}, album=${album.id}")
             request?.cancel()
             version++
             mutableState.value = snapshot.copy(
@@ -106,17 +118,19 @@ class ServerAlbumDetailViewModel(
         mutableState.value = state.value.copy(revision = revision, loading = true, error = null)
         request = viewModelScope.launch {
             try {
-                val key = repository.browseKey(album.profileId, albumId = album.id)
+                val key = repository.songsKey(album)
                 // 过期快照仍可离线浏览，等待服务器响应期间保留已有曲目
                 val cached = repository.cached(key)
                 if (!isCurrent(requestVersion, album, revision)) return@launch
                 if (cached != null) mutableState.value = state.value.copy(songs = cached.songs)
                 val page = repository.browse(key, force)
+                NPLogger.d("ServerAlbumDetail", "Album loaded: id=${album.id}, songs=${page.songs.size}, hadCache=${cached != null}")
                 if (!isCurrent(requestVersion, album, revision)) return@launch
                 mutableState.value = state.value.copy(songs = page.songs, loading = false, error = null)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
+                NPLogger.w("ServerAlbumDetail", "Load failed: profile=${album.profileId}, album=${album.id}, force=$force", error)
                 if (!isCurrent(requestVersion, album, revision)) return@launch
                 mutableState.value = state.value.copy(loading = false, error = subsonicErrorMessageRes(error))
             }
@@ -124,7 +138,10 @@ class ServerAlbumDetailViewModel(
     }
 
     private fun isCurrent(requestVersion: Long, album: ServerAlbum, revision: Long): Boolean =
-        requestVersion == version && state.value.album?.profileId == album.profileId &&
-            state.value.album?.id == album.id &&
+        requestVersion == version && state.value.album?.isSameCollection(album) == true &&
             repository.accounts.profile(album.profileId)?.revision == revision
 }
+
+/** 各类集合的 ID 互不相干，比较时要连同类型一起看 */
+internal fun ServerAlbum.isSameCollection(other: ServerAlbum): Boolean =
+    profileId == other.profileId && id == other.id && kind == other.kind

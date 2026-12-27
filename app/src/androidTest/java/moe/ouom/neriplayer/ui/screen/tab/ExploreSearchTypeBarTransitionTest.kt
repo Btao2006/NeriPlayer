@@ -64,7 +64,7 @@ class ExploreSearchTypeBarTransitionTest {
         composeRule.mainClock.autoAdvance = false
         try {
             composeRule.setContent {
-                source = remember { mutableStateOf(SearchSource.NETEASE) }
+                source = remember { mutableStateOf<SearchSource?>(SearchSource.NETEASE) }
                 MaterialTheme {
                     Box(Modifier.width(600.dp)) {
                         ExploreSearchTypeBar(
@@ -168,8 +168,54 @@ class ExploreSearchTypeBarTransitionTest {
     }
 
     @Test
+    fun everyPlatformShowsSongsVideosAndAuthorsInTheSameOrder() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val source = mutableStateOf<SearchSource?>(SearchSource.NETEASE)
+        composeRule.setContent {
+            MaterialTheme {
+                Box(Modifier.width(900.dp)) {
+                    ExploreSearchTypeBar(
+                        source = source.value,
+                        selectedBilibiliSearchType = BilibiliExploreSearchType.SONG,
+                        selectedNeteaseSearchType = NeteaseExploreSearchType.SONG,
+                        selectedYouTubeSearchType = YouTubeExploreSearchType.SONG,
+                        onNeteaseSearchTypeClick = {},
+                        onBilibiliSearchTypeClick = {},
+                        onYouTubeSearchTypeClick = {},
+                        selectedAlpha = 1f,
+                        unselectedAlpha = 1f,
+                        borderAlpha = 1f
+                    )
+                }
+            }
+        }
+        val song = CoreCommonR.string.explore_search_type_song
+        val video = CoreCommonR.string.explore_search_type_video
+        val creator = CoreCommonR.string.explore_search_type_creator
+        val expectedOrders = mapOf(
+            SearchSource.NETEASE to listOf(
+                song,
+                CoreCommonR.string.explore_search_type_artist,
+                CoreCommonR.string.explore_search_type_playlist
+            ),
+            SearchSource.BILIBILI to listOf(song, video, creator),
+            // 视频标签可能被 YouTube 的内容设置隐藏, 这里只看始终存在的标签
+            SearchSource.YOUTUBE_MUSIC to listOf(song, creator, CoreCommonR.string.artist_tab_albums)
+        )
+
+        expectedOrders.forEach { (target, labels) ->
+            composeRule.runOnIdle { source.value = target }
+            composeRule.waitForIdle()
+            val lefts = labels.map { label ->
+                composeRule.onNodeWithText(context.getString(label)).fetchSemanticsNode().boundsInRoot.left
+            }
+            assertEquals("$target 的标签应按统一顺序从左到右排列", lefts.sorted(), lefts)
+        }
+    }
+
+    @Test
     fun restoringAnInternationalSearchKeepsItsSourceUntilTheUserChangesPage() {
-        val selected = mutableStateOf(SearchSource.BILIBILI)
+        val selected = mutableStateOf<SearchSource>(SearchSource.BILIBILI)
         val changes = mutableListOf<SearchSource>()
         lateinit var international: MutableState<Boolean>
         lateinit var showPager: MutableState<Boolean>
@@ -191,7 +237,7 @@ class ExploreSearchTypeBarTransitionTest {
                         scope.launch { pager.animateScrollToPage(sources.indexOf(SearchSource.YOUTUBE_MUSIC)) }
                     })
                     HorizontalPager(pager, Modifier.size(240.dp).testTag("source_pager")) { page ->
-                        Text(sources[page].name)
+                        Text(sources[page].storageKey)
                     }
                 }
             }

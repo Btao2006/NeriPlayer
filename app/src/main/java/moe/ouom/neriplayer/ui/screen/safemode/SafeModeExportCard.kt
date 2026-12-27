@@ -8,11 +8,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
+import moe.ouom.neriplayer.ui.component.control.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.LinearProgressIndicator
+import moe.ouom.neriplayer.ui.component.control.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import moe.ouom.neriplayer.ui.component.control.OutlinedButton
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,12 +34,14 @@ import moe.ouom.neriplayer.common.R as CoreCommonR
 import moe.ouom.neriplayer.core.startup.safemode.SafeModeManager
 import moe.ouom.neriplayer.data.config.ConfigExportOptions
 import moe.ouom.neriplayer.ui.screen.tab.settings.backup.SettingsConfigExportOptionsDialog
+import moe.ouom.neriplayer.ui.i18n.describeFailure
 import moe.ouom.neriplayer.R as AppR
 import moe.ouom.neriplayer.util.platform.tryLaunch
 
 @Composable
 internal fun SafeModeExportCard(
     busy: Boolean,
+    playlistsReadable: Boolean = true,
     onShowMessage: (String, SnackbarDuration) -> Unit
 ) {
     val context = LocalContext.current
@@ -97,7 +99,7 @@ internal fun SafeModeExportCard(
                         onShowMessage(
                             composeResources.getString(
                                 AppR.string.safe_mode_export_failed,
-                                error.message ?: error.javaClass.simpleName
+                                composeResources.describeFailure(error)
                             ),
                             SnackbarDuration.Long
                         )
@@ -141,7 +143,7 @@ internal fun SafeModeExportCard(
                         cancelConfigExport()
                         if (error is CancellationException) throw error
                         onShowMessage(
-                            composeResources.getString(AppR.string.safe_mode_export_failed, error.javaClass.simpleName),
+                            composeResources.getString(AppR.string.safe_mode_export_failed, composeResources.describeFailure(error)),
                             SnackbarDuration.Long
                         )
                     }
@@ -196,7 +198,8 @@ internal fun SafeModeExportCard(
                             onShowMessage(composeResources.getString(CoreCommonR.string.error_no_app_for_action), SnackbarDuration.Short)
                         }
                     },
-                    enabled = !busy && !isExporting && configExportOptions == null,
+                    // 歌单存在数据库里，数据库打不开时点了也只会失败
+                    enabled = playlistsReadable && !busy && !isExporting && configExportOptions == null,
                     modifier = Modifier.weight(1f)
                 ) {
                     Text(stringResource(AppR.string.safe_mode_export_playlists))

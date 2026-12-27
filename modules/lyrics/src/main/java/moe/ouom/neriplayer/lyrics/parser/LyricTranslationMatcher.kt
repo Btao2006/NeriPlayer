@@ -33,6 +33,7 @@ fun matchTranslationsToLineIndices(
         return emptyMap()
     }
 
+    val lineStarts = lines.map { it.startTimeMs }.toSet()
     val matchesByIndex = linkedMapOf<Int, LyricEntry>()
     var translationIndex = 0
     var lineIndex = 0
@@ -70,7 +71,8 @@ fun matchTranslationsToLineIndices(
                 line = representativeLine,
                 nextLine = nextLine,
                 translation = effectiveTranslations[translationIndex],
-                toleranceMs = toleranceMs
+                toleranceMs = toleranceMs,
+                lineStarts = lineStarts
             )
             when (decision) {
                 TranslationLineDecision.SkipStale -> translationIndex++
@@ -83,7 +85,8 @@ fun matchTranslationsToLineIndices(
                             startIndex = translationIndex + 1,
                             line = representativeLine,
                             nextLine = nextLine,
-                            toleranceMs = toleranceMs
+                            toleranceMs = toleranceMs,
+                            lineStarts = lineStarts
                         )
                         searchedForExactMatch = true
                     }
@@ -149,8 +152,13 @@ private fun decideTranslationForLine(
     line: LyricEntry,
     nextLine: LyricEntry?,
     translation: LyricEntry,
-    toleranceMs: Long
+    toleranceMs: Long,
+    lineStarts: Set<Long>
 ): TranslationLineDecision {
+    // 借了后面某一行时间的音译, 前一行还没唱完也不能先拿走
+    if (translation.borrowsTime && translation.startTimeMs > line.startTimeMs && translation.startTimeMs in lineStarts) {
+        return TranslationLineDecision.Stop
+    }
     val currentDistanceMs = calculateStartDistanceToLineMs(
         timestampMs = translation.startTimeMs,
         lineStartMs = line.startTimeMs,
@@ -209,7 +217,8 @@ private fun findExactTranslationMatchAhead(
     startIndex: Int,
     line: LyricEntry,
     nextLine: LyricEntry?,
-    toleranceMs: Long
+    toleranceMs: Long,
+    lineStarts: Set<Long>
 ): Int? {
     val lineEndMs = normalizeExclusiveEndTime(line.startTimeMs, line.endTimeMs)
     for (index in startIndex until translations.size) {
@@ -221,7 +230,7 @@ private fun findExactTranslationMatchAhead(
         ) {
             break
         }
-        val decision = decideTranslationForLine(line, nextLine, translation, toleranceMs)
+        val decision = decideTranslationForLine(line, nextLine, translation, toleranceMs, lineStarts)
         if (decision is TranslationLineDecision.Match && decision.exact) {
             return index
         }
@@ -238,8 +247,8 @@ private val LyricCreditMetadataRoles = setOf(
     "企划", "企劃", "监制", "監製", "统筹", "統籌", "发行", "發行", "混音",
     "母带", "母帶", "录音", "錄音", "和声", "和聲", "和音", "配唱", "演唱",
     "原唱", "词", "詞", "曲", "吉他", "贝斯", "貝斯", "鼓", "键盘", "鍵盤",
-    "弦乐", "弦樂", "录音师", "錄音師", "混音师", "混音師", "母带工程师",
-    "制作公司", "版权", "版權", "鸣谢", "鳴謝", "特别鸣谢", "特別鳴謝",
+    "弦乐", "弦樂", "絃樂", "录音师", "錄音師", "混音师", "混音師", "母带工程师", "母帶工程師",
+    "制作公司", "製作公司", "版权", "版權", "鸣谢", "鳴謝", "特别鸣谢", "特別鳴謝",
     "op", "sp", "lyricist", "composer", "arranger", "producer", "mixing",
     "mastering", "recording", "vocal", "guitar", "bass", "drums", "keyboard",
     "strings"
@@ -251,6 +260,7 @@ private val LyricCreditMetadataRoles = setOf(
  * 仅当分隔符前是已知制作角色时才判定为元数据, 避免把含冒号的正常歌词误删
  */
 fun isLyricCreditMetadataLine(text: String): Boolean {
+    if (':' !in text && '：' !in text) return false
     val role = LyricCreditMetadataRegex.find(text)?.groupValues?.getOrNull(1)?.trim()?.lowercase()
         ?: return false
     return role in LyricCreditMetadataRoles

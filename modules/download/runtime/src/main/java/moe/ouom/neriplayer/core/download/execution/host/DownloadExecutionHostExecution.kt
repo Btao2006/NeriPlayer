@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.core.download.GlobalDownloadManager
 import moe.ouom.neriplayer.core.download.execution.clear.PersistentDownloadClearFenceStore
 import moe.ouom.neriplayer.core.download.execution.persistence.DownloadExecutionOperationStore
@@ -53,7 +54,7 @@ internal class DownloadExecutionHostExecution(
                     state = "INVALID",
                     errorCode = "INVALID_OPERATION_PAYLOAD"
                 )
-                moe.ouom.neriplayer.common.logging.NPLogger.w(
+                NPLogger.w(
                     "NERI-DownloadHost",
                     "下载 operation 读取失败: operationId=$normalizedId, reason=missing_or_unreadable"
                 )
@@ -73,8 +74,9 @@ internal class DownloadExecutionHostExecution(
         ) {
             try {
                 operationStore.requestCancelSuspending(appContext, normalizedId)
-            } catch (_: Throwable) {
+            } catch (error: Throwable) {
                 // 清空栅栏已经生效，取消标记失败时由下一轮恢复继续收敛
+                logCancelMarkFailure(normalizedId, error)
             }
             scheduling.releaseHostAdmissionIfIdleSuspending(appContext, normalizedId)
             return@withContext DownloadExecutionResult.Cancelled
@@ -97,6 +99,13 @@ internal class DownloadExecutionHostExecution(
             ?.let { return@withContext it }
         claimExecutionAdmission(appContext, normalizedId, execution)?.let { return@withContext it }
         runClaimedExecution(context, appContext, normalizedId, initialRequest, execution, onRecoveryRequired)
+    }.also { result ->
+        NPLogger.d("NERI-DownloadHost", "下载执行结束: operationId=$operationId, result=$result")
+    }
+
+    private fun logCancelMarkFailure(operationId: String, error: Throwable) {
+        if (error is CancellationException) return
+        NPLogger.fallback("NERI-DownloadHost", "清空期间写入取消标记失败: operationId=$operationId", error)
     }
 
     private class ExecutionClaim(
@@ -134,7 +143,8 @@ internal class DownloadExecutionHostExecution(
             return scheduling.rejectStaleExecution(
                 context = appContext,
                 request = initialRequest,
-                ticket = executionTicket
+                ticket = executionTicket,
+                claimed = false
             )
         }
         if (synchronized(admission.executionAdmissionLock) { admission.isExecuting(normalizedId) }) {
@@ -192,7 +202,9 @@ internal class DownloadExecutionHostExecution(
                             execution.claimed = true
                             null
                         }
-                        existingOwner == execution.ticket -> {
+                        sameScheduleGeneration(existingOwner, execution.ticket) -> {
+                            // 批次可能刚把 owner 换成更新的 attempt，跟上它再接管
+                            execution.ticket = existingOwner
                             execution.reservationToken =
                                 transferOwnership.reservation(normalizedId)?.token
                             execution.claimed = true
@@ -226,7 +238,18 @@ internal class DownloadExecutionHostExecution(
         return try {
             startClaimedExecution(context, appContext, normalizedId, initialRequest, execution, onRecoveryRequired)
         } catch (cancellation: CancellationException) {
-            handleExecutionCancellation(context, appContext, normalizedId, initialRequest) ?: throw cancellation
+            NPLogger.d(
+                "NERI-DownloadHost",
+                "下载执行被取消: operationId=$normalizedId, reason=${cancellation.message}, " +
+                    "systemRetry=${admission.isSystemRetryStopPending(normalizedId)}, " +
+                    "explicitStop=${admission.isExplicitSchedulerStopPending(normalizedId)}"
+            )
+            // 执行期间可能换过 attempt，收尾要对着任务现在的那一个
+            val latestTicket = synchronized(admission.executionAdmissionLock) {
+                latestTicketLocked(normalizedId, execution.ticket)
+            }
+            val request = initialRequest.copy(attemptId = latestTicket.attemptId)
+            handleExecutionCancellation(context, appContext, normalizedId, request) ?: throw cancellation
         } catch (error: Throwable) {
             persistExecutionFailure(context, appContext, normalizedId, initialRequest, error, onRecoveryRequired)
         } finally {
@@ -255,11 +278,7 @@ internal class DownloadExecutionHostExecution(
                 userStopped = operationStore.isStoppedSuspending(appContext, normalizedId)
             )
         }
-        val request = operationStore.readSuspending(appContext, normalizedId)
-            ?.takeIf { latest ->
-                latest.operationId == initialRequest.operationId &&
-                    latest.song.stableKey() == initialRequest.song.stableKey()
-            }
+        var request = readSameRequest(appContext, initialRequest)
             ?: return DownloadExecutionResult.MissingOperation
         val reboundTicket = tickets.bindPersistedScheduleTicket(
             context = appContext,
@@ -268,7 +287,8 @@ internal class DownloadExecutionHostExecution(
         ) ?: return scheduling.rejectStaleExecution(
             context = appContext,
             request = request,
-            ticket = execution.ticket
+            ticket = execution.ticket,
+            claimed = true
         )
         if (
             !isScheduleTicketCurrent(appContext, reboundTicket) ||
@@ -277,7 +297,8 @@ internal class DownloadExecutionHostExecution(
             return scheduling.rejectStaleExecution(
                 context = appContext,
                 request = request,
-                ticket = reboundTicket
+                ticket = reboundTicket,
+                claimed = true
             )
         }
         if (!tickets.rebindExecutionOwners(
@@ -289,15 +310,22 @@ internal class DownloadExecutionHostExecution(
             return scheduling.rejectStaleExecution(
                 context = appContext,
                 request = request,
-                ticket = reboundTicket
+                ticket = reboundTicket,
+                claimed = true
             )
         }
         execution.ticket = reboundTicket
+        if (request.attemptId != reboundTicket.attemptId) {
+            // 读取和绑定之间 attempt 又被更新过，启动参数必须和票据是同一个 attempt
+            request = readSameRequest(appContext, initialRequest)
+                ?: return DownloadExecutionResult.MissingOperation
+        }
         if (!transfers.bindTransferReservationAttempt(normalizedId, execution.ticket)) {
             return scheduling.rejectStaleExecution(
                 context = appContext,
                 request = request,
-                ticket = execution.ticket
+                ticket = execution.ticket,
+                claimed = true
             )
         }
         execution.traceToken = DownloadOperationTrace.begin(
@@ -323,7 +351,8 @@ internal class DownloadExecutionHostExecution(
             return scheduling.rejectStaleExecution(
                 context = appContext,
                 request = request,
-                ticket = execution.ticket
+                ticket = execution.ticket,
+                claimed = true
             )
         }
         ownership.indexOperation(request.song.stableKey(), normalizedId)
@@ -338,6 +367,24 @@ internal class DownloadExecutionHostExecution(
         if (requiresPumpRetry(result)) onRecoveryRequired()
         return persistExecutionResult(context, appContext, normalizedId, request, result, onRecoveryRequired)
     }
+
+    /** 批次可能已把 owner 换成同一代的更新 attempt，调用时要持有 executionAdmissionLock */
+    private fun latestTicketLocked(
+        operationId: String,
+        ticket: ScheduleTicket
+    ): ScheduleTicket =
+        admission.admissionOwner(operationId)
+            ?.takeIf { owner -> sameScheduleGeneration(owner, ticket) }
+            ?: ticket
+
+    private suspend fun readSameRequest(
+        appContext: Context,
+        initialRequest: DownloadExecutionRequest
+    ): DownloadExecutionRequest? =
+        operationStore.readSuspending(appContext, initialRequest.operationId)?.takeIf { latest ->
+            latest.operationId == initialRequest.operationId &&
+                latest.song.stableKey() == initialRequest.song.stableKey()
+        }
 
     private suspend fun persistExecutionResult(
         context: Context,
@@ -355,8 +402,9 @@ internal class DownloadExecutionHostExecution(
                 clearBlockedResult = true
                 try {
                     operationStore.requestCancelSuspending(appContext, normalizedId)
-                } catch (_: Throwable) {
+                } catch (error: Throwable) {
                     // 清空栅栏已经生效，取消标记失败时由下一轮恢复继续收敛
+                    logCancelMarkFailure(normalizedId, error)
                 }
             },
             stableKey = request.song.stableKey(),
@@ -471,15 +519,16 @@ internal class DownloadExecutionHostExecution(
         context: Context,
         appContext: Context,
         normalizedId: String,
-        initialRequest: DownloadExecutionRequest
+        request: DownloadExecutionRequest
     ): DownloadExecutionResult? {
         // 系统取消同样需要写回重试状态，否则 Room 查询会随父 Job 取消而留下 RUNNING
         val cancellationResult = withContext(NonCancellable) cleanup@{
             if (PersistentDownloadClearFenceStore.isActive(appContext)) {
                 try {
                     operationStore.requestCancelSuspending(appContext, normalizedId)
-                } catch (_: Throwable) {
+                } catch (error: Throwable) {
                     // 清空栅栏已经生效，取消标记失败时由恢复流程补写
+                    logCancelMarkFailure(normalizedId, error)
                 }
                 return@cleanup null
             }
@@ -508,12 +557,13 @@ internal class DownloadExecutionHostExecution(
                             clearBlockedStop = true
                             try {
                                 operationStore.requestCancelSuspending(appContext, normalizedId)
-                            } catch (_: Throwable) {
+                            } catch (error: Throwable) {
                                 // 清空栅栏已经生效，保留取消语义等待恢复路径重试
+                                logCancelMarkFailure(normalizedId, error)
                             }
                             false
                         },
-                        stableKey = initialRequest.song.stableKey(),
+                        stableKey = request.song.stableKey(),
                         operationId = normalizedId
                     ) {
                         operationStore.updateStateSuspending(
@@ -529,8 +579,8 @@ internal class DownloadExecutionHostExecution(
                 }
                 GlobalDownloadManager.stopDownloadOperation(
                     context = context.applicationContext,
-                    songKey = initialRequest.song.stableKey(),
-                    expectedAttemptId = initialRequest.attemptId,
+                    songKey = request.song.stableKey(),
+                    expectedAttemptId = request.attemptId,
                     rememberForRetry = retryPrepared,
                     operationId = normalizedId,
                     knownOperationState = latestState
@@ -549,6 +599,8 @@ internal class DownloadExecutionHostExecution(
         error: Throwable,
         onRecoveryRequired: () -> Unit
     ): DownloadExecutionResult {
+        // 持久化只留下异常类名，完整原因在这里记录一次
+        NPLogger.w("NERI-DownloadHost", "下载执行异常，等待重试: operationId=$normalizedId, song=${initialRequest.song.name}", error)
         var clearBlockedFailure = false
         PersistentDownloadClearFenceStore.withSchedulingPermitSuspending(
             context = appContext,
@@ -556,8 +608,9 @@ internal class DownloadExecutionHostExecution(
                 clearBlockedFailure = true
                 try {
                     operationStore.requestCancelSuspending(appContext, normalizedId)
-                } catch (_: Throwable) {
+                } catch (markError: Throwable) {
                     // 清空栅栏已经生效，失败记录由恢复流程补写
+                    logCancelMarkFailure(normalizedId, markError)
                 }
             },
             stableKey = initialRequest.song.stableKey(),
@@ -605,16 +658,18 @@ internal class DownloadExecutionHostExecution(
             )
             ownership.removeScheduleOwner(normalizedId, finishedTicket)
             tickets.removeBackendOwnerIfMatches(normalizedId, finishedTicket)
-            synchronized(admission.executionAdmissionLock) {
+            // 名额是这次执行占着的，即使 owner 已经换成更新的 attempt
+            val admissionTicket = synchronized(admission.executionAdmissionLock) {
                 admission.finishExecution(normalizedId)
                 admission.clearSystemRetryStop(normalizedId)
                 admission.clearExplicitSchedulerStop(normalizedId)
+                latestTicketLocked(normalizedId, finishedTicket)
             }
             withContext(NonCancellable) {
                 scheduling.releaseHostAdmissionIfIdleSuspending(
                     context = appContext,
                     operationId = normalizedId,
-                    ticket = finishedTicket
+                    ticket = admissionTicket
                 )
             }
         }

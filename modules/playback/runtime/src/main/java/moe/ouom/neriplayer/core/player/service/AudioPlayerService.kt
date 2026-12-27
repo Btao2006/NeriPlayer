@@ -51,6 +51,8 @@ import moe.ouom.neriplayer.core.player.dlna.session.PlayerManagerDlnaSessionHost
 import moe.ouom.neriplayer.core.player.service.usb.AndroidUsbExclusiveKeepAlivePort
 import moe.ouom.neriplayer.core.player.service.usb.UsbExclusiveKeepAliveServiceHost
 import moe.ouom.neriplayer.core.player.service.usb.UsbExclusiveServiceKeepAliveOwner
+import moe.ouom.neriplayer.core.player.service.usb.isUsbDeviceAttached
+import moe.ouom.neriplayer.core.player.service.usb.launchUsbDeviceAttach
 import android.app.Activity
 import android.app.Application
 import android.app.Notification
@@ -61,7 +63,6 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
-import android.graphics.Canvas
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.media.AudioManager
@@ -70,16 +71,10 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.os.SystemClock
-import android.util.TypedValue
 import android.view.ViewConfiguration
-import androidx.annotation.DrawableRes
 import androidx.annotation.VisibleForTesting
-import androidx.appcompat.content.res.AppCompatResources
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
-import androidx.core.graphics.createBitmap
-import androidx.core.graphics.drawable.DrawableCompat
-import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -90,6 +85,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import moe.ouom.neriplayer.core.player.timer.sleepTimerNotificationKey
@@ -104,6 +100,7 @@ import moe.ouom.neriplayer.core.player.lan.LanPlaybackBinding
 import moe.ouom.neriplayer.core.player.service.lyrics.coloros.observeColorOsLyricMetadata
 import moe.ouom.neriplayer.core.player.audio.focus.StartupAudioFocusController
 import moe.ouom.neriplayer.core.player.persistence.preloadRestoredPlayerState
+import moe.ouom.neriplayer.core.player.usb.device.readUsbDeviceInfo
 import moe.ouom.neriplayer.core.player.usb.path.UsbExclusiveAudioPathTracker
 import moe.ouom.neriplayer.core.player.usb.path.sameUsbExclusiveAudioPathConfiguration
 import moe.ouom.neriplayer.core.player.usb.session.UsbExclusiveSessionController
@@ -116,10 +113,10 @@ import moe.ouom.neriplayer.data.settings.playback.readPlaybackPreferenceSnapshot
 import moe.ouom.neriplayer.core.player.ltw.toSongItem
 import moe.ouom.neriplayer.data.ltw.playback.currentTrack
 import moe.ouom.neriplayer.core.player.presentation.widget.playbackWidgetProgressRefreshBucket
-import moe.ouom.neriplayer.core.player.service.car.CAR_ACTION_CYCLE_REPEAT
-import moe.ouom.neriplayer.core.player.service.car.CAR_ACTION_TOGGLE_SHUFFLE
 import moe.ouom.neriplayer.core.player.service.car.CarMediaSessionCallback
 import moe.ouom.neriplayer.core.player.service.car.CarMediaSessionControlPort
+import moe.ouom.neriplayer.core.player.service.car.UCAR_ACTION_COLLECT
+import moe.ouom.neriplayer.core.player.service.car.CarPlaybackModeCommand
 import moe.ouom.neriplayer.core.player.service.car.CarPlaybackBindingOwner
 import moe.ouom.neriplayer.core.player.service.car.androidCarMediaLibrary
 import moe.ouom.neriplayer.core.player.service.car.carQueueIndex
@@ -205,13 +202,8 @@ internal fun isSupportedPlaybackWidgetAction(action: String): Boolean {
     }
 }
 
-private fun Intent.usbDeviceExtra(): UsbDevice? {
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
-    } else {
-        @Suppress("DEPRECATION")
-        getParcelableExtra(UsbManager.EXTRA_DEVICE)
-    }
+internal fun Intent.usbDeviceExtra(): UsbDevice? = readUsbDeviceInfo {
+    IntentCompat.getParcelableExtra(this, UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
 }
 
 internal fun shouldSkipRedundantSyncServiceStart(
@@ -313,15 +305,15 @@ class AudioPlayerService : Service() {
         internal const val CHANNEL_ID = "neriplayer_playback_channel"
         private const val SYNC_START_DEDUPE_WINDOW_MS = 1500L
         @Volatile
-        private var lastSuccessfulSyncStartElapsedRealtime: Long = 0L
+        @VisibleForTesting internal var lastSuccessfulSyncStartElapsedRealtime: Long = 0L
         @Volatile
-        private var lastSuccessfulSyncStartSource: String? = null
+        @VisibleForTesting internal var lastSuccessfulSyncStartSource: String? = null
         @Volatile
-        private var isServiceInstanceActive: Boolean = false
+        @VisibleForTesting internal var isServiceInstanceActive: Boolean = false
         @Volatile
-        private var isServiceForegroundActive: Boolean = false
+        @VisibleForTesting internal var isServiceForegroundActive: Boolean = false
         @Volatile
-        private var activeServiceInstance: AudioPlayerService? = null
+        @VisibleForTesting internal var activeServiceInstance: AudioPlayerService? = null
 
         fun isReadyForPassiveLocalPlaybackSync(): Boolean {
             return isServiceInstanceActive && isServiceForegroundActive
@@ -340,6 +332,14 @@ class AudioPlayerService : Service() {
         fun refreshPlaybackWidgetsFromActiveService(reason: String): Boolean {
             val service = activeServiceInstance ?: return false
             NPLogger.d("NERI-APS", "Refreshing playback widgets from active service: reason=$reason")
+            service.updatePlaybackWidget(force = true)
+            return true
+        }
+
+        /** 通知快照里没有图标，换图标后需要强制重发才会更新 */
+        fun refreshAppIconFromActiveService(): Boolean {
+            val service = activeServiceInstance ?: return false
+            service.updateNotification(force = true)
             service.updatePlaybackWidget(force = true)
             return true
         }
@@ -485,9 +485,9 @@ class AudioPlayerService : Service() {
     }
 
     private val playerHost: PlaybackServicePlayerHost = PlayerManagerPlaybackServiceHostPort
-    private lateinit var becomingNoisyReceiver: BroadcastReceiver
+    private var becomingNoisyReceiver: BroadcastReceiver? = null
 
-    private val serviceScope = CoroutineScope(
+    @VisibleForTesting internal val serviceScope = CoroutineScope(
         SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, throwable ->
             NPLogger.e("NERI-AudioService", "Uncaught coroutine exception in serviceScope", throwable)
         }
@@ -516,7 +516,7 @@ class AudioPlayerService : Service() {
         host = UsbKeepAliveHost(),
         playerHost = PlayerManagerDlnaSessionHostPort,
     )
-    private val artworkOwnerDelegate = lazy {
+    @VisibleForTesting internal val artworkOwnerDelegate = lazy {
         PlaybackArtworkOwner(
             resolver = PlaybackCoverSourceResolver(AndroidPlaybackCoverSources(applicationContext)),
             loader = CoilPlaybackArtworkBitmapLoader(applicationContext),
@@ -527,9 +527,9 @@ class AudioPlayerService : Service() {
         )
     }
     private val artworkOwner: PlaybackArtworkOwner get() = artworkOwnerDelegate.value
-    private val presentationPortDelegate = lazy { AndroidPlaybackServicePresentationPort(this) }
+    @VisibleForTesting internal var presentationPortDelegate = lazy { AndroidPlaybackServicePresentationPort(this) }
     private val presentationPort: AndroidPlaybackServicePresentationPort get() = presentationPortDelegate.value
-    private val presentationOwnerDelegate = lazy {
+    @VisibleForTesting internal var presentationOwnerDelegate = lazy {
         PlaybackServicePresentationOwner(
             source = AndroidPlaybackServicePresentationSource(this, playerHost),
             port = presentationPort,
@@ -553,27 +553,27 @@ class AudioPlayerService : Service() {
         updateNotification()
     }
 
-    private var allowServiceRestart = true
-    private var hasReceivedStartCommand = false
-    private var isForegroundStarted = false
+    @VisibleForTesting internal var allowServiceRestart = true
+    @VisibleForTesting internal var hasReceivedStartCommand = false
+    @VisibleForTesting internal var isForegroundStarted = false
     private var statusBarLyricState = resolveStatusBarLyricNotificationState(
         enabled = false,
         line = null,
     )
     private var floatingLyricsEnabledForNotification = false
     private var screenInteractive = true
-    private val screenInteractiveMonitor = ScreenInteractiveMonitor(this, ::onScreenInteractiveChanged)
+    @VisibleForTesting internal val screenInteractiveMonitor = ScreenInteractiveMonitor(this, ::onScreenInteractiveChanged)
     private var usbDeviceAttachHandlingEnabled = true
-    private var playerInitializationJob: Job? = null
-    private var playerRuntimeReady = false
+    @VisibleForTesting internal var playerInitializationJob: Job? = null
+    @VisibleForTesting internal var playerRuntimeReady = false
     private val carPlaybackBinding = CarPlaybackBindingOwner {
         presentationOwner.sessionOrNull()?.sessionToken
     }
-    private var keepPlayerRuntimeAfterServiceStop = false
-    private val pendingStartCommands = ArrayDeque<PendingStartCommand>()
-    private val pendingPlayerActions = ArrayDeque<() -> Unit>()
-    private var latestStartId = 0
-    private val idleShutdownCoordinator = PlaybackServiceIdleShutdownCoordinator(
+    @VisibleForTesting internal var keepPlayerRuntimeAfterServiceStop = false
+    @VisibleForTesting internal val pendingStartCommands = ArrayDeque<PendingStartCommand>()
+    @VisibleForTesting internal val pendingPlayerActions = ArrayDeque<() -> Unit>()
+    @VisibleForTesting internal var latestStartId = 0
+    @VisibleForTesting internal val idleShutdownCoordinator = PlaybackServiceIdleShutdownCoordinator(
         scope = serviceScope,
         delayMs = PlaybackServiceIdleShutdownPreference.delayMs(
             DEFAULT_PLAYBACK_SERVICE_IDLE_SHUTDOWN_MINUTES
@@ -641,9 +641,7 @@ class AudioPlayerService : Service() {
         NPLogger.d("NERI-APS", "Deferring player action until runtime is ready: source=$source")
     }
 
-    private fun refreshFavoriteSongKeys(): Boolean {
-        return presentationOwner.refreshFavoriteSongKeys()
-    }
+    private fun refreshFavoriteSongKeys(): Boolean = presentationOwner.refreshFavoriteSongKeys()
 
     private fun refreshIdleShutdown(reason: String) {
         NPLogger.d("NERI-APS", "Refresh idle shutdown: reason=$reason")
@@ -661,7 +659,7 @@ class AudioPlayerService : Service() {
         stopServiceKeepingPlayerRuntime(scheduledStartId, "idle_timeout")
     }
 
-    private fun stopServiceForUnavailableRestoredSource(startId: Int) {
+    @VisibleForTesting internal fun stopServiceForUnavailableRestoredSource(startId: Int) {
         if (startId != latestStartId || !isEligibleForIdleShutdown()) return
         stopServiceKeepingPlayerRuntime(startId, "restored_source_unavailable")
     }
@@ -716,7 +714,7 @@ class AudioPlayerService : Service() {
         usbKeepAliveOwner.requestBackgroundForegroundReassert(reason)
     }
 
-    private val mediaSessionCallback = CarMediaSessionCallback(object : CarMediaSessionControlPort {
+    @VisibleForTesting internal val mediaSessionCallback = CarMediaSessionCallback(object : CarMediaSessionControlPort {
         override fun runWhenReady(source: String, action: () -> Unit) = runWhenPlayerRuntimeReady(source, action)
         override fun runWhenLibraryReady(source: String, action: () -> Unit) = runWhenPlayerRuntimeReady(source) {
             serviceScope.launch {
@@ -734,23 +732,20 @@ class AudioPlayerService : Service() {
             updateAll()
         }
         override fun pause(source: String, stopService: Boolean) = handleExternalPauseCommand(source, stopService)
-        override fun next() {
-            if (!promoteMediaSessionPlayback()) return
-            playerHost.next()
-            updateAll()
-        }
-        override fun previous() {
-            if (!promoteMediaSessionPlayback()) return
-            playerHost.previous()
-            updateAll()
-        }
+        override fun next() = skipFromMediaSession(playerHost::next)
+        override fun previous() = skipFromMediaSession(playerHost::previous)
         override fun seek(positionMs: Long) {
             playerHost.seekTo(positionMs)
             updatePlaybackState(force = true)
             updateNotification()
             updatePlaybackWidget(force = true)
         }
-        override fun customAction(action: String, extras: Bundle?) = handleMediaSessionCustomAction(action)
+        override fun seekBy(deltaMs: Long) {
+            val duration = playerHost.currentSongFlow.value?.durationMs?.takeIf { it > 0L } ?: Long.MAX_VALUE
+            seek((playerHost.playbackPositionFlow.value + deltaMs).coerceIn(0L, duration))
+        }
+        override fun customAction(action: String, extras: Bundle?) = handleMediaSessionCustomAction(action, extras)
+        override fun changePlaybackMode(command: CarPlaybackModeCommand) = command.applyTo(playerHost).also { updateAll() }
         // 读取播放快照会触发同步初始化，运行时就绪前按未播放处理，由 onPlay 排队
         override fun isPlaybackActive() = playerRuntimeReady && presentationOwner.isPlaybackControlPlaying()
         override fun scheduleMediaButtonClickTimeout(action: () -> Unit): () -> Unit {
@@ -762,6 +757,12 @@ class AudioPlayerService : Service() {
             return { job.cancel() }
         }
     })
+
+    private fun skipFromMediaSession(skip: () -> Unit) {
+        if (!promoteMediaSessionPlayback()) return
+        skip()
+        updateAll()
+    }
 
     private fun resumeFromMediaSession() {
         if (!playerHost.hasItems() && !playerHost.audioRouteMuteSuppressedFlow.value) return
@@ -795,23 +796,20 @@ class AudioPlayerService : Service() {
         return true
     }
 
-    private fun handleMediaSessionCustomAction(action: String) {
+    private fun handleMediaSessionCustomAction(action: String, extras: Bundle?) {
         when (action) {
-            ACTION_TOGGLE_FAV -> {
-                if (canToggleFavoriteFromExternalSurface(playerHost.currentSongFlow.value)) {
-                    playerHost.toggleCurrentFavorite()
-                }
+            UCAR_ACTION_COLLECT -> presentationOwner.handleUcarCollect(extras, playerHost::setFavorite)
+            ACTION_TOGGLE_FAV -> if (canToggleFavoriteFromExternalSurface(playerHost.currentSongFlow.value)) {
+                playerHost.toggleCurrentFavorite()
             }
             ACTION_TOGGLE_FLOATING_LYRICS -> applyFloatingLyricsExternalAction(legacyHideAction = false)
             LEGACY_ACTION_HIDE_FLOATING_LYRICS -> applyFloatingLyricsExternalAction(legacyHideAction = true)
-            CAR_ACTION_TOGGLE_SHUFFLE -> playerHost.setShuffle(!playerHost.shuffleModeFlow.value)
-            CAR_ACTION_CYCLE_REPEAT -> playerHost.cycleRepeatMode()
             else -> return
         }
         updateAll()
     }
 
-    private fun updateCarQueue() {
+    @VisibleForTesting internal fun updateCarQueue() {
         // 没有会话时不用下发队列
         if (presentationOwner.sessionOrNull() == null) return
         val queue = playerHost.currentQueueSnapshot()
@@ -874,14 +872,20 @@ class AudioPlayerService : Service() {
             NPLogger.w("NERI-APS", "onCreate ignored because safe mode is active")
             return
         }
+        markServiceInstanceActive()
+        ensurePlaybackNotificationChannel()
+    }
+
+    private fun markServiceInstanceActive() { // 前台失败后存活的服务不再走 onCreate，每次启动都要恢复
+        allowServiceRestart = true
         isServiceInstanceActive = true
         activeServiceInstance = this
-        ensurePlaybackNotificationChannel()
     }
 
     private fun startPlaybackService() {
         if (presentationOwner.sessionOrNull() == null) {
             presentationOwner.initializeSession(mediaSessionCallback)
+            dlnaKeepAliveController.onSessionInitialized()
             screenInteractiveMonitor.start()
         }
         initializePlayerRuntime()
@@ -930,7 +934,7 @@ class AudioPlayerService : Service() {
         }
     }
 
-    private fun finishPlayerRuntimeSetup() {
+    @VisibleForTesting internal fun finishPlayerRuntimeSetup() {
         if (playerRuntimeReady) return
         playerRuntimeReady = true
         carPlaybackBinding.markRuntimeReady(true)
@@ -1042,9 +1046,8 @@ class AudioPlayerService : Service() {
             playerHost.colorOsLyricTimelineFlow, playerHost.colorOsLockscreenLyricsEnabledFlow,
         ) { refreshLyricMetadata() }
         serviceScope.launch {
-            playerHost.currentAudioDeviceFlow.collectSafely("currentAudioDeviceFlow") {
-                updateMetadata()
-            }
+            combine(playerHost.currentAudioDeviceFlow, playerHost.bluetoothOutputConnectedFlow) { _, _ -> Unit }
+                .collectSafely("metadataAudioOutputs") { updateMetadata() }
         }
 
         serviceScope.launch {
@@ -1181,7 +1184,7 @@ class AudioPlayerService : Service() {
                     }
                 }
         }
-        becomingNoisyReceiver = object : BroadcastReceiver() {
+        val noisyReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 when (intent.action) {
                     AudioManager.ACTION_AUDIO_BECOMING_NOISY -> {
@@ -1196,11 +1199,7 @@ class AudioPlayerService : Service() {
                         if (!UsbExclusiveSessionController.handleUsbDeviceDetached(detachedDevice)) {
                             return
                         }
-                        NPLogger.w(
-                            "NERI-APS",
-                            "active USB audio device detached id=${detachedDevice?.deviceId} " +
-                                "name=${detachedDevice?.deviceName}"
-                        )
+                        NPLogger.w("NERI-APS", "active USB audio device detached")
                         moe.ouom.neriplayer.core.player.lan.LanPlaybackBinding.routeLossInterruptOrSuppress(
                             shouldMute = playerHost.shouldMuteListenTogetherListenerForAudioRouteLoss(),
                             reason = "listen_together_usb_output_disconnect"
@@ -1227,28 +1226,22 @@ class AudioPlayerService : Service() {
                             return
                         }
                         val attachedDevice = intent.usbDeviceExtra()
-                        if (
-                            !UsbExclusiveSessionController.handleUsbDeviceAttached(
-                                this@AudioPlayerService,
-                                attachedDevice
-                            )
+                        serviceScope.launchUsbDeviceAttach(
+                            admit = {
+                                UsbExclusiveSessionController.handleUsbDeviceAttached(applicationContext, attachedDevice) {
+                                    isUsbDeviceAttached(attachedDevice)
+                                }
+                            }
                         ) {
-                            return
+                            NPLogger.i("NERI-APS", "USB audio device attached after active route detach")
+                            playerHost.scheduleUsbExclusivePlaybackResumeAfterDeviceAttach("usb_device_attached")
+                            updatePlaybackState(force = true)
+                            updateNotification()
                         }
-                        NPLogger.i(
-                            "NERI-APS",
-                            "USB audio device attached after active route detach " +
-                                "id=${attachedDevice?.deviceId} name=${attachedDevice?.deviceName}"
-                        )
-                        playerHost.scheduleUsbExclusivePlaybackResumeAfterDeviceAttach(
-                            "usb_device_attached"
-                        )
-                        updatePlaybackState(force = true)
-                        updateNotification()
                     }
                 }
             }
-        }
+        }.also { becomingNoisyReceiver = it }
         val noisyIntentFilter = IntentFilter().apply {
             addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
@@ -1256,13 +1249,13 @@ class AudioPlayerService : Service() {
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(
-                becomingNoisyReceiver,
+                noisyReceiver,
                 noisyIntentFilter,
                 RECEIVER_NOT_EXPORTED
             )
         } else {
             @Suppress("DEPRECATION")
-            registerReceiver(becomingNoisyReceiver, noisyIntentFilter)
+            registerReceiver(noisyReceiver, noisyIntentFilter)
         }
 
         updateMetadata()
@@ -1288,7 +1281,7 @@ class AudioPlayerService : Service() {
             startForegroundForSafeModeThenStop("safe_mode_start_command:$action:$startSource")
             return START_NOT_STICKY
         }
-        allowServiceRestart = true
+        markServiceInstanceActive()
         latestStartId = startId
 
         // 系统要求每次显式前台启动及时响应，应用内的前台状态可能与系统不同步
@@ -1572,7 +1565,7 @@ class AudioPlayerService : Service() {
         )
     }
 
-    private fun onScreenInteractiveChanged(interactive: Boolean) {
+    @VisibleForTesting internal fun onScreenInteractiveChanged(interactive: Boolean) {
         screenInteractive = interactive
         LyriconManager.setScreenInteractive(interactive)
         dlnaKeepAliveController.onScreenInteractiveChanged(interactive)
@@ -1668,13 +1661,11 @@ class AudioPlayerService : Service() {
         dlnaKeepAliveController.close()
     }
 
-    private fun unregisterNoisyReceiverForDestroy() {
-        if (!this::becomingNoisyReceiver.isInitialized) return
-        unregisterInitializedNoisyReceiver()
-    }
-
-    private fun unregisterInitializedNoisyReceiver() {
-        runCatching { unregisterReceiver(becomingNoisyReceiver) }
+    /** 销毁和前台失败清理都会调用；只注销一次，运行时重新准备时再注册新的接收器 */
+    @VisibleForTesting internal fun unregisterNoisyReceiverForDestroy() {
+        val receiver = becomingNoisyReceiver ?: return
+        becomingNoisyReceiver = null
+        runCatching { unregisterReceiver(receiver) }
             .onFailure { NPLogger.w("NERI-APS", "unregisterReceiver failed during destroy", it) }
     }
 
@@ -1682,11 +1673,11 @@ class AudioPlayerService : Service() {
         if (artworkOwnerDelegate.isInitialized()) artworkOwner.close()
     }
 
-    private fun releaseMediaSessionForDestroy() {
+    @VisibleForTesting internal fun releaseMediaSessionForDestroy() {
         if (presentationOwnerDelegate.isInitialized()) presentationOwner.releaseSessionForDestroy()
     }
 
-    private fun releasePlayerRuntimeAfterServiceStop(preservePlaybackForRestart: Boolean) {
+    @VisibleForTesting internal fun releasePlayerRuntimeAfterServiceStop(preservePlaybackForRestart: Boolean) {
         if (keepPlayerRuntimeAfterServiceStop) {
             NPLogger.i("NERI-APS", "Keeping player runtime after service shutdown")
             return
@@ -1800,7 +1791,7 @@ class AudioPlayerService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun releaseServiceResourcesAfterForegroundFailure(
+    @VisibleForTesting internal fun releaseServiceResourcesAfterForegroundFailure(
         reason: String,
         preservePlayerRuntime: Boolean
     ) {
@@ -1808,6 +1799,9 @@ class AudioPlayerService : Service() {
         // 仍有车机绑定时 stopSelf 不会销毁服务，保留会话和观察任务以便重试
         if (carPlaybackBinding.isBound) return
         serviceScope.coroutineContext.cancelChildren()
+        // 收集器已取消、会话即将释放：服务若因更新的启动而存活，下一次启动要重新走完整的运行时准备
+        unregisterNoisyReceiverForDestroy()
+        playerRuntimeReady = false
         releaseMediaSessionAfterForegroundFailure(reason)
         clearCarQueueIdentityCache()
         releasePlayerAfterForegroundFailure(reason, preservePlayerRuntime)
@@ -1819,9 +1813,9 @@ class AudioPlayerService : Service() {
     }
 
     private fun releaseMediaSessionAfterForegroundFailure(reason: String) {
-        if (presentationOwnerDelegate.isInitialized()) {
-            presentationOwner.releaseSessionAfterForegroundFailure(reason)
-        }
+        if (presentationOwnerDelegate.isInitialized()) presentationOwner.releaseSessionAfterForegroundFailure(reason)
+        closeArtworkOwnerForDestroy() // 在途的封面任务已被取消，清掉标记后重建的会话才会重新加载
+        dlnaKeepAliveController.close() // 重建的会话要重新配置远程音量
     }
 
     private fun releasePlayerAfterForegroundFailure(reason: String, preservePlayerRuntime: Boolean) {
@@ -1878,7 +1872,7 @@ class AudioPlayerService : Service() {
             false
         } catch (e: RuntimeException) {
             if (isForegroundStartNotAllowed(e)) {
-                NPLogger.w("NERI-APS", "startForeground not allowed right now, reason=$reason: ${e.message}")
+                NPLogger.w("NERI-APS", "startForeground not allowed right now, reason=$reason", e)
                 false
             } else {
                 throw e
@@ -1941,9 +1935,7 @@ class AudioPlayerService : Service() {
         stopSelf()
     }
 
-    private fun playbackSurfaceSong(): SongItem? {
-        return playerHost.currentSongFlow.value ?: listenTogetherRoomSong()
-    }
+    private fun playbackSurfaceSong(): SongItem? = playerHost.currentSongFlow.value ?: listenTogetherRoomSong()
 
     private fun listenTogetherRoomSong(): SongItem? {
         val room = PlayerDependencies.listenTogether.roomState.value ?: return null
@@ -1964,30 +1956,5 @@ class AudioPlayerService : Service() {
         return PlayerDependencies.listenTogether.roomState.value
             ?.let(::resolveListenTogetherMediaSessionPosition)
             ?: 0L
-    }
-
-    private fun NotificationPaddedIcon(
-        @DrawableRes resId: Int,
-        boxDp: Int = 24,
-        glyphDp: Int = 18
-    ): IconCompat {
-        val d = (AppCompatResources.getDrawable(this, resId) ?: return IconCompat.createWithResource(this, resId)).mutate()
-        DrawableCompat.setTintList(d, null)
-
-        fun dp2px(dp: Int) = TypedValue.applyDimension(
-            TypedValue.COMPLEX_UNIT_DIP, dp.toFloat(), resources.displayMetrics
-        ).toInt()
-
-        val boxPx = dp2px(boxDp)
-        val glyphPx = dp2px(glyphDp)
-        val left = (boxPx - glyphPx) / 2
-        val top  = (boxPx - glyphPx) / 2
-
-        val bmp = createBitmap(boxPx, boxPx)
-        val canvas = Canvas(bmp)
-        d.setBounds(left, top, left + glyphPx, top + glyphPx)
-        d.draw(canvas)
-
-        return IconCompat.createWithBitmap(bmp)
     }
 }

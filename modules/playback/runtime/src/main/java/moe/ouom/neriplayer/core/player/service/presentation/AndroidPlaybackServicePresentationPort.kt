@@ -1,5 +1,6 @@
 package moe.ouom.neriplayer.core.player.service.presentation
 
+import moe.ouom.neriplayer.common.appicon.AppIconStore
 import moe.ouom.neriplayer.core.player.service.AudioPlayerService
 import moe.ouom.neriplayer.core.player.service.PlaybackMediaButtonReceiver
 import moe.ouom.neriplayer.core.player.service.notification.FLYME_TICKER_ICON_KEY
@@ -25,13 +26,17 @@ import android.graphics.Bitmap
 import android.graphics.drawable.Icon
 import android.media.AudioAttributes
 import android.media.MediaMetadata
+import android.net.Uri
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.support.v4.media.session.MediaSessionCompat
+import android.support.v4.media.session.PlaybackStateCompat
 import android.view.KeyEvent
 import androidx.annotation.DrawableRes
+import androidx.annotation.VisibleForTesting
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.PendingIntentCompat
@@ -46,7 +51,10 @@ import moe.ouom.neriplayer.data.local.media.displayArtist
 import moe.ouom.neriplayer.data.local.media.displayName
 import moe.ouom.neriplayer.util.media.IsLandHelp
 import moe.ouom.neriplayer.util.media.isShareablePublicHttpUrl
+import moe.ouom.neriplayer.core.player.service.car.CompatMediaSessionCallback
 import moe.ouom.neriplayer.core.player.service.car.artwork.CarArtworkProvider
+import moe.ouom.neriplayer.core.player.service.car.sessionRepeatMode
+import moe.ouom.neriplayer.core.player.service.car.sessionShuffleMode
 import moe.ouom.neriplayer.core.player.service.car.carMediaSessionQueue
 import moe.ouom.neriplayer.core.player.presentation.widget.PlaybackWidgetState
 import java.util.UUID
@@ -64,6 +72,7 @@ internal data class PlaybackServiceNotificationRenderInputs(
     val lyricState: StatusBarLyricNotificationState,
     val artwork: Bitmap?,
     val shareUrl: String?,
+    val title: String = serviceNotificationTitle(song),
 )
 
 internal fun resolveXiaomiIslandShare(song: SongItem?, shareUrl: String?): Pair<SongItem, String>? {
@@ -151,6 +160,7 @@ internal interface PlaybackServicePresentationPort {
     fun artworkUri(song: SongItem): String?
     suspend fun publishArtwork(song: SongItem, bitmap: Bitmap, source: String?): String?
     fun setPlaybackState(state: PlaybackState)
+    fun setPlaybackModes(modes: PlaybackServiceModes)
     fun dispatchMediaButtonIntent(intent: Intent?)
     fun elapsedRealtime(): Long
     fun localizedString(resId: Int, arg: String?): String
@@ -167,19 +177,33 @@ internal class AndroidPlaybackServicePresentationPort(
         .setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
         .build()
-    private var mediaSession: MediaSession? = null
+    @VisibleForTesting internal var mediaSession: MediaSession? = null
+    /** 包住 [mediaSession] 的支持库会话，随机和循环只能经它对外发布 */
+    @VisibleForTesting internal var compatSession: MediaSessionCompat? = null
+        private set
     private val notificationGeneration = UUID.randomUUID().toString()
     private var notificationSequence = 0L
     private var lastNotificationPublicationToken: String? = null
 
     override fun initializeSession(callback: MediaSession.Callback) {
-        mediaSession = MediaSession(context, "NeriPlayerSession").apply {
-            setCallback(callback)
-            setPlaybackToLocal(audioAttributes)
-            setPlaybackState(initialMediaSessionPlaybackState())
-            registerMediaButtonReceiver(context)
-            isActive = true
-        }
+        val session = MediaSession(context, "NeriPlayerSession")
+        mediaSession = session
+        compatSession = MediaSessionCompat.fromMediaSession(context, session)
+            .apply { setCallback(CompatMediaSessionCallback(callback)) }
+        session.setPlaybackToLocal(audioAttributes)
+        setPlaybackState(initialMediaSessionPlaybackState())
+        session.registerMediaButtonReceiver(context)
+        session.registerSessionActivity()
+        session.isActive = true
+    }
+
+    /**
+     * 车联宿主和系统媒体面板通过会话的启动入口回到播放器，不设置时外部控制器拿不到任何界面。
+     * 入口缺失只影响跳转，不能挡住会话创建。
+     */
+    private fun MediaSession.registerSessionActivity() {
+        runCatching { setSessionActivity(mainActivityPendingIntent()) }
+            .onFailure { NPLogger.w("NERI-APS", "media session activity unavailable", it) }
     }
 
     override fun sessionOrNull(): MediaSession? = mediaSession
@@ -188,15 +212,19 @@ internal class AndroidPlaybackServicePresentationPort(
 
     override fun releaseSessionAfterForegroundFailure(reason: String) {
         val session = mediaSession ?: return
+        // 置空后服务存活时的下一次启动会新建会话，不会继续把控制挂在已释放的会话上
+        mediaSession = null
         releaseSessionSafely(session, "media session release failed after FGS failure reason=$reason")
     }
 
     override fun releaseSessionForDestroy() {
         val session = mediaSession ?: return
+        mediaSession = null
         releaseSessionSafely(session, "media session release failed")
     }
 
     private fun releaseSessionSafely(session: MediaSession, failureMessage: String) {
+        CarArtworkProvider.setSessionArtwork(context, null)
         runCatching { releaseSession(session) }
             .onFailure { NPLogger.w("NERI-APS", failureMessage, it) }
     }
@@ -216,7 +244,7 @@ internal class AndroidPlaybackServicePresentationPort(
 
     override fun buildBootstrapNotification(): Notification {
         val builder = Notification.Builder(context, AudioPlayerService.CHANNEL_ID)
-            .setSmallIcon(CoreCommonR.drawable.ic_notification_small)
+            .setSmallIcon(AppIconStore.notificationIconRes(context))
             .setContentTitle(localizedContext.getString(CoreCommonR.string.app_name))
             .setContentText(localizedContext.getString(CoreCommonR.string.player_notification_preparing))
             .setContentIntent(mainActivityPendingIntent())
@@ -233,7 +261,7 @@ internal class AndroidPlaybackServicePresentationPort(
 
     override fun buildMinimalForegroundNotification(): Notification =
         NotificationCompat.Builder(context, AudioPlayerService.CHANNEL_ID)
-            .setSmallIcon(CoreCommonR.drawable.ic_notification_small)
+            .setSmallIcon(AppIconStore.notificationIconRes(context))
             .setContentTitle(localizedContext.getString(CoreCommonR.string.app_name))
             .setCategory(Notification.CATEGORY_TRANSPORT)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -270,8 +298,14 @@ internal class AndroidPlaybackServicePresentationPort(
         PlayerDependencies.presentation.publishWidgetProgress(context, state)
     }
 
+    // 会话释放后仍可能有排队的元数据、队列或状态更新到达，跳过即可，不能因此崩溃
     override fun setMetadata(metadata: MediaMetadata) {
-        requireSession().setMetadata(metadata)
+        val session = mediaSession ?: return
+        // 先登记封面再发布元数据，媒体控制器读到封面 URI 时就已经可以打开
+        CarArtworkProvider.setSessionArtwork(
+            context, metadata.getString(MediaMetadata.METADATA_KEY_ART_URI)?.let(Uri::parse)
+        )
+        session.setMetadata(metadata)
     }
 
     override fun setQueue(
@@ -280,7 +314,7 @@ internal class AndroidPlaybackServicePresentationPort(
         currentItemTitleOverride: String?,
         currentItemSubtitleOverride: String?,
     ) {
-        requireSession().setQueue(
+        mediaSession?.setQueue(
             carMediaSessionQueue(
                 context = context,
                 songs = songs,
@@ -296,13 +330,22 @@ internal class AndroidPlaybackServicePresentationPort(
     override suspend fun publishArtwork(song: SongItem, bitmap: Bitmap, source: String?): String? =
         CarArtworkProvider.publish(context, song, bitmap, source)?.toString()
 
+    // 支持库控制器拿到扩展 Binder 后只从它读播放状态，必须经支持库会话发布，
+    // 支持库会把同一个 PlaybackState 再交给系统会话
     override fun setPlaybackState(state: PlaybackState) {
-        requireSession().setPlaybackState(state)
+        compatSession?.setPlaybackState(PlaybackStateCompat.fromPlaybackState(state))
+    }
+
+    override fun setPlaybackModes(modes: PlaybackServiceModes) {
+        val session = compatSession ?: return
+        session.setShuffleMode(sessionShuffleMode(modes.shuffleEnabled))
+        session.setRepeatMode(sessionRepeatMode(modes.repeatMode))
     }
 
     override fun dispatchMediaButtonIntent(intent: Intent?) {
         val keyEvent = mediaButtonKeyEvent(intent) ?: return
-        requireSession().controller.dispatchMediaButtonEvent(keyEvent)
+        val session = mediaSession ?: return
+        session.controller.dispatchMediaButtonEvent(keyEvent)
     }
 
     override fun elapsedRealtime(): Long = SystemClock.elapsedRealtime()
@@ -320,11 +363,12 @@ internal class AndroidPlaybackServicePresentationPort(
     )
 
     private fun releaseSession(session: MediaSession) {
+        val compat = compatSession
+        compatSession = null
         session.isActive = false
-        session.release()
+        // 支持库会话释放时会断开它的控制器，并一起释放 [session]
+        if (compat != null) compat.release() else session.release()
     }
-
-    private fun requireSession(): MediaSession = checkNotNull(mediaSession)
 
     override fun sessionIdentity(): Any? = mediaSession
 
@@ -345,7 +389,7 @@ internal class AndroidPlaybackServicePresentationPort(
         builder: Notification.Builder,
         inputs: PlaybackServiceNotificationRenderInputs,
     ) {
-        builder.setContentTitle(serviceNotificationTitle(inputs.song))
+        builder.setContentTitle(inputs.title)
         builder.setContentText(inputs.text)
         resolveFlymeStatusBarLyricTicker(
             inputs.lyricState,
@@ -360,7 +404,7 @@ internal class AndroidPlaybackServicePresentationPort(
 
     private fun mediaNotificationBuilder(contentIntent: PendingIntent): Notification.Builder =
         Notification.Builder(context, AudioPlayerService.CHANNEL_ID)
-            .setSmallIcon(CoreCommonR.drawable.ic_notification_small)
+            .setSmallIcon(AppIconStore.notificationIconRes(context))
             .setContentIntent(contentIntent)
             .setCategory(Notification.CATEGORY_TRANSPORT)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
@@ -368,7 +412,7 @@ internal class AndroidPlaybackServicePresentationPort(
             .setOngoing(true)
             .setStyle(
                 Notification.MediaStyle()
-                    .setMediaSession(requireSession().sessionToken)
+                    .apply { mediaSession?.let { setMediaSession(it.sessionToken) } }
                     .setShowActionsInCompactView(0, 1, 2),
             )
             .applyForegroundServiceBehavior()
@@ -442,7 +486,7 @@ internal class AndroidPlaybackServicePresentationPort(
     private fun Notification.attachXiaomiMusicIslandShareExtras(song: SongItem, shareUrl: String) {
         runCatching {
             val icon = Bundle().apply {
-                putParcelable("miui_media_album_icon", Icon.createWithResource(context, CoreCommonR.drawable.ic_notification_small))
+                putParcelable("miui_media_album_icon", Icon.createWithResource(context, AppIconStore.notificationIconRes(context)))
             }
             val islandBundle = IsLandHelp.isLandMusicShare(
                 addpic = icon,

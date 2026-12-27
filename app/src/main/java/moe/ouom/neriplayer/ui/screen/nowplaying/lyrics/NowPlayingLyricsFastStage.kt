@@ -105,7 +105,10 @@ internal class NowPlayingLyricsLoadStages(
         val cached = sources.cachedOriginal(song)?.takeIf { it.isNotEmpty() } ?: return state
         return overlayConfirmedUserLyrics(song, state.copy(
             lyrics = cached,
-            plainLyrics = cached.flattenWordTimedEntries()
+            plainLyrics = cached.flattenWordTimedEntries(),
+            // 原文换了，没有时间的音译要重新配一次
+            phoneticLyrics = parseFastPhonetic(state.rawPhoneticLyrics, cached),
+            confirmedLyricsKey = null
         ))
     }
 
@@ -134,7 +137,7 @@ internal class NowPlayingLyricsLoadStages(
     ): DownloadedLyricsBundle? {
         val song = request.song?.takeIf { canRead } ?: return null
         return runCatching { sources.fastDownloaded(request.context, song) }
-            .onFailure { NPLogger.w("NowPlayingLyrics", "下载歌词内存索引读取失败: ${it.message}") }
+            .onFailure { NPLogger.w("NowPlayingLyrics", "下载歌词内存索引读取失败", it) }
             .getOrNull()
     }
 
@@ -147,7 +150,7 @@ internal class NowPlayingLyricsLoadStages(
             sources.inspectLocal(request.context, song,
                 shouldReadEmbeddedLyricsForNowPlayingFastStage()
             )
-        }.onFailure { NPLogger.w("NowPlayingLyrics", "本地歌词首屏读取失败: ${it.message}") }
+        }.onFailure { NPLogger.w("NowPlayingLyrics", "本地歌词首屏读取失败", it) }
             .getOrNull()
     }
 
@@ -171,48 +174,14 @@ internal fun buildFastState(
     managed: Boolean,
     local: LocalLyricsScanMetadata?,
     downloaded: DownloadedLyricsBundle?
-): LoadedLyricsState =
-    overlayConfirmedUserLyrics(song, buildNowPlayingFastLyricsState(
-        rawLyrics = resolveFastRawLyric(
-            song,
-            managed,
-            local,
-            downloaded,
-            ManagedLyricVariant.ORIGINAL
-        ),
-        rawTranslatedLyrics = resolveFastRawLyric(
-            song,
-            managed,
-            local,
-            downloaded,
-            ManagedLyricVariant.TRANSLATED
-        ),
-        rawPhoneticLyrics = resolveFastRawLyric(
-            song,
-            managed,
-            local,
-            downloaded,
-            ManagedLyricVariant.ROMANIZED
-        )
+): LoadedLyricsState {
+    val indexed = downloaded.takeIf { managed }
+    fun raw(variant: ManagedLyricVariant) = resolveNowPlayingLyricText(song, managed, local, indexed, variant)
+    return overlayConfirmedUserLyrics(song, buildNowPlayingFastLyricsState(
+        rawLyrics = raw(ManagedLyricVariant.ORIGINAL),
+        rawTranslatedLyrics = raw(ManagedLyricVariant.TRANSLATED),
+        rawPhoneticLyrics = raw(ManagedLyricVariant.ROMANIZED)
     ))
-
-internal fun resolveFastRawLyric(
-    song: SongItem?,
-    managed: Boolean,
-    local: LocalLyricsScanMetadata?,
-    downloaded: DownloadedLyricsBundle?,
-    variant: ManagedLyricVariant
-): String? {
-    song.confirmedLyricFor(variant)?.let { return it }
-    return resolveNowPlayingLyricText(
-        isManagedLocalDownload = managed,
-        localLyrics = local,
-        downloadedLyrics = downloaded,
-        localLyric = local.lyricFor(variant),
-        storedLyric = song.storedLyricFor(variant),
-        downloadedLyric = null,
-        variant = variant
-    )
 }
 
 internal fun SongItem?.confirmedLyricFor(variant: ManagedLyricVariant): String? {

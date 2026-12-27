@@ -1,6 +1,9 @@
 package moe.ouom.neriplayer.ui.component.lyrics
 
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import moe.ouom.neriplayer.data.model.lyrics.LyricEntry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -9,6 +12,31 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LyricViewportBoundsTest {
+
+    @Test
+    fun `fitting the current lyric keeps the original anchor when the line already fits`() {
+        assertEquals(58.dp, fitFocusedLyricOffset(58.dp, 128.dp, 22.dp, 12.dp))
+        assertEquals(48.dp, fitFocusedLyricOffset(48.dp, 120.dp, 22.dp, 8.dp))
+    }
+
+    @Test
+    fun `short panes keep the focused text centered when even its padding would overflow`() {
+        assertEquals((-3).dp, fitFocusedLyricOffset(41.dp, 40.dp, 22.dp, 12.dp))
+        assertEquals(0.dp, fitFocusedLyricOffset(16.dp, 40.dp, 24.dp, 8.dp))
+        assertEquals((-12).dp, fitFocusedLyricOffset(40.dp, 0.dp, 24.dp, 12.dp))
+    }
+
+    @Test
+    fun `wide spacing gives way in a short pane but never drops below the usual spacing`() {
+        fun padding(height: Dp, scale: Float) = with(Density(3f)) {
+            spacedLyricCenterPadding(height, 24.dp, scale, 18.sp).value
+        }
+        assertEquals(48f, padding(640.dp, 2f), 0.01f)
+        assertEquals(12f, padding(640.dp, 0.5f), 0.01f)
+        assertEquals(24f, padding(40.dp, 2f), 0.01f)
+        assertEquals(12f, padding(40.dp, 0.5f), 0.01f)
+        assertEquals(28.76f, padding(50.dp, 2f), 0.05f)
+    }
 
     @Test
     fun `auto scroll ignores line indexes outside the lyric list`() {

@@ -1,7 +1,6 @@
 package moe.ouom.neriplayer.core.download.storage.operation
 
 import android.content.Context
-import android.net.Uri
 import androidx.core.net.toUri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -19,6 +18,7 @@ import moe.ouom.neriplayer.core.download.storage.operation.lifecycle.*
 import moe.ouom.neriplayer.core.download.storage.operation.lifecycle.ManagedDownloadStorageSettings
 import moe.ouom.neriplayer.core.download.storage.operation.lifecycle.ManagedDownloadStorageSnapshotPublication
 import moe.ouom.neriplayer.core.download.storage.recovery.*
+import moe.ouom.neriplayer.core.download.storage.root.DownloadDirectoryGrants
 import moe.ouom.neriplayer.core.download.storage.root.ManagedDownloadRootHandle as RootHandle
 import moe.ouom.neriplayer.core.download.storage.root.ManagedDownloadRootProbeResult
 import moe.ouom.neriplayer.core.download.storage.root.ManagedDownloadRootProviderException
@@ -137,6 +137,11 @@ internal class ManagedDownloadStorageDirectoryAccess(
         LocalAssetInvalidationBus.publishRootChanged(generation)
         clearTreeDirectoryCache()
         snapshotPublication.invalidateSnapshotCache()
+        NPLogger.i(
+            TAG,
+            "下载目录设置已生效: directory=${directoryIdentity(directoryUri) ?: "default"}, " +
+                "generation=$generation, template=${settings.fileNameTemplate ?: "default"}"
+        )
     }
 
     internal suspend fun hasMigratableDownloadsImpl(
@@ -347,16 +352,7 @@ internal fun resolveUsesDocumentTreeSafely(
 }
 
 internal fun releasePersistedDirectoryPermissionImpl(context: Context, uriString: String?) {
-    val uri = uriString?.takeIf { it.isNotBlank() }?.let(Uri::parse) ?: return
-    runCatching {
-        context.contentResolver.releasePersistableUriPermission(
-            uri,
-            android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        )
-    }.onFailure {
-        NPLogger.w(TAG, "释放下载目录权限失败: ${it.message}")
-    }
+    uriString?.takeIf { it.isNotBlank() }?.let { DownloadDirectoryGrants.release(context, it) }
 }
 
 internal fun resolveUsesDocumentTreeSafelyImpl(
@@ -374,14 +370,16 @@ internal fun resolveUsesDocumentTreeSafelyImpl(
         NPLogger.w(
             TAG,
             "检查 SAF 下载目录时 provider 暂时不可用，保留 SAF 写入模式: " +
-                "${error.message}"
+                "${error.message}",
+            error
         )
         true
     } catch (error: Exception) {
         NPLogger.w(
             TAG,
             "检查配置 SAF 下载目录失败，保留 SAF 写入模式: " +
-                "${error.javaClass.simpleName}: ${error.message}"
+                "${error.javaClass.simpleName}: ${error.message}",
+            error
         )
         true
     }

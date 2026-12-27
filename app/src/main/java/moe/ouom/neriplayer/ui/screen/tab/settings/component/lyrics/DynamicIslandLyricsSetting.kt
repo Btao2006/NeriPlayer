@@ -1,5 +1,6 @@
 package moe.ouom.neriplayer.ui.screen.tab.settings.component.lyrics
 
+import moe.ouom.neriplayer.ui.component.overlay.DialogMessage
 import moe.ouom.neriplayer.ui.screen.tab.settings.component.AutoSettingSpecListItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -7,7 +8,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.launch
 import moe.ouom.neriplayer.common.R as CoreCommonR
@@ -16,15 +16,13 @@ import moe.ouom.neriplayer.data.settings.SettingsRepository
 import moe.ouom.neriplayer.ui.screen.tab.settings.miuix.MiuixSettingsDialog
 import moe.ouom.neriplayer.ui.screen.tab.settings.miuix.MiuixSettingsSwitch
 import moe.ouom.neriplayer.ui.screen.tab.settings.miuix.MiuixSettingsTextButton
+import moe.ouom.neriplayer.ui.util.rememberStorageSafeScope
 
 @Composable
 internal fun DynamicIslandLyricsSetting(
-    repository: SettingsRepository,
-    highlightTargetId: String? = null,
-    highlightPulse: Int = 0,
-    onHighlightFinished: (() -> Unit)? = null
+    repository: SettingsRepository
 ) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberStorageSafeScope()
     val setting = AutoSettingsSchema.lyrics.dynamicIslandLyricsEnabled
     val enabled by repository.dynamicIslandLyricsEnabledFlow.collectAsState(
         initial = setting.defaultValue
@@ -54,9 +52,6 @@ internal fun DynamicIslandLyricsSetting(
                 onCheckedChange = { requestEnabledState(it) }
             )
         },
-        highlightTargetId = highlightTargetId,
-        highlightPulse = highlightPulse,
-        onHighlightFinished = onHighlightFinished,
         onClick = { requestEnabledState(!enabled) }
     )
 
@@ -68,7 +63,7 @@ internal fun DynamicIslandLyricsSetting(
         onDismissRequest = { showDependencyDialog.value = false },
         title = { Text(stringResource(CoreCommonR.string.settings_dynamic_island_lyrics_dependency_title)) },
         text = {
-            Text(stringResource(CoreCommonR.string.settings_dynamic_island_lyrics_dependency_message))
+            DialogMessage(stringResource(CoreCommonR.string.settings_dynamic_island_lyrics_dependency_message))
         },
         confirmButton = {
             MiuixSettingsTextButton(

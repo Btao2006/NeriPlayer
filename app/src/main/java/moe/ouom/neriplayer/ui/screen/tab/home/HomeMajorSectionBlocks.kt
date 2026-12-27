@@ -79,6 +79,7 @@ internal class HomeMajorSectionEnv(
     val radarPlaylistListState: LazyListState,
     val loadingText: String,
     val registerKey: (String) -> String,
+    val arrangement: HomeArrangement = HomeArrangement.None,
     val onBiliMusicRankMore: () -> Unit = {},
     val onBiliMusicHotMore: () -> Unit = {},
     val onBiliMusicRankPlay: (List<BiliVideoItem>, Int) -> Unit = { _, _ -> },
@@ -89,7 +90,8 @@ internal class HomeMajorSectionEnv(
     /** 点击网易云歌曲小模块标题，进入该小模块的详情页。 */
     val onSongSectionMore: (NeteaseHomeSongSource) -> Unit = {},
     /** 点击网易云歌单小模块标题，进入该分类的更多歌单页。 */
-    val onPlaylistSectionMore: (NeteaseHomePlaylistSource) -> Unit = {}
+    val onPlaylistSectionMore: (NeteaseHomePlaylistSource) -> Unit = {},
+    val mods: HomeMods = HomeMods()
 )
 
 /**
@@ -97,7 +99,7 @@ internal class HomeMajorSectionEnv(
  */
 internal fun LazyGridScope.addHomeContinueBlock(env: HomeMajorSectionEnv) {
     if (!env.showContinue) return
-    item(
+    homeItem(
         key = env.registerKey(HomeScrollKeyContinueHeader),
         span = { GridItemSpan(maxLineSpan) },
         contentType = HomeContentTypeHeader
@@ -107,7 +109,7 @@ internal fun LazyGridScope.addHomeContinueBlock(env: HomeMajorSectionEnv) {
             title = stringResource(CoreCommonR.string.player_continue)
         )
     }
-    item(
+    homeItem(
         key = env.registerKey(HomeScrollKeyContinueContent),
         span = { GridItemSpan(maxLineSpan) },
         contentType = if (env.usageLoaded) HomeContentTypeContinue else HomeContentTypeLoading
@@ -131,7 +133,7 @@ internal fun LazyGridScope.addHomeContinueBlock(env: HomeMajorSectionEnv) {
  * 渲染 Bilibili 音乐大模块（版权音乐榜与音乐分区热门）。
  */
 internal fun LazyGridScope.addHomeBiliMusicBlock(env: HomeMajorSectionEnv) {
-    if (!env.showBiliMusic) return
+    if (!env.showBiliMusic || !env.showOnlineFeeds) return
     addBiliMusicRankSection(
         registerKey = env.registerKey,
         state = env.ui.biliMusicRank,
@@ -193,9 +195,14 @@ internal fun LazyGridScope.addHomeRadarBlock(env: HomeMajorSectionEnv) {
         order = env.ui.layout.radarOrder,
         hidden = env.ui.layout.radarHidden
     )
-    visibleIds.forEach { id ->
+    homeRadarRenderGroups(visibleIds).forEach { group ->
+        val id = group.first()
         if (id == HomeRadarSubSectionIds.RADAR_PLAYLISTS) {
             addHomeRadarPlaylistBlock(env)
+            return@forEach
+        }
+        if (id in HomeForYouSubSectionIds) {
+            addHomeForYouBlock(env, group)
             return@forEach
         }
         val source = HomeSectionIdMapping.radarSourceOf(id) ?: return@forEach
@@ -219,9 +226,50 @@ internal fun LazyGridScope.addHomeRadarBlock(env: HomeMajorSectionEnv) {
     }
 }
 
+/** 以卡片而不是歌曲列表呈现的雷达小模块 */
+internal val HomeForYouSubSectionIds = setOf(
+    HomeRadarSubSectionIds.DAILY_RECOMMEND,
+    HomeRadarSubSectionIds.PRIVATE_FM
+)
+
+/**
+ * 把雷达小模块切成渲染分组：相邻的卡片类小模块并成一组（平板上并排成一行），
+ * 其余各自一组。顺序完全沿用用户在设置里排的顺序。
+ */
+internal fun homeRadarRenderGroups(visibleIds: List<String>): List<List<String>> {
+    val groups = ArrayList<MutableList<String>>()
+    visibleIds.forEach { id ->
+        val last = groups.lastOrNull()
+        if (id in HomeForYouSubSectionIds && last != null && last.first() in HomeForYouSubSectionIds) {
+            last += id
+        } else {
+            groups += mutableListOf(id)
+        }
+    }
+    return groups
+}
+
+/** 渲染「每日推荐」「私人漫游」卡片；这两个来源都要登录，未登录时状态里没有它们，直接不渲染 */
+internal fun LazyGridScope.addHomeForYouBlock(env: HomeMajorSectionEnv, ids: List<String>) {
+    val sources = ids.mapNotNull { id ->
+        val source = HomeSectionIdMapping.radarSourceOf(id) ?: return@mapNotNull null
+        env.ui.radarSongSections.firstOrNull { it.source == source }
+            ?.takeUnless { it.section.hidden }
+            ?.source
+    }
+    if (sources.isEmpty()) return
+    homeItem(
+        key = env.registerKey(homeNeteaseSongSectionKey(group = "radar", source = sources.first()) + ":card"),
+        span = { GridItemSpan(maxLineSpan) },
+        contentType = HomeContentTypeForYouCards
+    ) {
+        HomeForYouCards(sources = sources, env = env)
+    }
+}
+
 internal fun LazyGridScope.addHomeRadarPlaylistBlock(env: HomeMajorSectionEnv) {
     val radarPlaylistState: HomeSectionState<PlaylistSummary> = env.ui.radarPlaylists
-    item(
+    homeItem(
         key = env.registerKey(HomeScrollKeyNeteaseRadarPlaylistsHeader),
         span = { GridItemSpan(maxLineSpan) },
         contentType = HomeContentTypeHeader
@@ -238,7 +286,7 @@ internal fun LazyGridScope.addHomeRadarPlaylistBlock(env: HomeMajorSectionEnv) {
         keyPrefix = HomeScrollKeyNeteaseRadarPlaylists,
         registerKey = env.registerKey
     ) {
-        item(
+        homeItem(
             key = env.registerKey(HomeScrollKeyNeteaseRadarPlaylistsContent),
             span = { GridItemSpan(maxLineSpan) },
             contentType = HomeContentTypeRadarPlaylists

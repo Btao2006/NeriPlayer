@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_app_update">Uygulama güncellemeleri</string>
+    <string name="settings_app_update_desc">Otomatik kontrol, kanallar ve fark güncellemeleri</string>
+    <string name="settings_app_update_check">Otomatik kontrol et</string>
+    <string name="settings_app_update_check_desc">Açılışta yeni sürümleri kontrol eder</string>
+    <string name="settings_app_update_channel">Güncelleme kanalı</string>
+    <string name="settings_app_update_channel_desc">Hangi derlemeleri alacağınız</string>
+    <string name="settings_app_update_delta">Fark güncellemeleri</string>
+    <string name="settings_app_update_delta_desc">Yalnızca değişen kısmı indirir</string>
+    <string name="settings_app_update_github_proxy">GitHub proxy\'si</string>
+    <string name="settings_app_update_github_proxy_desc">Güncelleme denetimi ve indirmeler üçüncü taraf proxy\'ler üzerinden yapılır. GitHub\'a ulaşamayan ağlar için</string>
+    <string name="settings_app_update_github_proxy_address">Proxy adresi</string>
+</resources>

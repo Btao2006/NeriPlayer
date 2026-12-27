@@ -23,17 +23,13 @@ package moe.ouom.neriplayer.ui.screen.tab.library
  * Created: 2025/8/8
  */
 
-import moe.ouom.neriplayer.ui.component.common.NeriSearchFieldGlass
-import moe.ouom.neriplayer.ui.theme.neriSearchFieldColors
-import moe.ouom.neriplayer.ui.theme.neriSearchFieldShape
+import moe.ouom.neriplayer.ui.component.common.NeriSearchField
 import moe.ouom.neriplayer.ui.component.common.CleanSegmentedTabs
 import moe.ouom.neriplayer.ui.theme.NeriDesign
-import androidx.compose.ui.graphics.Shape
 import moe.ouom.neriplayer.ui.theme.neriRoundedShape
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -46,10 +42,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.rounded.WatchLater
+import androidx.compose.material3.Badge
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import moe.ouom.neriplayer.ui.component.overlay.DropdownMenu
@@ -58,7 +53,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -66,7 +60,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -93,7 +86,6 @@ import moe.ouom.neriplayer.ui.viewmodel.tab.BiliPlaylist
 import moe.ouom.neriplayer.ui.viewmodel.tab.BiliPlaylistKind
 import moe.ouom.neriplayer.ui.viewmodel.tab.YouTubeMusicPlaylist
 import moe.ouom.neriplayer.ui.viewmodel.tab.favoriteId
-import moe.ouom.neriplayer.ui.haptic.HapticIconButton
 import moe.ouom.neriplayer.ui.haptic.HapticTextButton
 import moe.ouom.neriplayer.util.media.offlineCachedImageRequest
 import moe.ouom.neriplayer.R as AppR
@@ -105,10 +97,22 @@ import androidx.compose.material3.TabRowDefaults
 import androidx.compose.runtime.key
 import moe.ouom.neriplayer.ui.component.common.rememberTabReorderState
 import moe.ouom.neriplayer.ui.component.common.ReorderableTabSlot
+import moe.ouom.neriplayer.ui.util.rememberStorageSafeScope
+import moe.ouom.neriplayer.ui.screen.mod.ModMenuItems
+import moe.ouom.neriplayer.ui.screen.mod.place.modClickable
+import moe.ouom.neriplayer.ui.screen.mod.place.modSubject
+
+@Composable
+private fun LibraryTabText(tab: LibraryTab, badged: Boolean) = Row(verticalAlignment = Alignment.CenterVertically) {
+    libraryTabIcon(tab)?.let { Icon(it, contentDescription = null, Modifier.padding(end = 6.dp).size(18.dp)) }
+    Text(libraryTabLabel(tab))
+    if (badged) Badge(Modifier.padding(start = 4.dp).align(Alignment.Top))
+}
 
 /**
  * 媒体库顶部标签栏。长按标签可就地拖动排序，松手后通过 [onReorder] 保存新顺序，
  * 它返回 false（没保存成功）时标签栏退回 [tabs] 的顺序；
+ * [badged] 的标签右上角有个点，表示里面有新内容；
  * 选中状态按标签身份跟随，拖动中不会切走当前页。
  */
 @Composable
@@ -116,7 +120,8 @@ internal fun LibraryMainTabs(
     tabs: List<LibraryTab>,
     selectedTabIndex: Int,
     onTabSelected: (Int) -> Unit,
-    onReorder: suspend (List<LibraryTab>) -> Boolean = { true }
+    onReorder: suspend (List<LibraryTab>) -> Boolean = { true },
+    badged: (LibraryTab) -> Boolean = { false }
 ) {
     val reorder = rememberTabReorderState(
         source = tabs,
@@ -137,11 +142,13 @@ internal fun LibraryMainTabs(
     ) {
         if (NeriDesign.isClean) {
             CleanSegmentedTabs(
-                labels = shownTabs.map { stringResource(it.labelResId) },
+                labels = shownTabs.map { libraryTabLabel(it) },
                 selectedIndex = shownSelectedIndex,
                 onSelected = selectShownTab,
                 modifier = Modifier.weight(1f),
-                reorder = reorder
+                reorder = reorder,
+                icons = shownTabs.map { libraryTabIcon(it) },
+                badged = { badged(shownTabs[it]) }
             )
         } else AdvancedGlassSurface(
             role = AdvancedGlassRole.ScreenTopTab,
@@ -183,7 +190,7 @@ internal fun LibraryMainTabs(
                                 modifier = accessibilityModifier,
                                 selectedContentColor = MaterialTheme.colorScheme.primary,
                                 unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                text = { Text(stringResource(tab.labelResId)) }
+                                text = { LibraryTabText(tab, badged(tab)) }
                             )
                         }
                     }
@@ -210,7 +217,7 @@ internal fun YouTubeMusicPlaylistList(
     }
     val favoriteRepo = remember(context) { FavoritePlaylistRepository.getInstance(context) }
     val favorites by favoriteRepo.favorites.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
+    val scope = rememberStorageSafeScope()
     var menuPlaylist by remember { mutableStateOf<YouTubeMusicPlaylist?>(null) }
 
     fun copyToClipboard(label: String, text: String) {
@@ -397,10 +404,7 @@ internal fun YouTubeMusicPlaylistList(
                                         songs = emptyList()
                                     )
                                 }
-                                AppFeedback.show(
-                                    context = context,
-                                    message = toastMessage
-                                )
+                                AppFeedback.show(context = context, message = toastMessage)
                             }
                         }
                     )
@@ -420,6 +424,7 @@ internal fun YouTubeMusicPlaylistList(
                             }
                         )
                     }
+                    ModMenuItems(playlist.modSubject()) { menuPlaylist = null }
                 }
             }
         }
@@ -469,23 +474,14 @@ internal fun BiliPlaylistList(
         modifier = Modifier.fillMaxSize()
     ) {
         item(key = "bili_playlist_search") {
-            NeriSearchFieldGlass(
+            NeriSearchField(
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                placeholder = stringResource(CoreCommonR.string.library_bili_search_hint),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                shape = neriSearchFieldShape()
-            ) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text(stringResource(CoreCommonR.string.library_bili_search_hint)) },
-                singleLine = true,
-                shape = neriSearchFieldShape(),
-
-                colors = neriSearchFieldColors()
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
             )
-            }
         }
         if (showWatchLaterEntry && searchQuery.isBlank()) {
             item(key = "bili_watch_later_entry") {
@@ -582,7 +578,7 @@ internal fun BiliPlaylistList(
                     .padding(horizontal = 8.dp, vertical = 4.dp)
                     .animateItem()
                     .clip(cardShape)
-                    .clickable { onClick(pl) }
+                    .modClickable({ pl.modSubject() }) { onClick(pl) }
             ) {
                 ListItem(
                     headlineContent = { Text(pl.title) },

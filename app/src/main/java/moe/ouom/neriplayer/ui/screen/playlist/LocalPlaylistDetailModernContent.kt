@@ -23,32 +23,27 @@ package moe.ouom.neriplayer.ui.screen.playlist
  * Updated: 2026/3/23
  */
 
+import moe.ouom.neriplayer.common.logging.logFailure
+import moe.ouom.neriplayer.ui.component.overlay.DialogMessage
+import moe.ouom.neriplayer.ui.screen.playlist.detail.PlaylistToolActions
 import moe.ouom.neriplayer.ui.screen.playlist.history.LocalPlaylistHistorySheet
 import moe.ouom.neriplayer.data.playlist.history.withLocalPlaylistHistoryAction
 import moe.ouom.neriplayer.data.playlist.history.LocalPlaylistHistoryAction
 import moe.ouom.neriplayer.data.model.playlist.LocalPlaylistSortOrder
 import moe.ouom.neriplayer.ui.screen.playlist.sort.LocalPlaylistSortSheet
-import moe.ouom.neriplayer.ui.screen.playlist.sort.LocalPlaylistSortStatusChip
-import moe.ouom.neriplayer.ui.screen.playlist.sort.directionLabelRes
+import moe.ouom.neriplayer.ui.screen.playlist.sort.PlaylistSortablePlaybackBar
 import moe.ouom.neriplayer.ui.screen.playlist.sort.labelRes
 import moe.ouom.neriplayer.ui.screen.playlist.sort.localPlaylistSortHint
+import moe.ouom.neriplayer.ui.component.common.LazyListItemKeys
 import moe.ouom.neriplayer.ui.component.playlist.NeteaseRemotePlaylistPickerDialog
 import moe.ouom.neriplayer.data.identity.identity
 import moe.ouom.neriplayer.data.identity.stableKey
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -58,7 +53,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreVert
@@ -66,17 +60,15 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Sync
 import moe.ouom.neriplayer.ui.component.overlay.DensityScaledAlertDialog as AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
+import moe.ouom.neriplayer.ui.component.control.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import moe.ouom.neriplayer.ui.component.overlay.DropdownMenu
 import moe.ouom.neriplayer.ui.component.overlay.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
+import moe.ouom.neriplayer.ui.component.control.IconButton
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
@@ -92,9 +84,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -117,22 +107,25 @@ import moe.ouom.neriplayer.data.local.media.isLocalSong
 import moe.ouom.neriplayer.ui.component.download.BatchDownloadManagerSheet
 import moe.ouom.neriplayer.ui.component.download.DownloadedSongDeleteProgressCard
 import moe.ouom.neriplayer.ui.component.download.isDownloadedSongDeletionRunning
+import moe.ouom.neriplayer.ui.component.download.rememberSongDownloaded
+import moe.ouom.neriplayer.ui.component.download.startMissingSongDownloads
 import moe.ouom.neriplayer.ui.component.download.shouldShowDownloadedSongDeleteProgress
 import moe.ouom.neriplayer.ui.component.playlist.PlaylistExportSheet
 import moe.ouom.neriplayer.ui.component.playlist.PlaylistSelectionActions
-import moe.ouom.neriplayer.ui.screen.playlist.curation.LocalCurationEntryAction
-import moe.ouom.neriplayer.ui.screen.playlist.curation.LocalCurationSheet
+import moe.ouom.neriplayer.ui.screen.playlist.completion.PlaylistCurationSheet
+import moe.ouom.neriplayer.ui.screen.playlist.completion.PlaylistCurationSongs
 import moe.ouom.neriplayer.platform.youtube.settings.YouTubeContentSettings
 import moe.ouom.neriplayer.platform.youtube.settings.visiblePlaylistSongs
 import moe.ouom.neriplayer.ui.screen.playlist.insert.PlaylistInsertDialog
 import moe.ouom.neriplayer.ui.screen.playlist.insert.PlaylistInsertPreview
 import moe.ouom.neriplayer.ui.screen.playlist.insert.isPlaylistInsertPreviewCurrent
+import moe.ouom.neriplayer.ui.screen.playlist.reorder.LocalPlaylistDragHandle
 import moe.ouom.neriplayer.ui.screen.playlist.reorder.LocalPlaylistReorderableItem
-import moe.ouom.neriplayer.ui.screen.playlist.reorder.localPlaylistDetectReorder
 import moe.ouom.neriplayer.ui.screen.playlist.reorder.localPlaylistReorderable
 import moe.ouom.neriplayer.ui.component.playlist.showPlaylistBatchExportAddedResult
 import moe.ouom.neriplayer.ui.component.playlist.showPlaylistBatchExportCreatedResult
 import moe.ouom.neriplayer.ui.component.playlist.showPlaylistDeleteResultGlobally
+import moe.ouom.neriplayer.ui.component.playlist.showPlaylistSongDeleteResult
 import moe.ouom.neriplayer.ui.component.local.LocalSongDetailsDialog
 import moe.ouom.neriplayer.ui.component.local.LocalSongSyncConfirmDialog
 import moe.ouom.neriplayer.data.local.playlist.system.FavoritesPlaylist
@@ -142,12 +135,15 @@ import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.model.SongIdentity
 import moe.ouom.neriplayer.ui.haptic.HapticIconButton
 import moe.ouom.neriplayer.ui.haptic.HapticTextButton
+import moe.ouom.neriplayer.ui.screen.mod.ModMenuItems
+import moe.ouom.neriplayer.ui.theme.NeriMotion.spring
 import moe.ouom.neriplayer.util.format.formatPlayCount
 import moe.ouom.neriplayer.ui.screen.playlist.detail.PlaylistModernDetailFrame
 import moe.ouom.neriplayer.ui.screen.playlist.detail.PlaylistModernDetailHeader
 import moe.ouom.neriplayer.ui.screen.playlist.detail.PlaylistModernDetailSearch
 import moe.ouom.neriplayer.ui.screen.playlist.detail.PlaylistModernSongRow
 import moe.ouom.neriplayer.R as AppR
+import moe.ouom.neriplayer.ui.screen.mod.place.modSubject
 
 
 @Composable
@@ -161,6 +157,9 @@ internal fun LocalPlaylistDetailModernContent(
 ) {
     with(contentScope) {
         val currentContentScope by rememberUpdatedState(contentScope)
+        val songKeys = remember(displayedSongs) {
+            LazyListItemKeys<SongItem, String> { _, song -> song.stableKey() }
+        }
         SideEffect {
             reorderState.updatePresentedOrder { key ->
                 val songIndex = displayedSongs.indexOfFirst { it.stableKey() == key }
@@ -179,7 +178,6 @@ internal fun LocalPlaylistDetailModernContent(
         var showSortSheet by remember(playlistId) { mutableStateOf(false) }
         var showHistorySheet by remember(playlistId) { mutableStateOf(false) }
         val sortFieldLabel = stringResource(sort.order.field.labelRes())
-        val sortDirectionLabel = stringResource(sort.order.field.directionLabelRes(sort.order.descending))
         // 排序视图下多选没有拖动手柄，进入多选时说明原因
         LaunchedEffect(selectionMode) {
             if (selectionMode && sort.canOrganize && !sort.order.isCustomOrder) {
@@ -188,7 +186,7 @@ internal fun LocalPlaylistDetailModernContent(
                 )
             }
         }
-        val curatableTabSongs = remember(tabSongs) { tabSongs.filter { it.isLocalSong() } }
+        val canCurateTab = remember(tabSongs) { !PlaylistCurationSongs(tabSongs).isEmpty }
         val selectedDownloadableSongs = remember(selectedSongsForAction) {
             playlistDownloadCandidates(selectedSongsForAction)
         }
@@ -291,7 +289,8 @@ internal fun LocalPlaylistDetailModernContent(
                 ),
                 offlineMode = offlineMode,
                 hasCustomBackground = hasCustomBackground,
-                metaItems = localPlaylistHeroMeta(totalDurationText, tabSongs.size, playCountText)
+                metaItems = localPlaylistHeroMeta(totalDurationText, tabSongs.size, playCountText),
+                subject = playlist.modSubject(headerDisplayName)
             ),
             search = PlaylistModernDetailSearch(
                 visible = showSearch,
@@ -325,36 +324,7 @@ internal fun LocalPlaylistDetailModernContent(
             } else null,
             listModifier = Modifier.localPlaylistReorderable(reorderState),
             normalActions = { playlistTopBarContentColor ->
-                if (hasDownloadManagerEntry) {
-                    HapticIconButton(
-                        onClick = { showDownloadManager = true }
-                    ) {
-                        Icon(
-                            Icons.Outlined.Download,
-                            contentDescription = stringResource(CoreCommonR.string.cd_download_manager),
-                            tint = playlistTopBarContentColor
-                        )
-                    }
-                }
-
-                if (
-                    isLocalFilesPlaylist &&
-                    selectedLocalFilesTab == LocalFilesSongTab.MANUALLY_ADDED
-                ) {
-                    HapticIconButton(onClick = {
-                        showLocalScanModeDialog = true
-                    }, enabled = !scanPreviewState.isScanning) {
-                        Icon(
-                            Icons.Outlined.LibraryMusic,
-                            contentDescription = stringResource(CoreCommonR.string.download_scan_local)
-                        )
-                    }
-                }
-                if (curatableTabSongs.isNotEmpty()) {
-                    LocalCurationEntryAction(
-                        onClick = { curationSongs = curatableTabSongs }
-                    )
-                }
+                PlaylistToolActions(tabSongs, playlistTopBarContentColor, hasDownloadManagerEntry) { showDownloadManager = true }
                 if (isFavorites) {
                     HapticIconButton(
                         onClick = { requestNeteaseSync() },
@@ -397,7 +367,7 @@ internal fun LocalPlaylistDetailModernContent(
                 }
             },
             selectionActions = {
-                val displayedSongKeys = displayedSongs.map { it.stableKey() }.toSet()
+                val displayedSongKeys = remember(displayedSongs) { displayedSongs.mapTo(HashSet()) { it.stableKey() } }
                 val allSelected = areDisplayedSongKeysSelected(
                     selectedKeys = selectedKeysState.value,
                     displayedKeys = displayedSongKeys
@@ -407,12 +377,8 @@ internal fun LocalPlaylistDetailModernContent(
                         onClick = {
                             val selectedSongs = selectedDownloadableSongs
                             if (selectedSongs.isNotEmpty()) {
-                                showDownloadManager = true
+                                showDownloadManager = startMissingSongDownloads(context, selectedSongs)
                                 exitSelectionMode()
-                                GlobalDownloadManager.startBatchDownload(
-                                    context,
-                                    selectedSongs
-                                )
                             }
                         },
                         enabled = !insertInProgress
@@ -431,9 +397,7 @@ internal fun LocalPlaylistDetailModernContent(
                     },
                     enabled = selectedKeysState.value.isNotEmpty() &&
                             !insertInProgress &&
-                            !(isLocalFilesPlaylist &&
-                                    selectedLocalFilesTab == LocalFilesSongTab.DOWNLOADED &&
-                                    deletionInProgress)
+                            !(isLocalFilesPlaylist && deletionInProgress)
                 ) {
                     Icon(
                         Icons.Filled.Delete,
@@ -448,8 +412,8 @@ internal fun LocalPlaylistDetailModernContent(
                             displayedKeys = displayedSongKeys
                         )
                     },
-                    canExport = selectedKeysState.value.isNotEmpty(),
-                    onExport = { showExportSheet = true },
+                    canExport = selectedKeysState.value.isNotEmpty(), onExport = { showExportSheet = true },
+                    selectedSongs = { selectedSongsForAction },
                     canSync = selectedKeysState.value.isNotEmpty() && !syncInProgress,
                     onSync = { openNeteaseRemotePlaylistPicker() },
                     canInsert = canReorderCurrentSongs &&
@@ -460,10 +424,10 @@ internal fun LocalPlaylistDetailModernContent(
                     } else {
                         null
                     },
-                    canCurateLocalAssets = selectedSongsForAction.any { it.isLocalSong() },
-                    onCurateLocalAssets = if (curatableTabSongs.isNotEmpty()) {
+                    canCurate = !PlaylistCurationSongs(selectedSongsForAction).isEmpty,
+                    onCurate = if (canCurateTab) {
                         {
-                            curationSongs = selectedSongsForAction.filter { it.isLocalSong() }
+                            curationSongs = selectedSongsForAction
                             exitSelectionMode()
                         }
                     } else {
@@ -492,20 +456,12 @@ internal fun LocalPlaylistDetailModernContent(
                 }
             },
             playbackActions = {
-                Column {
-                    if (isLocalFilesPlaylist) {
-                        PlaylistSourceTabs(
-                            labels = listOf(
-                                stringResource(CoreCommonR.string.local_files_manual_added),
-                                stringResource(CoreCommonR.string.local_files_downloaded)
-                            ),
-                            selectedIndex = selectedLocalFilesTab.ordinal,
-                            onSelected = { index ->
-                                selectedLocalFilesTabIndex = LocalFilesSongTab.entries[index].ordinal
-                                if (selectionMode) exitSelectionMode()
-                            }
-                        )
-                    }
+                PlaylistSortablePlaybackBar(
+                    order = sort.order,
+                    defaultOrder = LocalPlaylistSortOrder.Default,
+                    onOpenSheet = { showSortSheet = true },
+                    onReset = { sort.onOrderChange(LocalPlaylistSortOrder.Default) }
+                ) { sortAction ->
                     LocalPlaylistPlaybackActions(
                         songCount = tabSongs.size,
                         shuffleEnabled = shuffleEnabled,
@@ -525,27 +481,9 @@ internal fun LocalPlaylistDetailModernContent(
                             selectedKeysState.value = emptySet()
                             selectionMode = true
                         },
-                        sortAction = PlaylistSortAction(
-                            contentDescription = stringResource(
-                                AppR.string.playlist_sort_content_description,
-                                stringResource(AppR.string.playlist_sort_chip_label, sortFieldLabel, sortDirectionLabel)
-                            ),
-                            active = sort.order != LocalPlaylistSortOrder.Default,
-                            onClick = { showSortSheet = true }
-                        ),
+                        sortAction = sortAction,
                         onOpenHistory = { showHistorySheet = true }
                     )
-                    AnimatedVisibility(
-                        visible = sort.order != LocalPlaylistSortOrder.Default,
-                        enter = fadeIn(tween(160)) + expandVertically(tween(200)),
-                        exit = fadeOut(tween(120)) + shrinkVertically(tween(180))
-                    ) {
-                        LocalPlaylistSortStatusChip(
-                            order = sort.order,
-                            onClick = { showSortSheet = true },
-                            onReset = { sort.onOrderChange(LocalPlaylistSortOrder.Default) }
-                        )
-                    }
                 }
             },
             content = {
@@ -568,10 +506,10 @@ internal fun LocalPlaylistDetailModernContent(
                 // 列表
                 itemsIndexed(
                     items = displayedSongs,
-                    key = { _, song -> song.stableKey() },
+                    key = songKeys,
                     contentType = { _, _ -> "local_playlist_song" }
                 ) { revIndex, song ->
-                    val songKey = remember(song) { song.stableKey() }
+                    val songKey = songKeys(revIndex, song)
                     LocalPlaylistReorderableItem(
                         state = reorderState,
                         key = songKey,
@@ -596,10 +534,8 @@ internal fun LocalPlaylistDetailModernContent(
                             selected = songKey in selectedKeysState.value,
                             current = currentSongLookup.contains(song),
                             playing = isPlaying,
-                            downloaded = remember(song, downloadedSongKeys, downloadPresenceVersion) {
-                                songKey in downloadedSongKeys ||
-                                    GlobalDownloadManager.findDownloadedSongCached(song) != null
-                            },
+                            downloaded = songKey in downloadedSongKeys ||
+                                rememberSongDownloaded(song, downloadPresenceVersion),
                             downloadPresenceVersion = downloadPresenceVersion,
                             isDragging = isDragging,
                             sortHint = sortHint,
@@ -690,8 +626,7 @@ internal fun LocalPlaylistDetailModernContent(
                                                     )
                                                 },
                                                 onClick = {
-                                                    showMoreMenu =
-                                                        false
+                                                    showMoreMenu = false
                                                     scope.launch {
                                                         val shared =
                                                             runCatching {
@@ -699,7 +634,7 @@ internal fun LocalPlaylistDetailModernContent(
                                                                     context,
                                                                     song
                                                                 )
-                                                            }.getOrElse { false }
+                                                            }.logFailure("SongShare") { "Share local song failed: songId=${song.id}" }.getOrElse { false }
                                                         if (!shared) {
                                                             snackbarHostState.showNeriSnackbar(
                                                                 composeResources.getString(
@@ -795,9 +730,7 @@ internal fun LocalPlaylistDetailModernContent(
                                                 val songInfo =
                                                     "${song.displayName()}-${song.displayArtist()}"
                                                 scope.launch {
-                                                    copyText(
-                                                        songInfo
-                                                    )
+                                                    copyText(songInfo)
                                                     snackbarHostState.showNeriSnackbar(
                                                         composeResources.getString(
                                                             CoreCommonR.string.toast_copied
@@ -807,27 +740,11 @@ internal fun LocalPlaylistDetailModernContent(
                                                 showMoreMenu = false
                                             }
                                         )
+                                        ModMenuItems(song) { showMoreMenu = false }
                                     }
                                 }
                             } else if (canReorderCurrentSongs) {
-                                Box(
-                                    modifier = Modifier
-                                        .then(if (insertInProgress) {
-                                            Modifier
-                                        } else {
-                                            Modifier.localPlaylistDetectReorder(reorderState, songKey)
-                                        })
-                                        .padding(8.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.DragHandle,
-                                        contentDescription = stringResource(
-                                            CoreCommonR.string.common_drag_handle
-                                        ),
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
+                                LocalPlaylistDragHandle(reorderState, songKey, enabled = !insertInProgress)
                             } else {
                                 Spacer(Modifier.size(40.dp))
                             }
@@ -855,7 +772,7 @@ internal fun LocalPlaylistDetailModernContent(
                     AlertDialog(
                         onDismissRequest = { showDeletePlaylistConfirm = false },
                         title = { Text(stringResource(CoreCommonR.string.local_playlist_delete)) },
-                        text = { Text(stringResource(CoreCommonR.string.local_playlist_delete_confirm)) },
+                        text = { DialogMessage(stringResource(CoreCommonR.string.local_playlist_delete_confirm)) },
                         confirmButton = {
                             HapticTextButton(onClick = {
                                 showDeletePlaylistConfirm = false
@@ -882,29 +799,28 @@ internal fun LocalPlaylistDetailModernContent(
                 // 多选删除确认
                 if (showDeleteMultiConfirm) {
                     val count = selectedKeysState.value.size
-                    val deletesDownloadedSongs = isLocalFilesPlaylist &&
-                            selectedLocalFilesTab == LocalFilesSongTab.DOWNLOADED
+                    val deletesDownloadedSongs = isLocalFilesPlaylist
+                    val importedSongsToRemove = if (deletesDownloadedSongs) {
+                        selectedSongsForAction.filterNot { it.stableKey() in downloadedSongKeys }
+                    } else {
+                        emptyList()
+                    }
+                    val onlyLeavesLibrary = count > 0 && importedSongsToRemove.size == count
                     AlertDialog(
                         onDismissRequest = { showDeleteMultiConfirm = false },
                         title = {
                             Text(
-                                stringResource(
-                                    if (deletesDownloadedSongs) {
-                                        CoreCommonR.string.local_files_delete_downloaded_title
-                                    } else {
-                                        CoreCommonR.string.local_playlist_delete_songs
-                                    }
-                                )
+                                if (deletesDownloadedSongs) {
+                                    deleteDownloadedSongsTitle(onlyLeavesLibrary)
+                                } else {
+                                    stringResource(CoreCommonR.string.local_playlist_delete_songs)
+                                }
                             )
                         },
                         text = {
-                            Text(
+                            DialogMessage(
                                 if (deletesDownloadedSongs) {
-                                    pluralStringResource(
-                                        CoreCommonR.plurals.local_files_delete_downloaded_confirm,
-                                        count,
-                                        count
-                                    )
+                                    deleteDownloadedSongsMessage(count - importedSongsToRemove.size, importedSongsToRemove.size)
                                 } else {
                                     pluralStringResource(
                                         AppR.plurals.local_playlist_delete_songs_confirm,
@@ -923,6 +839,12 @@ internal fun LocalPlaylistDetailModernContent(
                                         deletingSongCount = songsToDelete.size
                                         showDeleteMultiConfirm = false
                                         exitSelectionMode()
+                                        if (importedSongsToRemove.isNotEmpty()) {
+                                            vm.removeSongs(importedSongsToRemove) { result ->
+                                                scope.showPlaylistSongDeleteResult(context, snackbarHostState, repo, result)
+                                            }
+                                        }
+                                        if (songsToDelete.isEmpty()) return@HapticTextButton
                                         vm.deleteDownloadedSongs(songsToDelete) { result ->
                                             deletingSongCount = 0
                                             scope.launch {
@@ -968,7 +890,8 @@ internal fun LocalPlaylistDetailModernContent(
                                     val removeAll = localSongs.isNotEmpty() &&
                                             selectedKeys.size == localSongs.size &&
                                             localSongs.all { it.stableKey() in selectedKeys }
-                                    var songsToRemove = emptyList<SongItem>()
+                                    // 全选时也只删看到的这些，后台刚加进来的歌不能跟着删掉
+                                    var songsToRemove = previousSongs
                                     val expectedSongs = if (removeAll) {
                                         emptyList()
                                     } else {
@@ -987,21 +910,16 @@ internal fun LocalPlaylistDetailModernContent(
                                     showDeleteMultiConfirm = false
                                     exitSelectionMode()
 
-                                    if (removeAll) {
-                                        vm.clearSongs { result ->
-                                            handleLocalSongDeleteResult(previousSongs, result)
-                                        }
-                                    } else {
-                                        vm.removeSongs(songsToRemove) { result ->
-                                            handleLocalSongDeleteResult(previousSongs, result)
-                                        }
+                                    vm.removeSongs(songsToRemove) { result ->
+                                        handleLocalSongDeleteResult(previousSongs, result)
                                     }
                                 }) {
                                 Text(
-                                    stringResource(
-                                        CoreCommonR.string.local_playlist_delete_count,
-                                        count
-                                    )
+                                    if (onlyLeavesLibrary) {
+                                        stringResource(AppR.string.local_library_remove_action)
+                                    } else {
+                                        stringResource(CoreCommonR.string.local_playlist_delete_count, count)
+                                    }
                                 )
                             }
                         },
@@ -1014,7 +932,7 @@ internal fun LocalPlaylistDetailModernContent(
                 }
 
                 curationSongs?.let { songs ->
-                    LocalCurationSheet(
+                    PlaylistCurationSheet(
                         songs = songs,
                         onDismissRequest = { curationSongs = null }
                     )
@@ -1173,7 +1091,7 @@ internal fun LocalPlaylistDetailModernContent(
                             )
                         },
                         text = {
-                            Text(
+                            DialogMessage(
                                 "${
                                     pluralStringResource(
                                         AppR.plurals.local_playlist_sync_netease_partial_confirm_unsupported,
@@ -1233,7 +1151,7 @@ internal fun LocalPlaylistDetailModernContent(
                     AlertDialog(
                         onDismissRequest = { showNeteaseSyncConfirm = false },
                         title = { Text(stringResource(CoreCommonR.string.local_playlist_sync_netease_confirm_title)) },
-                        text = { Text(stringResource(CoreCommonR.string.local_playlist_sync_netease_confirm_message)) },
+                        text = { DialogMessage(stringResource(CoreCommonR.string.local_playlist_sync_netease_confirm_message)) },
                         confirmButton = {
                             HapticTextButton(
                                 onClick = {

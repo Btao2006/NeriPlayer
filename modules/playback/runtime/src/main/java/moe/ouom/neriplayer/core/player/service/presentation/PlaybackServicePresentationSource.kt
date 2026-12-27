@@ -5,6 +5,7 @@ import moe.ouom.neriplayer.data.sync.mapping.toSongItem
 
 import android.content.Context
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emptyFlow
 import moe.ouom.neriplayer.data.model.settings.lyrics.BluetoothMetadataMode
 import moe.ouom.neriplayer.core.player.host.PlayerDependencies
@@ -57,6 +58,7 @@ internal data class PlaybackServiceMetadataInputs(
      * 车机这边是否显示翻译由这个开关决定。
      */
     val bluetoothTranslationEnabled: Boolean = false,
+    val bluetoothOutputConnected: Boolean = false,
 )
 
 internal data class PlaybackServiceTimerInputs(
@@ -64,10 +66,14 @@ internal data class PlaybackServiceTimerInputs(
     val remaining: String,
 )
 
+/** 随机和循环的当前取值，[repeatMode] 取播放器的循环模式 */
+internal data class PlaybackServiceModes(val shuffleEnabled: Boolean, val repeatMode: Int)
+
 internal interface PlaybackServicePresentationSource {
     fun playback(): PlaybackServicePlaybackSnapshot
     fun metadata(): PlaybackServiceMetadataInputs
     fun bluetoothMetadataModes(): Flow<BluetoothMetadataMode> = emptyFlow()
+    fun playbackModes(): Flow<PlaybackServiceModes> = emptyFlow()
     fun timer(): PlaybackServiceTimerInputs
     fun favoriteSongKeys(): Set<String>
     fun localPlaylistsReady(): Boolean
@@ -80,6 +86,7 @@ internal class AndroidPlaybackServicePresentationSource(
     private val context: Context,
     private val playerHost: PlaybackServicePlayerHost = PlayerManagerPlaybackServiceHostPort,
 ) : PlaybackServicePresentationSource {
+    private val favoriteKeyIndex = FavoriteSongKeyIndex()
     private var cachedColorOsTimeline: ColorOsLyricTimeline? = null
     private var cachedColorOsIdentity: Triple<String?, String, String>? = null
     private var cachedColorOsLyricInfo: String? = null
@@ -106,6 +113,9 @@ internal class AndroidPlaybackServicePresentationSource(
     override fun bluetoothMetadataModes(): Flow<BluetoothMetadataMode> =
         PlayerDependencies.repositories.settingsRepo.bluetoothMetadataModeFlow
 
+    override fun playbackModes(): Flow<PlaybackServiceModes> =
+        combine(playerHost.shuffleModeFlow, playerHost.repeatModeFlow, ::PlaybackServiceModes)
+
     override fun metadata(): PlaybackServiceMetadataInputs = PlaybackServiceMetadataInputs(
         payload = playerHost.externalBluetoothLyricPayloadFlow.value,
         audioDeviceType = playerHost.currentAudioDeviceFlow.value?.type,
@@ -114,6 +124,7 @@ internal class AndroidPlaybackServicePresentationSource(
         colorOsLyricsEnabled = playerHost.colorOsLockscreenLyricsEnabledFlow.value,
         colorOsLyricInfo = currentColorOsLyricInfo(),
         bluetoothTranslationEnabled = playerHost.externalBluetoothTranslationEnabled,
+        bluetoothOutputConnected = playerHost.bluetoothOutputConnectedFlow.value,
     )
 
     private fun currentColorOsLyricInfo(): String? {
@@ -136,12 +147,7 @@ internal class AndroidPlaybackServicePresentationSource(
 
     override fun favoriteSongKeys(): Set<String> {
         if (!playerHost.localPlaylistsReady) return emptySet()
-        return buildSet {
-            favoritePlaylistSongs().forEach { song ->
-                add(song.stableKey())
-                FavoritesPlaylist.toSyncableSongOrNull(song)?.let { add(it.stableKey()) }
-            }
-        }
+        return favoriteKeyIndex.update(favoritePlaylistSongs())
     }
 
     override fun localPlaylistsReady(): Boolean = playerHost.localPlaylistsReady

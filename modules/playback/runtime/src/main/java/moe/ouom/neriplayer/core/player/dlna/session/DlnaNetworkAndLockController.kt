@@ -9,7 +9,9 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
+import moe.ouom.neriplayer.lanltw.session.lanWifiLockMode
 import moe.ouom.neriplayer.common.logging.NPLogger
+import moe.ouom.neriplayer.common.logging.logFallback
 import moe.ouom.neriplayer.core.player.dlna.server.DlnaLanAddressResolver
 import java.net.Inet4Address
 import java.net.InetAddress
@@ -34,10 +36,12 @@ internal class DlnaNetworkAndLockController(
     }
 
     private val appContext = context.applicationContext ?: context
-    private val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-    private val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
-    private val connectivityManager =
-        appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    private val wifiManager = service(Context.WIFI_SERVICE) as? WifiManager
+    private val powerManager = service(Context.POWER_SERVICE) as? PowerManager
+    private val connectivityManager = service(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+
+    private fun service(name: String): Any? = runCatching { appContext.getSystemService(name) }
+        .logFallback(TAG) { "cast service unavailable: $name" }.getOrNull()
 
     private var multicastLock: WifiManager.MulticastLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -56,7 +60,7 @@ internal class DlnaNetworkAndLockController(
                 lock.acquire()
             }
         }.onFailure { err ->
-            NPLogger.w(TAG, "Failed to acquire MulticastLock: ${err.message}")
+            NPLogger.w(TAG, "Failed to acquire MulticastLock", err)
         }
     }
 
@@ -65,7 +69,7 @@ internal class DlnaNetworkAndLockController(
         runCatching {
             multicastLock?.let { if (it.isHeld) it.release() }
         }.onFailure { err ->
-            NPLogger.w(TAG, "Failed to release MulticastLock: ${err.message}")
+            NPLogger.w(TAG, "Failed to release MulticastLock", err)
         }
     }
 
@@ -73,13 +77,7 @@ internal class DlnaNetworkAndLockController(
     fun acquireCastLocks(forceRenew: Boolean = false) {
         runCatching {
             val wLock = wifiLock ?: wifiManager?.let { manager ->
-                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                } else {
-                    @Suppress("DEPRECATION")
-                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
-                }
-                manager.createWifiLock(mode, "NeriPlayer:DlnaCast").apply {
+                manager.createWifiLock(lanWifiLockMode(Build.VERSION.SDK_INT), "NeriPlayer:DlnaCast").apply {
                     setReferenceCounted(false)
                 }
             }?.also { wifiLock = it }
@@ -87,7 +85,7 @@ internal class DlnaNetworkAndLockController(
                 wLock.acquire()
             }
         }.onFailure { err ->
-            NPLogger.w(TAG, "Failed to acquire WifiLock: ${err.message}")
+            NPLogger.w(TAG, "Failed to acquire WifiLock", err)
         }
 
         runCatching {
@@ -112,7 +110,7 @@ internal class DlnaNetworkAndLockController(
                 }
             }
         }.onFailure { err ->
-            NPLogger.w(TAG, "Failed to acquire WakeLock: ${err.message}")
+            NPLogger.w(TAG, "Failed to acquire WakeLock", err)
         }
     }
 
@@ -122,12 +120,12 @@ internal class DlnaNetworkAndLockController(
         runCatching {
             wifiLock?.let { if (it.isHeld) it.release() }
         }.onFailure { err ->
-            NPLogger.w(TAG, "Failed to release WifiLock: ${err.message}")
+            NPLogger.w(TAG, "Failed to release WifiLock", err)
         }
         runCatching {
             wakeLock?.let { if (it.isHeld) it.release() }
         }.onFailure { err ->
-            NPLogger.w(TAG, "Failed to release WakeLock: ${err.message}")
+            NPLogger.w(TAG, "Failed to release WakeLock", err)
         }
     }
 
@@ -147,6 +145,7 @@ internal class DlnaNetworkAndLockController(
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     val becameAvailable = synchronized(this@DlnaNetworkAndLockController) {
+                        if (networkCallback !== this) return
                         val wasEmpty = activeLanNetworks.isEmpty()
                         activeLanNetworks.add(network)
                         wasEmpty
@@ -158,7 +157,7 @@ internal class DlnaNetworkAndLockController(
 
                 override fun onLost(network: Network) {
                     val allLost = synchronized(this@DlnaNetworkAndLockController) {
-                        activeLanNetworks.remove(network)
+                        if (networkCallback !== this || !activeLanNetworks.remove(network)) return
                         activeLanNetworks.isEmpty()
                     }
                     onLanNetworkLost(if (allLost) null else network)
@@ -168,7 +167,8 @@ internal class DlnaNetworkAndLockController(
             cm.registerNetworkCallback(request, cb)
         }.onFailure { err ->
             networkCallback = null
-            NPLogger.w(TAG, "Failed to register NetworkCallback: ${err.message}")
+            activeLanNetworks.clear()
+            NPLogger.w(TAG, "Failed to register NetworkCallback", err)
         }
     }
 
@@ -250,6 +250,7 @@ internal class DlnaNetworkAndLockController(
 
             override fun createSocket(): Socket =
                 runCatching { resolveFactory().createSocket() }
+                    .logFallback(TAG) { "LAN bound socket unavailable, use default network" }
                     .getOrElse { getDefault().createSocket() }
 
             override fun createSocket(host: String?, port: Int): Socket =

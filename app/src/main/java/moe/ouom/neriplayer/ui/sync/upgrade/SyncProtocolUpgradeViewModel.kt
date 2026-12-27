@@ -3,9 +3,11 @@ package moe.ouom.neriplayer.ui.sync.upgrade
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.annotation.StringRes
+import java.io.EOFException
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.ProtocolException
 import java.net.SocketException
-import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 import kotlinx.coroutines.CancellationException
@@ -21,11 +23,16 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlin.coroutines.coroutineContext
+import moe.ouom.neriplayer.data.sync.archive.budget.SyncArchiveCapacityException
 import moe.ouom.neriplayer.data.sync.runtime.SyncProtocolUpgradeChallenge
 import moe.ouom.neriplayer.data.sync.runtime.SyncProtocolUpgradeRequiredException
 import moe.ouom.neriplayer.data.model.sync.SyncResult
+import moe.ouom.neriplayer.data.model.sync.SyncResultMessage
+import moe.ouom.neriplayer.data.sync.github.GitHubSyncInProgressException
+import moe.ouom.neriplayer.data.sync.webdav.WebDavSyncInProgressException
 import moe.ouom.neriplayer.api.sync.github.GitHubApiException
 import moe.ouom.neriplayer.api.sync.github.GitHubContentConflictException
+import moe.ouom.neriplayer.api.sync.github.GitHubRateLimitException
 import moe.ouom.neriplayer.api.sync.github.TokenExpiredException
 import moe.ouom.neriplayer.api.sync.webdav.WebDavAccessDeniedException
 import moe.ouom.neriplayer.api.sync.webdav.WebDavApiException
@@ -56,7 +63,9 @@ internal data class SyncProtocolUpgradeUiState(
     val isSyncing: Boolean = false,
     val syncResult: SyncResult? = null,
     val hasError: Boolean = false,
-    val errorDetail: SyncProtocolUpgradeError? = null
+    val errorDetail: SyncProtocolUpgradeError? = null,
+    /** 说不清原因的失败只显示异常类型，不带可能含有地址和账号的正文 */
+    val unknownErrorType: String? = null
 ) {
     val targetId: String?
         get() = challenge?.targetId ?: startupTargetId
@@ -72,7 +81,18 @@ internal data class SyncProtocolUpgradeUiState(
         }
         return copy(approved = false, hasError = false, errorDetail = null)
     }
+
+    /** 用户反馈失败时截图里要能看出线索 */
+    val failureCode: String?
+        get() = errorDetail?.httpStatus?.let { "HTTP $it" } ?: unknownErrorType.takeIf { errorDetail == null }
+
+    fun withFailure(error: Exception, detail: SyncProtocolUpgradeError?): SyncProtocolUpgradeUiState = copy(
+        hasError = true, errorDetail = detail, unknownErrorType = if (detail == null) error.javaClass.simpleName else null
+    )
 }
+
+/** 同步期间本机数据一直在变，云端没有写成 */
+private class SyncLocalChangesPendingException : IOException("Local data changed during sync")
 
 internal class SyncProtocolUpgradeViewModel(
     pendingFlow: Flow<List<SyncProtocolUpgradeChallenge>>,
@@ -117,9 +137,8 @@ internal class SyncProtocolUpgradeViewModel(
                     pendingReadFailed = true
                     val detail = recordFailure(error)
                     mutableUiState.update { state ->
-                        if (state.dialogRequested) state.copy(hasError = true, errorDetail = detail)
-                        else state.copy(approved = false, challenge = null, startupTargetId = null,
-                            hasError = true, errorDetail = detail)
+                        if (state.dialogRequested) state.withFailure(error, detail)
+                        else state.copy(approved = false, challenge = null, startupTargetId = null).withFailure(error, detail)
                     }
                 }
             }
@@ -196,6 +215,7 @@ internal class SyncProtocolUpgradeViewModel(
                 pendingChallenges = pendingChallenges.filterNot { it.targetId == challenge.targetId } + challenge
                 pendingReadFailed = false
                 savedChallenge = null
+                NPLogger.i("SyncProtocolUpgrade", "Upgrade confirmation required: target=${challenge.targetId.take(8)}, v${challenge.fromVersion} -> v${challenge.toVersion}")
                 retrySync = onRetry
                 mutableUiState.update {
                     it.copy(approved = false, challenge = challenge, startupTargetId = null, dialogRequested = true,
@@ -205,7 +225,7 @@ internal class SyncProtocolUpgradeViewModel(
                 throw error
             } catch (error: Exception) {
                 val detail = recordFailure(error)
-                mutableUiState.update { it.copy(hasError = true, errorDetail = detail) }
+                mutableUiState.update { it.withFailure(error, detail) }
             }
         }
     }
@@ -242,6 +262,7 @@ internal class SyncProtocolUpgradeViewModel(
         if (!state.canConfirm) return
         val targetId = checkNotNull(state.targetId)
         val retry = retrySync
+        NPLogger.i("SyncProtocolUpgrade", "Upgrade confirmed by user: target=${targetId.take(8)}, detected=${state.challenge != null}, manualRetry=${retry != null}")
         mutableUiState.update { it.copy(isSaving = true, hasError = false, errorDetail = null) }
         if (pendingReadFailed) refreshTargets()
         viewModelScope.launch {
@@ -288,7 +309,10 @@ internal class SyncProtocolUpgradeViewModel(
         val result = performImmediateSync(targetId, state.challenge == null)
         coroutineContext.ensureActive()
         val completed = result.getOrThrow()
-        if (!completed.success) throw IOException("Sync did not complete")
+        if (!completed.success) {
+            throw if (completed.messageKind == SyncResultMessage.LOCAL_CHANGES_PENDING) SyncLocalChangesPendingException()
+            else IOException("Sync did not complete")
+        }
         finishConfirmation(state, completed)
     }
 
@@ -297,7 +321,7 @@ internal class SyncProtocolUpgradeViewModel(
             replaceChallenge(checkNotNull(error.challenge))
         } else {
             val detail = recordFailure(error)
-            mutableUiState.update { it.copy(hasError = true, errorDetail = detail) }
+            mutableUiState.update { it.withFailure(error, detail) }
         }
     }
 
@@ -330,8 +354,16 @@ internal class SyncProtocolUpgradeViewModel(
         }
     }
 
-    private fun isNetworkFailure(error: Exception): Boolean = error is UnknownHostException ||
-        error is SocketException || error is SocketTimeoutException || error is SSLException
+    private fun isNetworkFailure(error: Exception): Boolean = isDisconnected(error) ||
+        generateSequence(error.cause) { it.cause }.take(MAX_CAUSES).any(::isDisconnected) || isCutOff(error)
+
+    // 服务器中途断开是 IOException 包着 EOFException；本机文件残缺会先变成解析异常，不能让用户去查网络
+    private fun isCutOff(error: Exception): Boolean = generateSequence<Throwable>(error) { it.cause }.take(MAX_CAUSES)
+        .takeWhile { it is IOException }.drop(1).any { it is EOFException }
+
+    // 整个请求超时抛的是 InterruptedIOException
+    private fun isDisconnected(error: Throwable): Boolean = error is UnknownHostException ||
+        error is SocketException || error is InterruptedIOException || error is SSLException || error is ProtocolException
 
     private fun replaceChallenge(challenge: SyncProtocolUpgradeChallenge) {
         pendingChallenges = pendingChallenges.filterNot { it.targetId == challenge.targetId } + challenge
@@ -347,6 +379,7 @@ internal class SyncProtocolUpgradeViewModel(
         pendingChallenges = pendingChallenges.filterNot { it == state.challenge }
         startupTargets = startupTargets - checkNotNull(state.targetId)
         val (next, startup) = pendingRequest()
+        NPLogger.i("SyncProtocolUpgrade", "Upgrade confirmation finished: synced=${result != null}, pendingTargets=${pendingChallenges.size + startupTargets.size}")
         retrySync = null
         mutableUiState.update {
             it.copy(approved = next == null && startup == null, challenge = next, startupTargetId = startup,
@@ -360,7 +393,9 @@ internal class SyncProtocolUpgradeViewModel(
     }
 
     private companion object {
+        const val MAX_CAUSES = 8
         val FailureMessages = mapOf<Class<out Exception>, Int>(
+            SyncArchiveCapacityException::class.java to CoreCommonR.string.sync_capacity_exceeded,
             SyncStorageUnavailableException::class.java to CoreCommonR.string.sync_secure_storage_unavailable,
             WebDavAuthException::class.java to CoreCommonR.string.webdav_auth_failed,
             TokenExpiredException::class.java to CoreCommonR.string.github_token_expired_message,
@@ -370,7 +405,11 @@ internal class SyncProtocolUpgradeViewModel(
             WebDavMissingConcurrencyTokenException::class.java to CoreCommonR.string.webdav_sync_missing_condition,
             WebDavArchiveLeaseLostException::class.java to CoreCommonR.string.webdav_sync_lock_lost,
             WebDavContentConflictException::class.java to CoreCommonR.string.sync_remote_changed,
-            GitHubContentConflictException::class.java to CoreCommonR.string.sync_remote_changed
+            GitHubContentConflictException::class.java to CoreCommonR.string.sync_remote_changed,
+            GitHubRateLimitException::class.java to AppR.string.server_failure_rate_limited,
+            GitHubSyncInProgressException::class.java to CoreCommonR.string.github_sync_in_progress,
+            WebDavSyncInProgressException::class.java to CoreCommonR.string.webdav_sync_in_progress,
+            SyncLocalChangesPendingException::class.java to CoreCommonR.string.sync_local_changes_pending
         )
     }
 }

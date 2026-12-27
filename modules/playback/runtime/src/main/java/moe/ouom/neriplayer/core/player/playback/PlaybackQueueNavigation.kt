@@ -5,6 +5,7 @@ package moe.ouom.neriplayer.core.player.playback
 import android.os.SystemClock
 import androidx.media3.common.Player
 import moe.ouom.neriplayer.common.logging.NPLogger
+import moe.ouom.neriplayer.core.player.PlayerScriptPort
 import moe.ouom.neriplayer.core.player.currentPositionMsOrZero
 import moe.ouom.neriplayer.core.player.debug.debugStackHint
 import moe.ouom.neriplayer.core.player.durationMsOrZero
@@ -84,6 +85,7 @@ internal class PlaybackQueueNavigation(
             "开始处理曲目结束事件: source=$source, key=$currentKey, index=$currentIndex, queueSize=${currentPlaylist.size}"
         )
         playbackStatsOwner.onTrackEnded(writesEnabled = initialized)
+        PlayerScriptPort.onSongCompleted(currentSongFlow.value)
         handleTrackEnded()
     }
 
@@ -215,6 +217,7 @@ internal class PlaybackQueueNavigation(
 
     private fun finishLocalTrackEnd(isLastInPlaylist: Boolean) {
         if (sleepTimerManager.shouldStopOnTrackEnd(isLastInPlaylist)) {
+            NPLogger.i("NERI-PlayerManager", "sleep timer stops playback at track end: isLastInPlaylist=$isLastInPlaylist")
             playbackTransport.pauseImpl()
             sleepTimerManager.cancel()
             return
@@ -267,7 +270,7 @@ internal class PlaybackQueueNavigation(
         )
         NPLogger.d(
             "NERI-PlayerManager",
-            "advanceAfterPlaybackFailure: source=$source, action=$action, currentIndex=$currentIndex, queueSize=${currentPlaylist.size}, repeatMode=$repeatModeSetting, shuffle=${player.shuffleModeEnabled}"
+            "advanceAfterPlaybackFailure: source=$source, action=$action, failures=${playbackAttempt.consecutivePlayFailures}, currentIndex=$currentIndex, queueSize=${currentPlaylist.size}, repeatMode=$repeatModeSetting, shuffle=${player.shuffleModeEnabled}"
         )
 
         dispatchFailureAdvance(action, commandSource)
@@ -512,15 +515,31 @@ internal class PlaybackQueueNavigation(
     private fun cycleRepeatModeIfAllowed(commandSource: PlaybackCommandSource) {
         if (LanPlayerQueueBinding.cycleRepeat(commandSource)) return
         if (commandGuard.shouldBlockLocalRoomControl(commandSource)) return
+        changeRepeatMode(PlayerQueueNavigationOwner.nextRepeatMode(repeatModeSetting), commandSource)
+    }
+
+    /** 直接设为指定循环模式，供能给出目标模式的外部控制器使用；已经是该模式时不产生任何动作 */
+    fun setRepeatModeImpl(
+        repeatMode: Int,
+        commandSource: PlaybackCommandSource = PlaybackCommandSource.LOCAL
+    ) {
+        lifecycle.ensureInitialized()
+        if (!initialized) return
+        if (LanPlayerQueueBinding.repeat(repeatMode, commandSource)) return
+        // 先比较再判断房间权限，车机重发当前模式时不弹无权操作的提示
+        if (repeatModeSetting == repeatMode || commandGuard.shouldBlockLocalRoomControl(commandSource)) return
+        changeRepeatMode(repeatMode, commandSource)
+    }
+
+    private fun changeRepeatMode(newMode: Int, commandSource: PlaybackCommandSource) {
         val previousMode = repeatModeSetting
-        val newMode = PlayerQueueNavigationOwner.nextRepeatMode(previousMode)
         nowPlaying.updateRepeatModeSetting(newMode)
         managedStart.syncExoRepeatMode()
         nowPlaying.publishRepeatMode(newMode)
         moe.ouom.neriplayer.core.player.dlna.session.DlnaCastManager.invalidateQueuedNext()
         NPLogger.d(
             "NERI-PlayerManager",
-            "cycleRepeatMode: previousMode=$previousMode, newMode=$newMode, exoRepeatMode=${player.repeatMode}"
+            "changeRepeatMode: previousMode=$previousMode, newMode=$newMode, exoRepeatMode=${player.repeatMode}"
         )
         statePersistence.scheduleStatePersist()
         eventChannels.emitPlaybackCommand(
@@ -605,6 +624,7 @@ internal class PlaybackQueueNavigation(
             requestedRepeatMode = repeatMode,
             requestedShuffleEnabled = shuffleEnabled,
         ) ?: return
+        NPLogger.d("NERI-PlayerManager", "apply room playback mode: repeatMode=${update.repeatMode}, shuffle=${update.shuffleEnabled}")
         applyRemoteRepeatMode(update.repeatMode)
         applyRemoteShuffleMode(update.shuffleEnabled)
         statePersistence.scheduleStatePersist()

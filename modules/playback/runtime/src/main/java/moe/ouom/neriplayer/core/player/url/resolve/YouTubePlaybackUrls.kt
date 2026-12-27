@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import moe.ouom.neriplayer.common.R as CoreCommonR
 import moe.ouom.neriplayer.common.logging.NPLogger
+import moe.ouom.neriplayer.common.logging.playbackLogReference
 import moe.ouom.neriplayer.core.player.lifecycle.runtime.PlayerEngineHandles
 import moe.ouom.neriplayer.core.player.media.PlaybackMediaItemFactory
 import moe.ouom.neriplayer.core.player.network.isPlaybackNetworkUsable
@@ -49,6 +50,7 @@ internal class YouTubePlaybackUrls(
     ): SongUrlResult = withContext(Dispatchers.IO) {
         val videoId = extractYouTubeMusicVideoId(song.mediaUri)
         if (videoId.isNullOrBlank()) {
+            NPLogger.w("NERI-PlayerManager", "YouTube Music video id missing: id=${song.id}, song=${song.name}, mediaUri=${playbackLogReference(song.mediaUri)}")
             if (!suppressError) {
                 sideEffects.emitError {
                     events.postPlayerEvent(PlayerEvent.ShowError(events.getLocalizedString(CoreCommonR.string.error_no_play_url)))
@@ -138,6 +140,19 @@ internal class YouTubePlaybackUrls(
             }
             SongUrlResult.Failure
         }
+    }
+
+    /** 最低音质的直链，取不到时为空；单独解析，不认领也不影响正在播放的那次 */
+    internal suspend fun lowestQualityUrls(song: SongItem): List<String> {
+        val result = getYouTubeMusicAudioUrl(
+            song = song,
+            suppressError = true,
+            youtubeRecoveryStrategy = YouTubePlaybackRecoveryStrategy(
+                preferredQualityOverride = "low", requireDirect = true, preferM4a = false
+            ),
+            sideEffects = RefreshResolverSideEffects(RefreshSideEffectGate { false })
+        )
+        return (result as? SongUrlResult.Success)?.playbackUrls().orEmpty()
     }
 
     internal suspend fun resolveYouTubeListenTogetherShareableStreams(

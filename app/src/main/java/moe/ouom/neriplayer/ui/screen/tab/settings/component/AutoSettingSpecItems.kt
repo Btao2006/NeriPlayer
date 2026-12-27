@@ -3,6 +3,7 @@ package moe.ouom.neriplayer.ui.screen.tab.settings.component
 import moe.ouom.neriplayer.ui.theme.NeriDesign
 import moe.ouom.neriplayer.ui.settings.settingGlyphFor
 import moe.ouom.neriplayer.ui.settings.SettingGlyphIcon
+import moe.ouom.neriplayer.ui.settings.SettingSymbols
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
@@ -19,6 +20,7 @@ import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Colorize
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Error
+import androidx.compose.material.icons.outlined.FormatLineSpacing
 import androidx.compose.material.icons.outlined.FormatSize
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Info
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.RecordVoiceOver
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Router
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Storage
@@ -49,7 +52,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
@@ -64,6 +66,7 @@ import moe.ouom.neriplayer.ksp.annotations.AutoSettingIcon
 import moe.ouom.neriplayer.ksp.annotations.AutoSettingSpec
 import moe.ouom.neriplayer.ui.screen.tab.settings.miuix.MiuixSettingsSwitch
 import moe.ouom.neriplayer.ui.screen.tab.settings.page.settingsHighlightTarget
+import moe.ouom.neriplayer.ui.util.rememberStorageSafeScope
 
 @Composable
 internal fun rememberAutoSettingSpecRepository(): AutoSettingSpecRepository {
@@ -87,19 +90,11 @@ internal fun <T> AutoSettingSpecListItem(
     leadingContent: (@Composable () -> Unit)? = null,
     supportingContent: (@Composable () -> Unit)? = null,
     trailingContent: (@Composable () -> Unit)? = null,
-    highlightTargetId: String? = null,
-    highlightPulse: Int = 0,
-    onHighlightFinished: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null
 ) {
     val title = autoSettingSpecString(setting.titleRes) ?: setting.key
     val description = autoSettingSpecString(setting.descriptionRes)
-    val highlightedModifier = modifier.settingsHighlightTarget(
-        targetId = "setting:${setting.key}",
-        highlightTargetId = highlightTargetId,
-        highlightPulse = highlightPulse,
-        onHighlightFinished = onHighlightFinished
-    )
+    val highlightedModifier = modifier.settingsHighlightTarget("setting:${setting.key}")
     val clickableModifier = if (onClick == null) {
         highlightedModifier
     } else {
@@ -140,12 +135,9 @@ internal fun AutoSettingSpecSwitchItem(
     showDefaultIcon: Boolean = true,
     leadingContent: (@Composable () -> Unit)? = null,
     supportingContent: (@Composable () -> Unit)? = null,
-    highlightTargetId: String? = null,
-    highlightPulse: Int = 0,
-    onHighlightFinished: (() -> Unit)? = null,
     afterCheckedChange: ((Boolean) -> Unit)? = null
 ) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberStorageSafeScope()
     val flow = remember(repository, setting) { repository.flow(setting) }
     val checked by flow.collectAsState(initial = setting.defaultValue)
 
@@ -162,10 +154,7 @@ internal fun AutoSettingSpecSwitchItem(
         enabled = enabled,
         showDefaultIcon = showDefaultIcon,
         leadingContent = leadingContent,
-        supportingContent = supportingContent,
-        highlightTargetId = highlightTargetId,
-        highlightPulse = highlightPulse,
-        onHighlightFinished = onHighlightFinished
+        supportingContent = supportingContent
     )
 }
 
@@ -178,10 +167,7 @@ internal fun AutoSettingSpecSwitchItem(
     enabled: Boolean = true,
     showDefaultIcon: Boolean = true,
     leadingContent: (@Composable () -> Unit)? = null,
-    supportingContent: (@Composable () -> Unit)? = null,
-    highlightTargetId: String? = null,
-    highlightPulse: Int = 0,
-    onHighlightFinished: (() -> Unit)? = null
+    supportingContent: (@Composable () -> Unit)? = null
 ) {
     AutoSettingSpecListItem(
         setting = setting,
@@ -190,9 +176,6 @@ internal fun AutoSettingSpecSwitchItem(
         showDefaultIcon = showDefaultIcon,
         leadingContent = leadingContent,
         supportingContent = supportingContent,
-        highlightTargetId = highlightTargetId,
-        highlightPulse = highlightPulse,
-        onHighlightFinished = onHighlightFinished,
         trailingContent = {
             MiuixSettingsSwitch(
                 checked = checked,
@@ -227,6 +210,7 @@ private fun autoSettingSpecIconVector(icon: AutoSettingIcon): ImageVector? {
         AutoSettingIcon.Colorize -> Icons.Outlined.Colorize
         AutoSettingIcon.Download -> Icons.Outlined.Download
         AutoSettingIcon.Error -> Icons.Outlined.Error
+        AutoSettingIcon.FormatLineSpacing -> Icons.Outlined.FormatLineSpacing
         AutoSettingIcon.FormatSize -> Icons.Outlined.FormatSize
         AutoSettingIcon.Home -> Icons.Outlined.Home
         AutoSettingIcon.Info -> Icons.Outlined.Info
@@ -234,10 +218,12 @@ private fun autoSettingSpecIconVector(icon: AutoSettingIcon): ImageVector? {
         AutoSettingIcon.Layers -> Icons.Outlined.Layers
         AutoSettingIcon.LibraryMusic -> Icons.Outlined.LibraryMusic
         AutoSettingIcon.Palette -> Icons.Outlined.Palette
+        AutoSettingIcon.PlaylistFavorite -> SettingSymbols.PlaylistFavorite
         AutoSettingIcon.PlaylistPlay -> Icons.AutoMirrored.Outlined.PlaylistPlay
         AutoSettingIcon.Public -> Icons.Outlined.Public
         AutoSettingIcon.RecordVoiceOver -> Icons.Outlined.RecordVoiceOver
         AutoSettingIcon.Router -> Icons.Outlined.Router
+        AutoSettingIcon.Share -> Icons.Outlined.Share
         AutoSettingIcon.Settings -> Icons.Outlined.Settings
         AutoSettingIcon.Storage -> Icons.Outlined.Storage
         AutoSettingIcon.Subtitles -> Icons.Outlined.Subtitles

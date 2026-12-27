@@ -1,5 +1,6 @@
 package moe.ouom.neriplayer.core.download
 
+import moe.ouom.neriplayer.core.download.manager.runtime.startAllowedByMods
 import moe.ouom.neriplayer.core.download.manager.wiring.DownloadRuntimeDependencies
 import moe.ouom.neriplayer.core.download.manager.catalog.DownloadOptimisticCatalogEntry
 import android.content.Context
@@ -752,9 +753,8 @@ object GlobalDownloadManager {
         return downloadedSongCatalog.index.find(song)
     }
 
-    fun isDownloadedSongCatalogReady(): Boolean {
-        return downloadedSongCatalog.ready
-    }
+    val downloadedSongCatalogReady: StateFlow<Boolean> get() = downloadedSongCatalog.readiness
+    fun isDownloadedSongCatalogReady(): Boolean = downloadedSongCatalog.ready
 
     fun findAccessibleDownloadedSongPlaybackUri(context: Context, song: SongItem): String? =
         catalogPlayback.findAccessibleDownloadedSongPlaybackUriImpl(context, song)
@@ -762,8 +762,8 @@ object GlobalDownloadManager {
     fun findFastCachedDownloadedSongPlaybackUri(context: Context, song: SongItem): String? =
         catalogPlayback.findFastCachedDownloadedSongPlaybackUriImpl(context, song)
 
-    fun startDownload(context: Context, song: SongItem) {
-        runtimeWiring.downloadUserRequests.scheduleUserDownload(context, song, skipTrafficRiskPrompt = false)
+    fun startDownload(context: Context, song: SongItem) = startAllowedByMods(scope, listOf(song), downloadAdmissionGate::ticket) { allowed ->
+        runtimeWiring.downloadUserRequests.scheduleUserDownload(context, allowed.single(), skipTrafficRiskPrompt = false)
     }
 
     suspend fun startDownload(
@@ -807,8 +807,8 @@ object GlobalDownloadManager {
     ) =
         runtimeWiring.downloadExecution.cancelDownloadOperationFromHostImpl(songKey, operationId)
 
-    fun startBatchDownload(context: Context, songs: List<SongItem>) {
-        runtimeWiring.downloadBatchStartup.startBatchDownload(context, songs, skipTrafficRiskPrompt = false)
+    fun startBatchDownload(context: Context, songs: List<SongItem>) = startAllowedByMods(scope, songs, downloadAdmissionGate::ticket) {
+        runtimeWiring.downloadBatchStartup.startBatchDownload(context, it, skipTrafficRiskPrompt = false)
     }
 
     fun confirmTrafficRiskDownload(

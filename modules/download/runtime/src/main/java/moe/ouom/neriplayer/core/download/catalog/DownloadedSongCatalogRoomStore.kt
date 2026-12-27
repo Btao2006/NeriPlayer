@@ -6,6 +6,7 @@ import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import moe.ouom.neriplayer.common.logging.logFailure
 import moe.ouom.neriplayer.data.model.download.DownloadedSong
 import moe.ouom.neriplayer.core.download.policy.resolvedLocalFileName
 import moe.ouom.neriplayer.core.download.storage.PENDING_AUDIO_WRITE_MARKER
@@ -30,7 +31,8 @@ internal class DownloadedSongCatalogRoomStore(
     private val database: NeriUserDataDatabase,
     private val cacheFileName: String,
     private val snapshotCacheKeyProvider: (Context) -> String,
-    private val loggerTag: String
+    private val loggerTag: String,
+    private val backupPace: DownloadedSongCatalogBackupPace = DownloadedSongCatalogBackupPace()
 ) : DownloadedSongCatalogPersistenceStore {
     suspend fun restore(): List<DownloadedSong>? {
         globalMutex.withLock {
@@ -39,6 +41,7 @@ internal class DownloadedSongCatalogRoomStore(
                 .getMigrationMetadata(ROOT_KEY_METADATA_KEY)
                 ?.value
             if (storedRootKey != null && storedRootKey != rootKey) {
+                NPLogger.i(loggerTag, "数据库里的已下载目录属于其他下载目录，不恢复: stored=$storedRootKey, current=$rootKey")
                 return null
             }
             if (isConfirmedEmpty(rootKey)) {
@@ -69,7 +72,8 @@ internal class DownloadedSongCatalogRoomStore(
                     } catch (error: Throwable) {
                         NPLogger.w(
                             loggerTag,
-                            "完整下载目录备份写入 Room 失败，保留备份: ${error.message}"
+                            "完整下载目录备份写入 Room 失败，保留备份: ${error.message}",
+                            error
                         )
                         false
                     }
@@ -80,7 +84,7 @@ internal class DownloadedSongCatalogRoomStore(
                 return mergedSongs
             }
             // Room 行只保存轻量预览，升级首次恢复时必须先读取旧完整目录
-            readLegacyCatalog(rootKey)?.let { legacySongs ->
+            readLegacyCatalogWithPending(rootKey)?.let { legacySongs ->
                 val mergedSongs = mergeCatalogBackupWithPreviews(
                     backupSongs = legacySongs.withoutDeletedStableKeys(deletedStableKeys),
                     previewSongs = roomSongs.orEmpty()
@@ -97,7 +101,8 @@ internal class DownloadedSongCatalogRoomStore(
                 } catch (error: Throwable) {
                     NPLogger.w(
                         loggerTag,
-                        "旧下载歌曲目录写入 Room 失败，保留完整目录: ${error.message}"
+                        "旧下载歌曲目录写入 Room 失败，保留完整目录: ${error.message}",
+                        error
                     )
                     false
                 }
@@ -107,9 +112,15 @@ internal class DownloadedSongCatalogRoomStore(
                 if (roomUpdated && backupWritten) {
                     markRoomPrimary(rootKey)
                 }
+                NPLogger.i(
+                    loggerTag,
+                    "旧版下载歌曲目录导入数据库: legacy=${legacySongs.size}, existing=${roomSongs?.size}, " +
+                        "deleted=${deletedStableKeys.size}, merged=${mergedSongs.size}, " +
+                        "roomUpdated=$roomUpdated, backupWritten=$backupWritten"
+                )
                 return mergedSongs
             }
-            return roomSongs
+            return roomSongs.withPendingBackup(rootKey, deletedStableKeys)
         }
     }
 
@@ -171,9 +182,22 @@ internal class DownloadedSongCatalogRoomStore(
                     listOf(CONFIRMED_EMPTY_METADATA_KEY)
                 )
             }
+            if (deferManagedCatalogBackup(rootKey, delta, snapshot)) return
             // 预览行先以 delta 更新，完整备份只按同一批 snapshot 写一次
             if (writeManagedCatalogBackup(rootKey, snapshot)) {
                 prunePersistedDeletionMarkers(rootKey, snapshot)
+                markRoomPrimary(rootKey)
+            }
+        }
+    }
+
+    /** 补写间隔内推迟的完整备份，没有待写内容时什么都不做 */
+    suspend fun flushPendingBackup() {
+        globalMutex.withLock {
+            val rootKey = snapshotCacheKeyProvider(context)
+            val songs = backupPace.takePending(rootKey) ?: return
+            if (writeManagedCatalogBackup(rootKey, songs)) {
+                prunePersistedDeletionMarkers(rootKey, songs)
                 markRoomPrimary(rootKey)
             }
         }
@@ -204,7 +228,8 @@ internal class DownloadedSongCatalogRoomStore(
             }.onFailure { error ->
                 NPLogger.w(
                     loggerTag,
-                    "写入空下载目录旧 JSON 失败，保留 Room 空目录标记: ${error.message}"
+                    "写入空下载目录旧 JSON 失败，保留 Room 空目录标记: ${error.message}",
+                    error
                 )
             }
             if (backupWritten) {
@@ -280,24 +305,33 @@ internal class DownloadedSongCatalogRoomStore(
         songs: List<DownloadedSong>
     ): Boolean {
         val file = managedCatalogBackupFile()
-        val written = writeManagedCatalogBackupFile(
-            file = file,
-            rootKey = rootKey,
-            songs = songs
-        )
+        val written = replaceManagedCatalogBackup(file, rootKey, songs)
         if (!written) {
             NPLogger.w(
                 loggerTag,
                 "写入完整下载目录备份失败，保留 Room 目录: ${file.name}"
             )
         }
+        backupPace.onBackupWritten(rootKey, written)
         return written
+    }
+
+    /** 有歌曲被移除或小文件写不进去时不推迟，仍立即重写整份备份 */
+    private fun deferManagedCatalogBackup(
+        rootKey: String,
+        delta: DownloadedSongCatalogDelta,
+        snapshot: List<DownloadedSong>
+    ): Boolean {
+        if (delta.removedStableKeys.isNotEmpty() || !backupPace.shouldDefer(rootKey)) return false
+        if (!appendPendingCatalogBackup(managedCatalogBackupFile(), rootKey, delta.upserts)) return false
+        backupPace.defer(rootKey, snapshot)
+        return true
     }
 
     private fun readManagedCatalogBackup(rootKey: String): List<DownloadedSong>? {
         val file = managedCatalogBackupFile()
         if (!file.isFile) return null
-        return readManagedCatalogBackupFile(file, rootKey)
+        return readManagedCatalogBackupWithPending(file, rootKey)
             .also { songs ->
                 if (songs == null) {
                     NPLogger.w(loggerTag, "完整下载目录备份无效，回退 Room 预览: ${file.name}")
@@ -376,6 +410,18 @@ internal class DownloadedSongCatalogRoomStore(
         }
     }
 
+    private fun readLegacyCatalogWithPending(rootKey: String): List<DownloadedSong>? =
+        readLegacyCatalog(rootKey)?.let { mergePendingCatalogBackup(managedCatalogBackupFile(), rootKey, it) }
+
+    /** 只剩 Room 预览时，待写文件里的记录比预览完整 */
+    private fun List<DownloadedSong>?.withPendingBackup(
+        rootKey: String,
+        deletedStableKeys: Set<String>
+    ): List<DownloadedSong>? {
+        val pending = readPendingCatalogBackup(managedCatalogBackupFile(), rootKey).withoutDeletedStableKeys(deletedStableKeys)
+        return if (pending.isEmpty()) this else mergeCatalogBackupWithPreviews(pending, orEmpty())
+    }
+
     private fun readLegacyCatalog(rootKey: String): List<DownloadedSong>? {
         val file = File(context.filesDir, cacheFileName)
         if (!file.exists()) {
@@ -386,7 +432,7 @@ internal class DownloadedSongCatalogRoomStore(
                 readDownloadedSongsCatalog(reader, rootKey, includeOriginalLyrics = true)
             }
         }.onFailure { error ->
-            NPLogger.w(loggerTag, "读取或解析旧下载歌曲目录失败，保留文件等待下次迁移: ${error.message}")
+            NPLogger.w(loggerTag, "读取或解析旧下载歌曲目录失败，保留文件等待下次迁移: ${error.message}", error)
         }.getOrNull()
     }
 
@@ -409,7 +455,7 @@ internal fun writeManagedCatalogBackupFile(
         file.writeUtf8Atomically { writer ->
             writeDownloadedSongsCatalog(writer, rootKey, songs, includeOriginalLyrics = true)
         }
-    }.isSuccess
+    }.logFailure("DownloadedSongCatalog") { "写入下载目录备份失败: file=${file.name}, songs=${songs.size}" }.isSuccess
 }
 
 internal fun readManagedCatalogBackupFile(
@@ -421,7 +467,7 @@ internal fun readManagedCatalogBackupFile(
         file.bufferedReader(Charsets.UTF_8).use { reader ->
             readDownloadedSongsCatalog(reader, rootKey, includeOriginalLyrics = true)
         }
-    }.getOrNull()
+    }.logFailure("DownloadedSongCatalog") { "读取下载目录备份失败: file=${file.name}, bytes=${file.length()}" }.getOrNull()
 }
 
 internal fun mergeCatalogBackupWithPreviews(

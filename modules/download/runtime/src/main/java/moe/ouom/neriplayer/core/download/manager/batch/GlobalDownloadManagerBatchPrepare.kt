@@ -44,6 +44,7 @@ import moe.ouom.neriplayer.data.identity.stableKey
 import moe.ouom.neriplayer.data.local.media.LocalSongSupport
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.model.download.DownloadExecutionRequest
+import moe.ouom.neriplayer.data.model.server.isServerRadio
 import moe.ouom.neriplayer.data.model.traffic.TrafficNetworkType
 import moe.ouom.neriplayer.data.traffic.currentDownloadNetworkTypeOrNull
 
@@ -126,7 +127,7 @@ internal class DownloadBatchStartup(
 
         val startupStartedAtNs = System.nanoTime()
         val appContext = context.applicationContext
-        val requestedSongs = songs.filterNot { LocalSongSupport.isLocalSong(it, appContext) }
+        val requestedSongs = songs.filterNot { it.isServerRadio() || LocalSongSupport.isLocalSong(it, appContext) }
             .distinctBy(SongItem::stableKey)
         if (requestedSongs.isEmpty()) {
             return null
@@ -274,7 +275,8 @@ internal class DownloadBatchStartup(
             context = selection.appContext,
             requests = reusedRequests,
             admissionTicket = admissionTicket,
-            userInitiated = selection.userInitiated
+            userInitiated = selection.userInitiated,
+            requiresWifiNetwork = preflight.requiresWifiNetwork
         )
         if (selection.requestedSongs.isEmpty()) {
             selection.logStartupPhase("preflight_done", 0)
@@ -518,7 +520,8 @@ internal class DownloadBatchStartup(
                 inFlightOperationsBySongKey[songKey]
                     ?.takeIf { request -> request.song.stableKey() == songKey }
             },
-            userInitiated = selection.userInitiated
+            userInitiated = selection.userInitiated,
+            requiresWifiNetwork = preflight.requiresWifiNetwork
         )
         val inFlightOperationSongKeys = inFlightOperationRequests
             .mapTo(linkedSetOf()) { request -> request.song.stableKey() }
@@ -600,7 +603,8 @@ internal class DownloadBatchStartup(
                     postClearInFlightOperationsBySongKey[songKey]
                         ?.takeIf { request -> request.song.stableKey() == songKey }
                 },
-                userInitiated = selection.userInitiated
+                userInitiated = selection.userInitiated,
+                requiresWifiNetwork = preflight.requiresWifiNetwork
             )
         DownloadExecutionRoomStore.attachBatchIdentity(
             context = selection.appContext,

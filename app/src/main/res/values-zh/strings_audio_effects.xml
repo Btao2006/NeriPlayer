@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="audio_quick_presets_empty">暂无个人预设。可在「设置 → 音效与倍速」中保存自己的音效。</string>
+    <string name="audio_quick_speed_lan">局域网一起听期间，倍速由房间统一控制。</string>
+    <string name="audio_quick_speed_hires">32-bit 高解析输出生效时，倍速调节不起作用。</string>
+    <string name="audio_quick_cast">这些设置仅影响本机播放，不会改变投送设备的声音。</string>
     <!-- Page -->
     <string name="settings_audio_effects_title">音效与倍速</string>
     <string name="settings_audio_effects_desc">预设音效、均衡器、扬声器优化、声场与倍速</string>
@@ -21,7 +25,8 @@
     <string name="audio_effects_status_neutral">当前设置与原声相同，已自动跳过处理来省电</string>
     <string name="audio_effects_status_usb">USB 独占输出中，音效已跳过</string>
     <string name="audio_effects_status_unsupported">当前音频格式（如多声道）暂不支持音效，已原声播放</string>
-    <string name="audio_effects_status_native_unavailable">音效引擎加载失败，已原声播放</string>
+    <string name="audio_effects_status_native_unavailable">音效引擎未能启动，已原声播放。</string>
+    <string name="audio_effects_status_processing_failed">音效处理失败，已原声播放。更改音效设置或音频格式后会重试。</string>
     <string name="audio_effects_status_limiter">防破音保护刚刚压低了 %1$s 的峰值</string>
     <string name="audio_effects_off">关闭</string>
     <string name="audio_effects_auto">自动</string>
@@ -90,7 +95,14 @@
     <string name="audio_effects_peq_title">耳机校正（参数均衡）</string>
     <string name="audio_effects_peq_desc">导入 AutoEq 等网站为你的耳机型号生成的曲线，让耳机声音更接近标准；切换风格预设时会保留</string>
     <string name="audio_effects_peq_enabled">启用耳机校正</string>
-    <string name="audio_effects_peq_empty">还没有校正频段，可以导入 AutoEq 文本或手动添加</string>
+    <string name="audio_effects_peq_empty">可在线查询 AutoEq、导入文本或手动添加校正频段</string>
+    <string name="audio_effects_autoeq_search">在线查询 AutoEq</string>
+    <string name="audio_effects_autoeq_hint">搜索耳机型号</string>
+    <string name="audio_effects_autoeq_empty">没有找到匹配的耳机，请换个型号试试</string>
+    <string name="audio_effects_autoeq_index_error">无法加载耳机列表</string>
+    <string name="audio_effects_autoeq_preset_error">未能获取有效的校正参数</string>
+    <string name="audio_effects_autoeq_summary">%1$d 个校正频段 · 前级增益 %2$s</string>
+    <string name="audio_effects_autoeq_replace">应用后会替换当前的耳机校正频段和前级增益。</string>
     <string name="audio_effects_peq_import">导入 AutoEq 文本</string>
     <string name="audio_effects_peq_import_hint">粘贴 ParametricEQ.txt 或 GraphicEQ 的内容</string>
     <string name="audio_effects_peq_import_done">已导入 %1$d 个校正频段</string>

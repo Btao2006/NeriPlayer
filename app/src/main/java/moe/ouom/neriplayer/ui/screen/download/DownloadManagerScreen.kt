@@ -24,6 +24,7 @@ package moe.ouom.neriplayer.ui.screen.download
  */
 
 
+import moe.ouom.neriplayer.ui.component.overlay.DialogMessage
 import moe.ouom.neriplayer.ui.theme.neriRoundedShape
 import moe.ouom.neriplayer.ui.theme.NeriDesign
 import moe.ouom.neriplayer.ui.component.common.CleanSearchField
@@ -37,6 +38,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import moe.ouom.neriplayer.ui.component.control.TextButton
+import moe.ouom.neriplayer.ui.component.control.IconButton
+import moe.ouom.neriplayer.ui.component.control.OutlinedTextField
 import moe.ouom.neriplayer.ui.component.overlay.DensityScaledAlertDialog as AlertDialog
 import moe.ouom.neriplayer.ui.component.overlay.DialogActionTextButton
 import androidx.compose.runtime.*
@@ -630,7 +634,7 @@ private fun DownloadSingleDeleteDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(AppR.string.dialog_confirm_delete)) },
-        text = { Text(stringResource(CoreCommonR.string.download_delete_confirm, songName)) },
+        text = { DialogMessage(stringResource(CoreCommonR.string.download_delete_confirm, songName)) },
         confirmButton = {
             DialogActionTextButton(enabled = !deletionInProgress, onClick = onConfirm) {
                 Text(stringResource(CoreCommonR.string.action_delete))
@@ -655,7 +659,7 @@ private fun DownloadMultiDeleteDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(AppR.string.dialog_confirm_delete)) },
         text = {
-            Text(
+            DialogMessage(
                 pluralStringResource(
                     AppR.plurals.download_delete_selected_confirm,
                     songCount,

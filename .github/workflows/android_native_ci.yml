@@ -9,6 +9,9 @@ on:
       - '.github/scripts/maven-central-mirror.init.gradle'
       - '.github/scripts/run_native_host_tests.py'
       - 'modules/native/**'
+      - 'np-submodule/NeriPlayer-Core'
+      - 'modules/mod/src/main/cpp/**'
+      - 'modules/mod/build.gradle*'
       - 'app/src/main/jniLibs/**'
       - 'app/build.gradle*'
       - 'build.gradle*'
@@ -26,6 +29,9 @@ on:
       - '.github/scripts/maven-central-mirror.init.gradle'
       - '.github/scripts/run_native_host_tests.py'
       - 'modules/native/**'
+      - 'np-submodule/NeriPlayer-Core'
+      - 'modules/mod/src/main/cpp/**'
+      - 'modules/mod/build.gradle*'
       - 'app/src/main/jniLibs/**'
       - 'app/build.gradle*'
       - 'build.gradle*'
@@ -122,6 +128,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Fetch the shared core
+        run: git submodule update --init np-submodule/NeriPlayer-Core
+
       - name: Run DSP host gate
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:strict_string_checks=1
@@ -156,7 +165,12 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-          cache: gradle
+
+      # 复用 android_ci.yml 在 master 上写入的依赖缓存；本任务只读，避免挤占仓库的缓存配额
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          cache-read-only: true
 
       - name: Grant execute permission
         run: chmod +x gradlew
@@ -166,7 +180,7 @@ jobs:
 
       - name: Build Android Native Debug libraries
         run: |
-          ./gradlew :native:externalNativeBuildDebug \
+          ./gradlew :native:externalNativeBuildDebug :mod:externalNativeBuildDebug \
             --init-script .github/scripts/maven-central-mirror.init.gradle \
             --no-daemon \
             --warning-mode all \
@@ -175,22 +189,26 @@ jobs:
       - name: Verify Android Native ABI outputs
         run: |
           set -euo pipefail
-          readonly output_root="modules/native/build/intermediates/cxx/Debug"
-          for abi in arm64-v8a armeabi-v7a x86 x86_64; do
-            output="$(
-              find "${output_root}" \
-                -path "*/obj/${abi}/lib_neri.so" \
-                -type f \
-                -size +0c \
-                -print \
-                -quit
-            )"
-            if [[ -z "${output}" ]]; then
-              echo "Missing non-empty lib_neri.so for ${abi}" >&2
-              exit 1
-            fi
-            echo "${abi}: ${output}"
-          done
+          verify_library() {
+            local module="$1" library="$2" abi output
+            for abi in arm64-v8a armeabi-v7a x86 x86_64; do
+              output="$(
+                find "modules/${module}/build/intermediates/cxx/Debug" \
+                  -path "*/obj/${abi}/${library}" \
+                  -type f \
+                  -size +0c \
+                  -print \
+                  -quit
+              )"
+              if [[ -z "${output}" ]]; then
+                echo "Missing non-empty ${library} for ${abi}" >&2
+                exit 1
+              fi
+              echo "${abi}: ${output}"
+            done
+          }
+          verify_library native lib_neri.so
+          verify_library mod libneri_mod.so
 
       - name: Upload Android Native build logs
         if: failure()
@@ -199,6 +217,7 @@ jobs:
           name: android-native-build-logs
           path: |
             modules/native/build/intermediates/cxx/**/logs/**
+            modules/mod/build/intermediates/cxx/**/logs/**
             modules/native/.cxx/**/CMakeFiles/CMakeError.log
             modules/native/.cxx/**/CMakeFiles/CMakeOutput.log
             modules/native/.cxx/**/metadata_generation_command.txt

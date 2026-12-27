@@ -2,6 +2,7 @@ package moe.ouom.neriplayer.core.download.storage
 
 import moe.ouom.neriplayer.data.model.youtube.music.YouTubeContentLabel
 import moe.ouom.neriplayer.core.download.storage.metadata.serialization.toJson
+import moe.ouom.neriplayer.core.download.storage.metadata.withSharedLyrics
 import moe.ouom.neriplayer.data.identity.stableKey
 
 import moe.ouom.neriplayer.data.model.music.MusicPlatform
@@ -42,7 +43,7 @@ internal object ManagedDownloadStorageJsonCodec {
     fun downloadedAudioMetadataFromJsonObject(
         root: JSONObject
     ): DownloadedAudioMetadata {
-        return ManagedDownloadedAudioMetadataDecoder(root).decode()
+        return ManagedDownloadedAudioMetadataDecoder(root).decode().withSharedLyrics()
     }
 
     fun workingResumeMetadataToJson(
@@ -343,6 +344,7 @@ internal object ManagedDownloadStorageJsonCodec {
             put("etag", etag)
             put("lastModified", lastModified)
             put("expectedContentLength", normalizedExpectedLength)
+            put("contentId", contentId)
         }
     }
 
@@ -353,7 +355,8 @@ internal object ManagedDownloadStorageJsonCodec {
             sourceUrl = optString("sourceUrl").takeIf(String::isNotBlank),
             etag = optString("etag").takeIf(String::isNotBlank),
             lastModified = optString("lastModified").takeIf(String::isNotBlank),
-            expectedContentLength = expectedLength
+            expectedContentLength = expectedLength,
+            contentId = optString("contentId").takeIf(String::isNotBlank)
         )
         return fingerprint.takeIf {
             !it.sourceUrl.isNullOrBlank() ||

@@ -27,6 +27,7 @@ import moe.ouom.neriplayer.data.playlist.favorite.FAVORITE_SOURCE_NETEASE_ARTIST
 import moe.ouom.neriplayer.data.playlist.favorite.FavoritePlaylistRepository
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.ui.viewmodel.tab.AlbumSummary
+import moe.ouom.neriplayer.ui.i18n.failureReason
 import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.common.coroutines.runCatchingNonCancellation
 import org.json.JSONArray
@@ -131,7 +132,7 @@ class NeteaseArtistDetailViewModel internal constructor(
                 throw e
             } catch (e: Exception) {
                 if (artistGeneration != generation) return@launch
-                NPLogger.e(TAG, "load artist failed", e)
+                NPLogger.e(TAG, "load artist failed: artistId=${summary.id}, force=$forceRefresh", e)
                 publishLoadFailure(e)
             }
         }
@@ -156,7 +157,7 @@ class NeteaseArtistDetailViewModel internal constructor(
                 loading = false,
                 error = feedbackText(
                     CoreCommonR.string.artist_load_failed,
-                    error.message ?: error.javaClass.simpleName
+                    failureReason(error)
                 )
             )
         }
@@ -200,14 +201,14 @@ class NeteaseArtistDetailViewModel internal constructor(
                 songOffset += page.sourceCount
                 _uiState.update {
                     it.copy(
-                        songs = it.songs + page.items,
+                        songs = (it.songs + page.items).distinctBy { song -> song.id },
                         songsHasMore = page.hasMore,
                         songsLoadingMore = false
                     )
                 }
             }.onFailure { error ->
                 if (artistGeneration != generation) return@onFailure
-                NPLogger.e(TAG, "load more songs failed", error)
+                NPLogger.e(TAG, "load more songs failed: artistId=$requestedArtistId, offset=$offset", error)
                 _uiState.update { it.copy(songsLoadingMore = false) }
             }
         }
@@ -230,14 +231,14 @@ class NeteaseArtistDetailViewModel internal constructor(
                 albumOffset += page.sourceCount
                 _uiState.update {
                     it.copy(
-                        albums = it.albums + page.items,
+                        albums = (it.albums + page.items).distinctBy { album -> album.id },
                         albumsHasMore = page.hasMore,
                         albumsLoadingMore = false
                     )
                 }
             }.onFailure { error ->
                 if (artistGeneration != generation) return@onFailure
-                NPLogger.e(TAG, "load more albums failed", error)
+                NPLogger.e(TAG, "load more albums failed: artistId=$requestedArtistId, offset=$offset", error)
                 _uiState.update { it.copy(albumsLoadingMore = false) }
             }
         }
@@ -279,7 +280,7 @@ class NeteaseArtistDetailViewModel internal constructor(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                NPLogger.e(TAG, "toggle artist follow failed", error)
+                NPLogger.e(TAG, "toggle artist follow failed: artistId=${header.id}", error)
                 publishFollowFailure(generation, header.id, error)
             }
         }
@@ -313,7 +314,7 @@ class NeteaseArtistDetailViewModel internal constructor(
                 followUpdating = false,
                 error = feedbackText(
                     CoreCommonR.string.artist_follow_failed,
-                    error.message ?: error.javaClass.simpleName
+                    failureReason(error)
                 )
             )
         }
@@ -338,8 +339,8 @@ class NeteaseArtistDetailViewModel internal constructor(
                 header = detailHeader.copy(
                     followed = favoriteRepo.isFavorite(detailHeader.id, FAVORITE_SOURCE_NETEASE_ARTIST)
                 ),
-                songs = songsPage.items,
-                albums = albumsPage.items,
+                songs = songsPage.items.distinctBy { song -> song.id },
+                albums = albumsPage.items.distinctBy { album -> album.id },
                 songsHasMore = songsPage.hasMore,
                 albumsHasMore = albumsPage.hasMore
             ),

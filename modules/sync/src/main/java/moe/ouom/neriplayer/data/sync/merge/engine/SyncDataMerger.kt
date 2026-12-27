@@ -4,6 +4,7 @@ import moe.ouom.neriplayer.data.model.sync.SyncMergeResult
 import moe.ouom.neriplayer.data.sync.merge.history.SyncRecentPlayMerger
 import moe.ouom.neriplayer.data.sync.merge.song.SyncSongLyricMergePolicy
 import moe.ouom.neriplayer.data.sync.merge.host.SyncMergeHost
+import moe.ouom.neriplayer.data.model.sync.SyncPlaylistBaseline
 import moe.ouom.neriplayer.data.sync.merge.playlist.SyncPlaylistCollectionMerger
 import moe.ouom.neriplayer.data.sync.merge.playlist.SyncPlaylistDeletionPolicy
 import moe.ouom.neriplayer.data.sync.merge.stats.SyncPlaybackStatsMergePolicy
@@ -14,6 +15,7 @@ import moe.ouom.neriplayer.data.model.sync.SyncPlaylist
 import moe.ouom.neriplayer.data.model.sync.SyncPlaylistUsageDeletionPolicy
 import moe.ouom.neriplayer.data.model.sync.SyncResult
 import moe.ouom.neriplayer.data.model.sync.SyncResultMessage
+import moe.ouom.neriplayer.data.model.sync.SyncDislikeMergePolicy
 
 class SyncDataMerger(
     private val host: SyncMergeHost,
@@ -22,7 +24,8 @@ class SyncDataMerger(
     fun merge(
         local: SyncData,
         remote: SyncData,
-        lastSyncTime: Long
+        lastSyncTime: Long,
+        baseline: SyncPlaylistBaseline = SyncPlaylistBaseline()
     ): SyncMergeResult {
         // 先保留输入中的歌词版本，容器删除和历史窗口不能丢掉编辑或恢复记录
         val mergedLyricOverrides = SyncSongLyricMergePolicy.mergeOverrides(
@@ -31,8 +34,8 @@ class SyncDataMerger(
         val mergedPlaylistSongDeletions = SyncPlaylistDeletionPolicy.mergeDeletions(
             local.playlistSongDeletions, remote.playlistSongDeletions
         )
-        val collection = SyncPlaylistCollectionMerger(host).merge(
-            local.playlists, remote.playlists, lastSyncTime, mergedPlaylistSongDeletions
+        val collection = SyncPlaylistCollectionMerger(host, baseline).merge(
+            local, remote, lastSyncTime, mergedPlaylistSongDeletions
         )
 
         val mergedFavoritePlaylists = (local.favoritePlaylists + remote.favoritePlaylists)
@@ -94,6 +97,9 @@ class SyncDataMerger(
             local = local.biliVideoSkipRules,
             remote = remote.biliVideoSkipRules
         )
+        val mergedDislikeSections = SyncDislikeMergePolicy.mergeSections(
+            local.dislikeEntries, remote.dislikeEntries, local.dislikeDeletions, remote.dislikeDeletions,
+        )
 
         val mergedData = SyncData(
             deviceId = local.deviceId,
@@ -116,7 +122,9 @@ class SyncDataMerger(
             localPlaylistPlaybackStats = finalizedLocalPlaylistPlaybackStats.stats,
             localPlaylistPlaybackBuckets = finalizedLocalPlaylistPlaybackStats.buckets,
             biliVideoSkipRules = mergedBiliVideoSkipRules,
-            lyricOverrides = mergedLyricOverrides
+            lyricOverrides = mergedLyricOverrides,
+            dislikeEntries = mergedDislikeSections.entries,
+            dislikeDeletions = mergedDislikeSections.deletions,
         )
 
         return SyncMergeResult(
@@ -151,6 +159,9 @@ class SyncDataMerger(
                 stats = localData.localPlaylistPlaybackStats,
                 buckets = localData.localPlaylistPlaybackBuckets
             )
+        val dislikeSections = SyncDislikeMergePolicy.mergeSections(
+            localData.dislikeEntries, emptyList(), localData.dislikeDeletions, emptyList(),
+        )
         return SyncMergeResult(
             mergedData = SyncSongLyricMergePolicy.converge(localData.copy(
                 lastModified = nowMs(),
@@ -161,7 +172,9 @@ class SyncDataMerger(
                 playbackStats = finalizedInitialStats.stats,
                 playbackStatBuckets = finalizedInitialStats.buckets,
                 localPlaylistPlaybackStats = finalizedInitialLocalPlaylistStats.stats,
-                localPlaylistPlaybackBuckets = finalizedInitialLocalPlaylistStats.buckets
+                localPlaylistPlaybackBuckets = finalizedInitialLocalPlaylistStats.buckets,
+                dislikeEntries = dislikeSections.entries,
+                dislikeDeletions = dislikeSections.deletions,
             )),
             syncResult = SyncResult(
                 success = true,

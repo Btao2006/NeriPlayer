@@ -31,23 +31,29 @@ import moe.ouom.neriplayer.platform.netease.api.request.buildNeteasePlaylistAddT
 import moe.ouom.neriplayer.platform.netease.api.request.buildNeteaseCloudParams
 import moe.ouom.neriplayer.platform.netease.api.request.buildNeteaseFollowedArtistsParams
 import moe.ouom.neriplayer.platform.netease.api.request.NeteaseScrobble
+import moe.ouom.neriplayer.platform.netease.api.request.NETEASE_PLAYLIST_ALREADY_SUBSCRIBED_CODE
+import moe.ouom.neriplayer.platform.netease.api.request.NETEASE_SCROBBLE_FALLBACK_DEVICE_NAME
+import moe.ouom.neriplayer.platform.netease.api.request.NETEASE_SONG_ALREADY_LIKED_CODE
 import moe.ouom.neriplayer.platform.netease.api.request.NeteaseScrobbleIdentity
+import moe.ouom.neriplayer.platform.netease.api.request.buildNeteaseDesktopLikeRequest
+import moe.ouom.neriplayer.platform.netease.api.request.buildNeteasePlaylistSubscriptionRequest
+import moe.ouom.neriplayer.platform.netease.api.request.isNeteaseDesktopLikeRefused
+import moe.ouom.neriplayer.platform.netease.api.request.isNeteaseLikeAnswered
 import moe.ouom.neriplayer.common.json.JsonUtil.jsonQuote
 import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.network.http.awaitResponse
+import moe.ouom.neriplayer.network.http.isConnectionNeverMade
 import moe.ouom.neriplayer.network.http.isTransientHttp2StreamReset
 import moe.ouom.neriplayer.common.io.readBytesLimited
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import moe.ouom.neriplayer.network.http.nonReplayable
-import okhttp3.Cookie
 import okio.ByteString.Companion.encodeUtf8
 import okhttp3.CookieJar
 import okhttp3.FormBody
-import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
-import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -56,60 +62,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.nio.charset.StandardCharsets
-import java.security.SecureRandom
 import java.util.Locale
 import java.util.zip.GZIPInputStream
-import moe.ouom.neriplayer.network.proxy.DynamicProxySelector
-import moe.ouom.neriplayer.network.proxy.NetworkDns
-
-internal fun mergeNeteaseRequestCookies(
-    persistedCookies: Map<String, String>,
-    runtimeCookies: Map<String, String>,
-    requestContextCookies: Map<String, String> = emptyMap()
-): Map<String, String> {
-    return LinkedHashMap<String, String>().apply {
-        requestContextCookies.forEach { (name, value) ->
-            if (name.isNotBlank() && value.isNotBlank()) {
-                put(name, value)
-            }
-        }
-        persistedCookies.forEach { (name, value) ->
-            if (name.isNotBlank() && value.isNotBlank()) {
-                put(name, value)
-            }
-        }
-        runtimeCookies.forEach { (name, value) ->
-            if (name.isNotBlank() && value.isNotBlank()) {
-                put(name, value)
-            }
-        }
-        putIfAbsent("os", "pc")
-        putIfAbsent("appver", "8.10.35")
-    }
-}
-
-fun mergeNeteaseSessionCookies(
-    persistedCookies: Map<String, String>,
-    runtimeCookies: Map<String, String>
-): Map<String, String> {
-    val result = persistedCookies.toMutableMap()
-    listOf("NMTID", "__csrf").forEach { name ->
-        runtimeCookies[name]
-            ?.takeIf(String::isNotBlank)
-            ?.let { value -> result[name] = value }
-    }
-    return result
-}
-
-internal fun shouldPreheatNeteaseWeapiSession(
-    persistedCookies: Map<String, String>,
-    requestCookies: Map<String, String>,
-    usePersistedCookies: Boolean
-): Boolean {
-    return usePersistedCookies &&
-        !persistedCookies["MUSIC_U"].isNullOrBlank() &&
-        requestCookies["__csrf"].isNullOrBlank()
-}
+import kotlin.time.Duration.Companion.milliseconds
 
 internal fun buildNeteaseRadarPlaylistMetadataParams(playlistId: Long): Map<String, Any> {
     require(playlistId > 0L) { "playlistId must be positive" }
@@ -137,281 +92,22 @@ internal fun buildNeteaseSearchParams(
 private const val NETEASE_MAIN_HOST = "music.163.com"
 private const val NETEASE_SEARCH_URL = "https://$NETEASE_MAIN_HOST/weapi/cloudsearch/get/web"
 private const val NETEASE_PC_SEARCH_URL = "https://interface.music.163.com/eapi/cloudsearch/pc"
-private const val NETEASE_REQUEST_OS = "pc"
-private const val NETEASE_REQUEST_APP_VERSION = "8.10.35"
-
-private fun newNeteaseSessionCookieValue(): String {
-    val bytes = ByteArray(16)
-    SecureRandom().nextBytes(bytes)
-    val hex = "0123456789abcdef"
-    return buildString(bytes.size * 2) {
-        bytes.forEach { byte ->
-            val value = byte.toInt() and 0xff
-            append(hex[value ushr 4])
-            append(hex[value and 0x0f])
-        }
-    }
-}
-
-private fun normalizeNeteasePersistedCookies(cookies: Map<String, String>): Map<String, String> {
-    return cookies.toMutableMap().apply {
-        putIfAbsent("os", NETEASE_REQUEST_OS)
-        putIfAbsent("appver", NETEASE_REQUEST_APP_VERSION)
-    }.toMap()
-}
-
-private fun neteaseAuthCookieFingerprint(cookies: Map<String, String>): String {
-    return cookies
-        .filterKeys { key ->
-            key !in setOf("NMTID", "__csrf", "_ntes_nuid", "__remember_me", "os", "appver")
-        }
-        .entries
-        .sortedBy { entry -> entry.key }
-        .joinToString("\u0000") { entry -> "${entry.key}=${entry.value}" }
-}
-
-internal class NeteaseRequestSession(
-    initialPersistedCookies: Map<String, String>
-) {
-    private val cookieStore: MutableMap<String, MutableList<Cookie>> = mutableMapOf()
-    private val cookieLock = Any()
-    private var persistedCookies = initialPersistedCookies
-    private val requestContextCookies = mapOf(
-        "__remember_me" to "true",
-        "_ntes_nuid" to newNeteaseSessionCookieValue(),
-        "NMTID" to newNeteaseSessionCookieValue()
-    )
-    internal val personalizedSessionLock = Any()
-    private var preheatedAuthCookieFingerprint: String? = null
-
-    internal val cookieJar = object : CookieJar {
-        override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-            saveResponseCookies(cookies)
-        }
-
-        override fun loadForRequest(url: HttpUrl): List<Cookie> {
-            return requestCookiesForUrl(url)
-                .map { (name, value) ->
-                    Cookie.Builder()
-                        .name(name)
-                        .value(value)
-                        .hostOnlyDomain(url.host)
-                        .path("/")
-                        .build()
-                }
-        }
-    }
-
-    internal var okHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .cookieJar(cookieJar)
-        // use a dynamic ProxySelector so bypass can be toggled at runtime
-        .dns(NetworkDns)
-        .proxySelector(DynamicProxySelector)
-        .build()
-        private set
-    internal val http1RetryClient: OkHttpClient = okHttpClient.newBuilder()
-        .protocols(listOf(Protocol.HTTP_1_1))
-        .build()
-
-    @VisibleForTesting
-    internal fun setOkHttpClientForTest(client: OkHttpClient) {
-        okHttpClient = client
-    }
-
-    fun hasLogin(): Boolean = synchronized(cookieLock) {
-        !persistedCookies["MUSIC_U"].isNullOrBlank()
-    }
-
-    fun persistedCookiesSnapshot(): Map<String, String> = synchronized(cookieLock) {
-        persistedCookies
-    }
-
-    fun authCookieFingerprint(): String = synchronized(cookieLock) {
-        neteaseAuthCookieFingerprint(persistedCookies)
-    }
-
-    fun replacePersistedCookies(snapshot: Map<String, String>) {
-        synchronized(cookieLock) {
-            persistedCookies = snapshot
-            cookieStore.clear()
-            seedCookieJarFromPersistedLocked("music.163.com", snapshot)
-            seedCookieJarFromPersistedLocked("interface.music.163.com", snapshot)
-            preheatedAuthCookieFingerprint = null
-        }
-    }
-
-    init {
-        synchronized(cookieLock) {
-            seedCookieJarFromPersistedLocked("music.163.com", persistedCookies)
-            seedCookieJarFromPersistedLocked("interface.music.163.com", persistedCookies)
-        }
-    }
-
-    private fun seedCookieJarFromPersistedLocked(
-        host: String,
-        snapshot: Map<String, String>
-    ) {
-        val list = cookieStore.getOrPut(host) { mutableListOf() }
-        snapshot.forEach { (name, value) ->
-            val c = Cookie.Builder()
-                .name(name)
-                .value(value)
-                .domain(host)    // 域 Cookie
-                .path("/")
-                .build()
-            list.removeAll { it.sameCookieIdentity(c) }
-            list.add(c)
-        }
-    }
-
-    fun cookiesSnapshot(): Map<String, String> {
-        return synchronized(cookieLock) {
-            evictExpiredCookiesLocked()
-            val result = LinkedHashMap<String, String>()
-            cookieStore.values.forEach { list -> list.forEach { cookie -> result[cookie.name] = cookie.value } }
-            result
-        }
-    }
-
-    fun requestCookiesForUrl(requestUrl: HttpUrl): Map<String, String> {
-        return synchronized(cookieLock) {
-            requestCookiesForUrlLocked(requestUrl)
-        }
-    }
-
-    fun hasPreheatedPersonalizedSession(
-        fingerprint: String,
-        requestUrl: HttpUrl
-    ): Boolean {
-        synchronized(cookieLock) {
-            return preheatedAuthCookieFingerprint == fingerprint &&
-                !requestCookiesForUrlLocked(requestUrl)["__csrf"].isNullOrBlank()
-        }
-    }
-
-    fun markPersonalizedSessionPreheated(
-        fingerprint: String,
-        requestUrl: HttpUrl
-    ) {
-        synchronized(cookieLock) {
-            preheatedAuthCookieFingerprint = if (
-                neteaseAuthCookieFingerprint(persistedCookies) == fingerprint &&
-                !requestCookiesForUrlLocked(requestUrl)["__csrf"].isNullOrBlank()
-            ) {
-                fingerprint
-            } else {
-                null
-            }
-        }
-    }
-
-    fun needsWeapiSessionPreheat(
-        requestUrl: HttpUrl,
-        usePersistedCookies: Boolean
-    ): Boolean {
-        return synchronized(cookieLock) {
-            shouldPreheatNeteaseWeapiSession(
-                persistedCookies = persistedCookies,
-                requestCookies = requestCookiesForUrlLocked(requestUrl),
-                usePersistedCookies = usePersistedCookies
-            )
-        }
-    }
-
-    private fun saveResponseCookies(cookies: List<Cookie>) {
-        synchronized(cookieLock) {
-            cookies.forEach { fresh ->
-                removeStoredCookie(fresh)
-                if (fresh.isUsableCookie()) {
-                    cookieStore.getOrPut(fresh.domain) { mutableListOf() }.add(fresh)
-                }
-            }
-        }
-    }
-
-    private fun removeStoredCookie(cookie: Cookie) {
-        cookieStore.values.forEach { cookies ->
-            cookies.removeAll { it.sameCookieIdentity(cookie) }
-        }
-    }
-
-    private fun Cookie.isUsableCookie(): Boolean {
-        return value.isNotBlank() && expiresAt > System.currentTimeMillis()
-    }
-
-    private fun Cookie.sameCookieIdentity(other: Cookie): Boolean {
-        return name == other.name && domain == other.domain && path == other.path
-    }
-
-    private fun requestCookiesForUrlLocked(requestUrl: HttpUrl): Map<String, String> {
-        evictExpiredCookiesLocked()
-        val storedCookies = LinkedHashMap<String, String>()
-        cookieStore.values
-            .asSequence()
-            .flatMap { it.asSequence() }
-            .filter { cookie -> cookie.matches(requestUrl) }
-            .sortedWith(
-                compareBy<Cookie> { cookie -> cookie.domain.length }
-                    .thenBy { cookie -> cookie.path.length }
-                    .thenBy { cookie -> cookie.name }
-            )
-            .forEach { cookie -> storedCookies[cookie.name] = cookie.value }
-        return mergeNeteaseRequestCookies(
-            persistedCookies = persistedCookies,
-            runtimeCookies = storedCookies,
-            requestContextCookies = requestContextCookies
-        )
-    }
-
-    private fun evictExpiredCookiesLocked() {
-        val now = System.currentTimeMillis()
-        cookieStore.values.forEach { cookies ->
-            cookies.removeAll { it.expiresAt <= now }
-        }
-    }
-}
-
-internal class NeteaseRequestSessionStore {
-    private val sessionLock = Any()
-
-    @Volatile
-    private var activeSession = NeteaseRequestSession(emptyMap())
-
-    fun currentSession(): NeteaseRequestSession = activeSession
-
-    fun setPersistedCookies(cookies: Map<String, String>): NeteaseRequestSession {
-        val snapshot = normalizeNeteasePersistedCookies(cookies)
-        return synchronized(sessionLock) {
-            val current = activeSession
-            if (current.persistedCookiesSnapshot() == snapshot) {
-                return@synchronized current
-            }
-            if (current.authCookieFingerprint() != neteaseAuthCookieFingerprint(snapshot)) {
-                NeteaseRequestSession(snapshot).also { replacement ->
-                    activeSession = replacement
-                }
-            } else {
-                current.replacePersistedCookies(snapshot)
-                current
-            }
-        }
-    }
-
-    fun logout() {
-        synchronized(sessionLock) {
-            activeSession = NeteaseRequestSession(emptyMap())
-        }
-    }
-}
+private const val PRIVATE_PLAYLIST = "10"
 
 class NeteaseClient internal constructor(
     private val commentCheckToken: suspend () -> String,
-    private val sessionStore: NeteaseRequestSessionStore = NeteaseRequestSessionStore()
+    private val sessionStore: NeteaseRequestSessionStore = NeteaseRequestSessionStore(),
+    private val deviceName: () -> String = { NETEASE_SCROBBLE_FALLBACK_DEVICE_NAME }
 ) {
-    constructor(commentCheckToken: suspend () -> String) : this(commentCheckToken, NeteaseRequestSessionStore())
+    /** [deviceName] 要和听歌打卡传的一致，网易云才会把两者当作同一台设备 */
+    constructor(
+        deviceName: () -> String = { NETEASE_SCROBBLE_FALLBACK_DEVICE_NAME },
+        commentCheckToken: suspend () -> String
+    ) : this(commentCheckToken, NeteaseRequestSessionStore(), deviceName)
 
     private companion object {
         const val MAX_RESPONSE_BYTES = 4L * 1024L * 1024L
+        const val PLAYLIST_TOKEN_TIMEOUT_MS = 40_000L
     }
 
     private val neteaseMainUrl = "https://$NETEASE_MAIN_HOST/".toHttpUrl()
@@ -512,7 +208,8 @@ class NeteaseClient internal constructor(
         mode: CryptoMode,
         method: String,
         usePersistedCookies: Boolean,
-        retryHttp1OnStreamReset: Boolean = false
+        retryHttp1OnStreamReset: Boolean = false,
+        once: Boolean = false
     ): String {
         ensureWeapiSessionIfNeeded(session, mode, usePersistedCookies)
         val request = buildRequest(
@@ -524,7 +221,7 @@ class NeteaseClient internal constructor(
             session = session
         )
         return try {
-            executeRequest(session.okHttpClient, request)
+            executeRequest(if (once) session.onceClient else session.okHttpClient, request)
         } catch (error: IOException) {
             if (!retryHttp1OnStreamReset || !error.isTransientHttp2StreamReset()) throw error
             NPLogger.w(
@@ -542,7 +239,8 @@ class NeteaseClient internal constructor(
         method: String = "POST",
         usePersistedCookies: Boolean = true,
         retryHttp1OnStreamReset: Boolean = false,
-        session: NeteaseRequestSession = sessionStore.currentSession()
+        session: NeteaseRequestSession = sessionStore.currentSession(),
+        once: Boolean = false
     ): String {
         if (mode == CryptoMode.WEAPI) {
             withContext(Dispatchers.IO) {
@@ -558,7 +256,7 @@ class NeteaseClient internal constructor(
             session = session
         )
         return try {
-            executeRequestCancellable(session.okHttpClient, request)
+            executeRequestCancellable(if (once) session.onceClient else session.okHttpClient, request)
         } catch (error: IOException) {
             if (!retryHttp1OnStreamReset || !error.isTransientHttp2StreamReset()) throw error
             NPLogger.w(
@@ -634,7 +332,7 @@ class NeteaseClient internal constructor(
 
         builder.url(reqUrl)
 
-        when (method.uppercase(Locale.getDefault())) {
+        when (method.uppercase(Locale.ROOT)) {
             "POST" -> {
                 val formBodyBuilder = FormBody.Builder(StandardCharsets.UTF_8)
                 bodyParams.forEach { (k, v) -> formBodyBuilder.add(k, v) }
@@ -664,7 +362,7 @@ class NeteaseClient internal constructor(
 
     private fun readResponseString(response: Response): String {
         val responseBody = response.body
-        val encoding = response.header("Content-Encoding")?.lowercase(Locale.getDefault())
+        val encoding = response.header("Content-Encoding")?.lowercase(Locale.ROOT)
         val bytes = when (encoding) {
             "br" -> BrotliInputStream(responseBody.byteStream()).use {
                 it.readBytesLimited(MAX_RESPONSE_BYTES)
@@ -678,7 +376,7 @@ class NeteaseClient internal constructor(
             val message = String(bytes, StandardCharsets.UTF_8)
             throw IOException("HTTP ${response.code}: $message")
         }
-        return String(bytes, StandardCharsets.UTF_8)
+        return logNeteaseRejection(response.request.url.encodedPath, String(bytes, StandardCharsets.UTF_8))
     }
 
     @Throws(IOException::class)
@@ -841,12 +539,12 @@ class NeteaseClient internal constructor(
         return try {
             val code = JSONObject(resp).optInt("code", -1)
             if (code == 301 && hasLogin()) {
-                try { ensureWeapiSession() } catch (_: Exception) {}
+                try { ensureWeapiSession() } catch (e: Exception) { NPLogger.fallback("NERI-NeteaseClient", "getSongDownloadUrl($songId) session preheat failed after code=301", e) }
                 resp = call(usePersistedCookies = true)
             }
             resp
-        } catch (_: Exception) {
-            resp
+        } catch (e: Exception) {
+            NPLogger.fallback("NERI-NeteaseClient", "getSongDownloadUrl($songId) retry failed, keep first response", e); resp
         }
     }
 
@@ -934,17 +632,6 @@ class NeteaseClient internal constructor(
         )
         return request(url, params, CryptoMode.EAPI, "POST", usePersistedCookies = true)
     }
-    
-    @Throws(IOException::class)
-    fun getUserDjRadios(userId: Long, offset: Int = 0, limit: Int = 30): String {
-        val url = "https://music.163.com/weapi/user/djradio/get/subed"
-        val params = mutableMapOf<String, Any>(
-            "uid" to userId.toString(),
-            "offset" to offset.toString(),
-            "limit" to limit.toString()
-        )
-        return request(url, params, CryptoMode.WEAPI, "POST", usePersistedCookies = true)
-    }
 
     @Throws(IOException::class)
     fun getAlbumDetail(albumId: Long, n: Int = 100000, s: Int = 8): String {
@@ -979,13 +666,6 @@ class NeteaseClient internal constructor(
     @Throws(IOException::class)
     fun getArtistDetail(artistId: Long): String {
         val url = "https://music.163.com/api/artist/head/info/get"
-        val params = mapOf("id" to artistId.toString())
-        return request(url, params, CryptoMode.API, "POST", usePersistedCookies = true)
-    }
-
-    @Throws(IOException::class)
-    fun getArtistDynamic(artistId: Long): String {
-        val url = "https://music.163.com/api/artist/detail/dynamic"
         val params = mapOf("id" to artistId.toString())
         return request(url, params, CryptoMode.API, "POST", usePersistedCookies = true)
     }
@@ -1065,7 +745,7 @@ class NeteaseClient internal constructor(
         )
     }
 
-    internal fun createVerifiedPlaylistAdder(playlistId: Long): (suspend (List<Long>) -> String?)? {
+    internal fun createVerifiedPlaylistAdder(playlistId: Long, once: Boolean = false): (suspend (List<Long>) -> String?)? {
         val session = sessionStore.currentSession()
         if (!session.hasLogin()) return null
         var verificationRequested = false
@@ -1080,19 +760,22 @@ class NeteaseClient internal constructor(
             if (checkToken.isBlank()) return@add null
             requestVerifiedPlaylistAdd(
                 session,
-                buildNeteasePlaylistAddTracksParams(playlistId, songIds, checkToken)
+                buildNeteasePlaylistAddTracksParams(playlistId, songIds, checkToken),
+                once
             )
         }
     }
 
     private suspend fun requestVerifiedPlaylistAdd(
         session: NeteaseRequestSession,
-        params: Map<String, Any>
+        params: Map<String, Any>,
+        once: Boolean
     ): String {
         suspend fun addBatch(): String = requestCancellable(
             url = "https://music.163.com/weapi/playlist/manipulate/tracks",
             params = params,
-            session = session
+            session = session,
+            once = once
         )
         val response = addBatch()
         if (runCatching { JSONObject(response).optInt("code") }.getOrNull() != 301) return response
@@ -1101,8 +784,8 @@ class NeteaseClient internal constructor(
             withContext(Dispatchers.IO) { ensureWeapiSession(session) }
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
-            NPLogger.w("NERI-NeteaseClient", "Verified playlist session refresh failed")
+        } catch (error: Exception) {
+            NPLogger.w("NERI-NeteaseClient", "Verified playlist session refresh failed", error)
         }
         if (sessionStore.currentSession() !== session) return "{\"code\":301}"
         return addBatch()
@@ -1114,77 +797,10 @@ class NeteaseClient internal constructor(
             commentCheckToken()
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
-            NPLogger.w("NERI-NeteaseClient", "Playlist verification unavailable")
+        } catch (error: Exception) {
+            NPLogger.w("NERI-NeteaseClient", "Playlist verification unavailable", error)
             ""
         }
-    }
-
-    @Throws(IOException::class)
-    fun getDjRadioDetail(radioId: Long, n: Int = 100000, s: Int = 8): String {
-        val url = "https://music.163.com/api/v6/playlist/detail"
-        val params = mutableMapOf<String, Any>(
-            "id" to radioId.toString(),
-            "n" to n.toString(),
-            "s" to s.toString()
-        )
-        return request(url, params, CryptoMode.API, "POST", usePersistedCookies = true)
-    }
-
-    @Throws(IOException::class)
-    fun getRelatedPlaylists(playlistId: Long): String {
-        return try {
-            val html = request(
-                url = "https://music.163.com/playlist",
-                params = mapOf("id" to playlistId.toString()),
-                mode = CryptoMode.API,
-                method = "GET",
-                usePersistedCookies = true
-            )
-
-            val regex = Regex(
-                pattern = """<div class="cver u-cover u-cover-3">[\s\S]*?<img src="([^"]+)">[\s\S]*?<a class="sname f-fs1 s-fc0" href="([^"]+)"[^>]*>([^<]+?)</a>[\s\S]*?<a class="nm nm f-thide s-fc3" href="([^"]+)"[^>]*>([^<]+?)</a>""",
-                options = setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
-            )
-
-            val items = mutableListOf<String>()
-
-            for (m in regex.findAll(html)) {
-                val coverRaw = m.groupValues[1]
-                val cover = coverRaw.replace(Regex("""\?param=\d+y\d+$"""), "")
-                val playlistHref = m.groupValues[2]
-                val playlistName = m.groupValues[3]
-                val userHref = m.groupValues[4]
-                val nickname = m.groupValues[5]
-
-                val playlistIdStr = playlistHref.removePrefix("/playlist?id=")
-                val userIdStr = userHref.removePrefix("/user/home?id=")
-
-                val itemJson = """
-                    {
-                      "creator": { "userId": ${jsonQuote(userIdStr)}, "nickname": ${jsonQuote(nickname)} },
-                      "coverImgUrl": ${jsonQuote(cover)},
-                      "name": ${jsonQuote(playlistName)},
-                      "id": ${jsonQuote(playlistIdStr)}
-                    }
-                """.trimIndent()
-                items.add(itemJson)
-            }
-
-            """
-                { "code": 200, "playlists": [${items.joinToString(",")}] }
-            """.trimIndent()
-        } catch (e: Exception) {
-            """{ "code": 500, "msg": ${jsonQuote(e.message ?: "error")} }"""
-        }
-    }
-
-    @Throws(IOException::class)
-    fun getHighQualityTags(): String {
-        val url = "https://music.163.com/api/playlist/highquality/tags"
-        val params = emptyMap<String, Any>()
-        NPLogger.d("NERI-Netease", "getHighQualityTags calling")
-        return request(url, params, CryptoMode.WEAPI, "POST", usePersistedCookies = true)
     }
 
     @Throws(IOException::class)
@@ -1231,7 +847,7 @@ class NeteaseClient internal constructor(
                 put("count", created.length())
             }.toString()
         } catch (e: Exception) {
-            """{ "code": 500, "msg": ${jsonQuote(e.message ?: "parse error")} }"""
+            NPLogger.w("NERI-NeteaseClient", "getUserCreatedPlaylists response could not be parsed, responseChars=${raw.length}", e); """{ "code": 500, "msg": ${jsonQuote(e.message ?: "parse error")} }"""
         }
     }
 
@@ -1261,7 +877,7 @@ class NeteaseClient internal constructor(
                 put("count", created.length())
             }.toString()
         } catch (e: Exception) {
-            """{ "code": 500, "msg": ${jsonQuote(e.message ?: "parse error")} }"""
+            NPLogger.w("NERI-NeteaseClient", "getUserStaredAlbums response could not be parsed, responseChars=${raw.length}", e); """{ "code": 500, "msg": ${jsonQuote(e.message ?: "parse error")} }"""
         }
     }
     
@@ -1290,7 +906,7 @@ class NeteaseClient internal constructor(
                 put("count", subs.length())
             }.toString()
         } catch (e: Exception) {
-            """{ "code": 500, "msg": ${jsonQuote(e.message ?: "parse error")} }"""
+            NPLogger.w("NERI-NeteaseClient", "getUserSubscribedPlaylists response could not be parsed, responseChars=${raw.length}", e); """{ "code": 500, "msg": ${jsonQuote(e.message ?: "parse error")} }"""
         }
     }
 
@@ -1324,20 +940,8 @@ class NeteaseClient internal constructor(
                 """{ "code": 404, "msg": "liked playlist not found", "neriplayerLikedPlaylistNotFound": true }"""
             }
         } catch (e: Exception) {
-            """{ "code": 500, "msg": ${jsonQuote(e.message ?: "parse error")} }"""
+            NPLogger.w("NERI-NeteaseClient", "getLikedPlaylistId response could not be parsed, responseChars=${raw.length}", e); """{ "code": 500, "msg": ${jsonQuote(e.message ?: "parse error")} }"""
         }
-    }
-
-    /**
-     * 获取用户喜欢的所有歌曲 ID
-     * @param userId 用户 ID; 传 0 时自动使用当前登录用户 ID
-     */
-    @Throws(IOException::class)
-    fun getUserLikedSongIds(userId: Long): String {
-        val uid = if (userId == 0L) getCurrentUserId() else userId
-        val url = "https://music.163.com/weapi/song/like/get"
-        val params = mapOf("uid" to uid.toString())
-        return request(url, params, CryptoMode.WEAPI, "POST", usePersistedCookies = true)
     }
 
     /**
@@ -1351,22 +955,176 @@ class NeteaseClient internal constructor(
         return callWeApi("/radio/like", buildSongLikeParams(songId, like, time), usePersistedCookies = true)
     }
 
-    internal fun createSongLiker(): (Long) -> String {
+    /** [once] 为 true 时每个请求只发一次，网络断在半路就算失败 */
+    fun openFavoriteSession(once: Boolean = false): FavoriteSession? =
+        sessionStore.currentSession().takeIf { it.hasLogin() }?.let { FavoriteSession(it, once) }
+
+    inner class FavoriteSession internal constructor(
+        private val session: NeteaseRequestSession,
+        private val once: Boolean = false
+    ) {
+        val isCurrent: Boolean
+            get() = sessionStore.currentSession() === session
+
+        fun accountId(): Long = validate {
+            val response = requestFavoriteEndpoint(session, "/w/nuser/account/get", emptyMap())
+            parseCurrentUserId(response).also { check(it > 0L) }
+        }
+
+        fun likedIds(accountId: Long): Set<Long> = validate {
+            val response = JSONObject(
+                requestFavoriteEndpoint(session, "/song/like/get", mapOf("uid" to accountId.toString()))
+            )
+            check(response.optInt("code") == 200) { "Could not read NetEase favorites" }
+            val ids = response.getJSONArray("ids")
+            val result = ArrayList<Long>(ids.length())
+            for (index in 0 until ids.length()) {
+                result.add(ids.getLong(index).also { check(it > 0L) })
+            }
+            result.toSet()
+        }
+
+        fun setLiked(songId: Long, liked: Boolean) {
+            validate {
+                val response = JSONObject(requestSongLike(session, buildSongLikeParams(songId, liked), once))
+                val alreadyLiked = liked && response.optInt("code") == NETEASE_SONG_ALREADY_LIKED_CODE
+                if (!alreadyLiked) requireFavoriteSaved(response)
+            }
+        }
+
+        /**
+         * 收藏要带现取的校验令牌，拿不到时照常发送，由网易云决定接不接受。
+         *
+         * 取令牌要好几秒，[stillWanted] 在真正发送前再问一次；返回 false 表示没有发送。
+         */
+        suspend fun setPlaylistSubscribed(
+            playlistId: Long,
+            subscribed: Boolean,
+            stillWanted: suspend () -> Boolean = { true }
+        ): Boolean {
+            require(playlistId > 0L)
+            // 每一步都可能等很久，分开核对账号，换过账号就不再往下走
+            validate {
+                withContext(Dispatchers.IO) {
+                    ensureWeapiSessionIfNeeded(session, CryptoMode.WEAPI, usePersistedCookies = true)
+                }
+            }
+            // 网页卡住时脚本可能一直没有回音，不能让后面的同步跟着等
+            val checkToken = if (!subscribed) "" else validate {
+                withTimeoutOrNull(PLAYLIST_TOKEN_TIMEOUT_MS.milliseconds) { playlistVerificationToken() }.orEmpty()
+            }
+            if (!stillWanted()) return false
+            validate {
+                val cookies = session.requestCookiesForUrl(neteaseMainUrl)
+                val request = buildNeteasePlaylistSubscriptionRequest(playlistId, subscribed, cookies, checkToken)
+                val response = JSONObject(executeRequestCancellable(ownCookieClient(session, once), request))
+                val alreadySubscribed =
+                    subscribed && response.optInt("code") == NETEASE_PLAYLIST_ALREADY_SUBSCRIBED_CODE
+                if (!alreadySubscribed) requireFavoriteSaved(response)
+            }
+            return true
+        }
+
+        /** 新歌单只有自己看得到，返回编号 */
+        fun createPlaylist(title: String): Long = validate {
+            val params = mapOf("name" to title, "privacy" to PRIVATE_PLAYLIST, "type" to "NORMAL")
+            writeFavorite("/playlist/create", params).optLong("id").also { check(it > 0L) { "NetEase named no new playlist" } }
+        }
+
+        fun removeFromPlaylist(playlistId: Long, songIds: List<Long>) {
+            val params = buildNeteasePlaylistAddTracksParams(playlistId, songIds, operation = "del")
+            validate { writeFavorite("/playlist/manipulate/tracks", params) }
+        }
+
+        private fun writeFavorite(path: String, params: Map<String, Any>): JSONObject =
+            requireFavoriteSaved(JSONObject(requestFavoriteEndpoint(session, path, params, once)))
+
+        private fun requireFavoriteSaved(response: JSONObject): JSONObject {
+            if (response.optInt("code") != 200) {
+                throw neteaseApiFailureOrNull(response) ?: IOException("NetEase favorite response has no code")
+            }
+            return response
+        }
+
+        fun addToPlaylist(playlistId: Long, songIds: List<Long>): String = validate {
+            requestFavoriteEndpoint(
+                session, "/playlist/manipulate/tracks", buildNeteasePlaylistAddTracksParams(playlistId, songIds), once
+            )
+        }
+
+        private inline fun <T> validate(request: () -> T): T {
+            check(isCurrent) { "NetEase account changed" }
+            val result = request()
+            check(isCurrent) { "NetEase account changed" }
+            return result
+        }
+    }
+
+    private fun requestFavoriteEndpoint(
+        session: NeteaseRequestSession,
+        path: String,
+        params: Map<String, Any>,
+        once: Boolean = false
+    ): String = requestForSession(
+        session, "https://music.163.com/weapi$path", params, CryptoMode.WEAPI, "POST",
+        usePersistedCookies = true, once = once
+    )
+
+    /**
+     * 给自己写好 Cookie 的请求用。会话的 CookieJar 会混进默认的 os=pc / appver，和请求自称的身份对不上；
+     * 手工放进请求头的 Cookie 跟着重定向走，会把登录凭据带到别的地址。
+     */
+    private fun ownCookieClient(session: NeteaseRequestSession, once: Boolean): OkHttpClient =
+        (if (once) session.onceClient else session.okHttpClient).newBuilder()
+            .cookieJar(CookieJar.NO_COOKIES).followRedirects(false).build()
+
+    internal fun createSongLiker(once: Boolean = false): (Long) -> String {
         val session = sessionStore.currentSession()
+        // 发出去却没拿到答复的歌曲可能已经写进去了，再试时不能走网页端
+        val answered = mutableMapOf<Long, Boolean>()
         return { songId ->
             if (!session.hasLogin() || sessionStore.currentSession() !== session) {
                 "{\"code\":301}"
             } else {
-                requestForSession(
-                    session = session,
-                    url = "https://music.163.com/weapi/radio/like",
-                    params = buildSongLikeParams(songId),
-                    mode = CryptoMode.WEAPI,
-                    method = "POST",
-                    usePersistedCookies = true
-                )
+                val webAllowed = answered[songId] != false
+                answered[songId] = false
+                requestSongLike(session, buildSongLikeParams(songId), once, webAllowed).also {
+                    answered[songId] = isNeteaseLikeAnswered(it)
+                }
             }
         }
+    }
+
+    /**
+     * 先走桌面端接口，它不认或连不上时再用原来的网页端接口。
+     * 已经喜欢过的歌曲在桌面端再发一次只会回 502，在网页端被拒绝却会一起取消，所以可能写进去过的歌曲
+     * 要把 [webAllowed] 设为 false。
+     */
+    private fun requestSongLike(
+        session: NeteaseRequestSession,
+        params: Map<String, Any>,
+        once: Boolean,
+        webAllowed: Boolean = true
+    ): String {
+        val identity = NeteaseScrobbleIdentity(
+            musicU = session.persistedCookiesSnapshot()["MUSIC_U"].orEmpty(),
+            sessionCookies = session.requestCookiesForUrl(neteaseMainUrl),
+            deviceName = deviceName()
+        )
+        val request = buildNeteaseDesktopLikeRequest(identity, params, System.currentTimeMillis())
+        val response = try {
+            ownCookieClient(session, once).newCall(request).execute().use { answer ->
+                if (webAllowed && isNeteaseDesktopLikeRefused(answer.code)) null else readResponseString(answer)
+            }
+        } catch (error: IOException) {
+            if (!webAllowed || !error.isConnectionNeverMade()) throw error
+            null
+        }
+        if (response != null && !(webAllowed && isNeteaseDesktopLikeRefused(response))) return response
+        // 等待期间可能换了账号，不能再往原来的账号写一次
+        check(sessionStore.currentSession() === session) { "NetEase account changed" }
+        NPLogger.i("NERI-NeteaseClient", "Desktop like not accepted, trying the web endpoint")
+        return requestFavoriteEndpoint(session, "/radio/like", params, once)
     }
 
     private fun buildSongLikeParams(
@@ -1422,7 +1180,10 @@ class NeteaseClient internal constructor(
      */
     @Throws(IOException::class)
     fun getCurrentUserId(): Long {
-        val raw = getCurrentUserAccount()
+        return parseCurrentUserId(getCurrentUserAccount())
+    }
+
+    private fun parseCurrentUserId(raw: String): Long {
         val root = JSONObject(raw)
         if (root.optInt("code", -1) != 200) {
             throw IllegalStateException("获取用户信息失败: $raw")
@@ -1458,10 +1219,10 @@ class NeteaseClient internal constructor(
         try {
             val code = JSONObject(resp).optInt("code", 200)
             if (code == 301 && this.hasLogin()) {
-                try { this.ensureWeapiSession() } catch (_: Exception) {}
+                try { this.ensureWeapiSession() } catch (e: Exception) { NPLogger.fallback("NERI-NeteaseClient", "getLyricNew($songId) session preheat failed after code=301", e) }
                 resp = call()
             }
-        } catch (_: Exception) { }
+        } catch (e: Exception) { NPLogger.fallback("NERI-NeteaseClient", "getLyricNew($songId) retry failed, keep first response", e) }
         return resp
     }
 
@@ -1588,6 +1349,17 @@ class NeteaseClient internal constructor(
         )
     }
 
+    /** 副歌起止时间。匿名可用；未收录时 `chorus` 为空数组。ids 必须带方括号。 */
+    suspend fun getSongChorusCancellable(songId: Long): String {
+        require(songId > 0L) { "songId 必须为正数" }
+        return requestCancellable(
+            url = "https://music.163.com/api/song/chorus",
+            params = mapOf("ids" to "[$songId]"),
+            mode = CryptoMode.API,
+            method = "POST",
+        )
+    }
+
     /** 歌曲百科创作团队。匿名可用；无数据时 songCreatorsRoleVos 为 null。 */
     suspend fun getSongCreatorsCancellable(songId: Long): String {
         require(songId > 0L) { "songId 必须为正数" }
@@ -1687,16 +1459,15 @@ class NeteaseClient internal constructor(
                     withContext(Dispatchers.IO) { ensureWeapiSession() }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (_: Exception) {
-                }
+                } catch (e: Exception) { NPLogger.fallback("NERI-NeteaseClient", "playmode list session preheat failed after code=301", e) }
                 resp = call(usePersistedCookies = true)
             }
             resp
         } catch (cancelled: CancellationException) {
             // 取消必须继续向上传播，否则会被当成一次普通的官方失败，污染熔断状态
             throw cancelled
-        } catch (_: Exception) {
-            resp
+        } catch (e: Exception) {
+            NPLogger.fallback("NERI-NeteaseClient", "playmode list retry failed, keep first response", e); resp
         }
     }
 }

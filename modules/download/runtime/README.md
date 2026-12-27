@@ -19,6 +19,9 @@
 
 - 平台解析器不支持的容器不直接判为损坏
 - Bilibili 独立 FLAC-in-MP4 音频流可用项目现有版本的 Media3 解析器独立核验
+- 传输完成后的首次校验与最终发布校验使用同一解析器，平台打不开的 FLAC 不会在首次校验被拒绝
+- 支持普通 MP4 与 DASH 分片 MP4；分片文件解析首个分片，其余分片只核对 box 边界
+- 分片文件的时长只取自 `sidx`，且索引须覆盖全部分片、引用的分片都在文件内；没有 `sidx` 或只有局部索引时视为无法确认
 - 核验要求：存在音轨、实测时长、至少一个完整可读样本
 - 解析过程限制读取量与内存分配
 
@@ -34,6 +37,9 @@ Media3 兜底范围：
 
 - 恢复已有收尾操作时，按持久 attempt 和进度检查点重建任务展示
 - 取消须等该 operation 的资产处理和不可取消写入完成，再释放取消状态
+- 启动时即使能列出 SAF 目录，也可能没有权限读取某个 `.npmeta.json`。后台清理遇到这种情况会停止本轮操作，保留文件
+- 下载索引、曲库目录和每首歌的元数据都带着歌词。读取后经 `SyncLyricTexts.share` 与歌单共用同一份文本；整库处理只需要状态和引用时，用 `withoutLyricContents` 丢掉正文。冷启动时多个入口同时要索引，只解析一次
+- 封面修复需要完整的下载库快照。如果无法取得快照，整轮修复会推迟到下次恢复。取得快照后，单首歌曲的文件访问失败只会跳过该曲
 
 ### 清空下载的阶段与不变量
 
@@ -131,6 +137,9 @@ Validation rules:
 
 - Containers unsupported by platform parsers are not treated as damaged outright
 - Bilibili's standalone FLAC-in-MP4 audio stream can be checked independently with the project's existing Media3 version
+- The check after transfer and the check before publication use the same parser, so FLAC that the platform cannot open is not rejected by the first one
+- Both plain and DASH fragmented MP4 are supported; for fragmented files the first fragment is parsed and the rest only have their box boundaries checked
+- A fragmented file's duration comes only from `sidx`, which must cover every fragment and reference only fragments inside the file; without `sidx`, or with one that covers only part of the file, the duration is treated as unconfirmed
 - The check requires an audio track, a measured duration, and at least one complete readable sample
 - Parsing is limited in reads and memory allocation
 
@@ -146,6 +155,9 @@ Resume and cancellation:
 
 - Resuming a post-core operation restores task presentation from the durable attempt and progress checkpoint
 - Cancellation waits for that operation's asset processing and non-cancellable writes before releasing cancellation state
+- At startup, Android may allow listing a SAF directory but deny access to an individual `.npmeta.json` file. Background cleanup stops that pass and leaves the files in place
+- The download index, the song catalog, and each track's metadata all carry lyrics. After reading, `SyncLyricTexts.share` makes them use the same text as playlists; whole-library passes that only need states and references drop the text with `withoutLyricContents`. When several callers need the index during a cold start, it is parsed once
+- Cover repair requires a complete download library snapshot. If the snapshot is unavailable, the entire pass waits until the next recovery. Once the snapshot is available, a file access failure skips only the affected track
 
 ### Clear-downloads stages and invariants
 

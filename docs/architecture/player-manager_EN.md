@@ -10,7 +10,7 @@ State, and the behavior that only concerns that state, lives in owner classes: t
 
 | Reference on `PlayerManager` | Type (package) | Responsible for |
 | --- | --- | --- |
-| `engine` | `PlayerEngineHandles` (`lifecycle/runtime`) | `application`, `player`, the playback cache and conditional HTTP factory, the initialization gate, state files, the cache limit, the offload fallback flag |
+| `engine` | `PlayerEngineHandles` (`lifecycle/runtime`) | `application`, `player`, the playback cache and conditional HTTP factory, the initialization gate, state files, the cache limit, the offload startup fallback flag, the flag that switches to bundled FFmpeg when the platform decoder cannot keep up, and offload failures by route type and codec |
 | `runtimeSession` | `PlayerRuntimeSession` (`lifecycle/runtime`) | `ioScope` / `mainScope` and the owners rebuilt on every initialization (stats, USB routing and liveness, audio device route, sound, transport, sleep timer), carrying the previous USB state across rebuilds |
 | `initialization` | `PlayerInitialization` (`lifecycle`) | Session setup, preference restoration, engine initialization, settings subscriptions, and rollback |
 | Collaborators of `initialization` | `PlayerStartupPreferences` / `PlaybackEngineFactory` / `PlayerSettingsObservers` | Apply startup preferences, assemble the Media3 engine and data sources, and observe playback settings and committed lyric overrides |
@@ -36,6 +36,7 @@ State, and the behavior that only concerns that state, lives in owner classes: t
 | `playbackMediaItems` / `playbackUrlCache` | `PlaybackMediaItems` / `PlaybackUrlCache` | Media items and cache keys, offline cache verification and invalidation |
 | `urlRefresher` | `PlaybackUrlRefresher` | Start URL refreshes, apply results, and resume playback |
 | Created at engine initialization | `PlaybackPlayerListener` / `PlaybackPlayerErrorHandling` | Synchronous Media3 callbacks and ordered playback error recovery |
+| Created at engine initialization | `DecoderStarvationFallback` | Switches to bundled FFmpeg when sound keeps breaking and playback falls behind although the media is buffered |
 | `playbackDemand`, `mediaPrefetcher`, `youtubePrefetch`, `genericUrlPrefetch` | `prefetch` package | Playback demand priority, writing into the playback cache, the YouTube window and warm-up, next-track prefetch |
 | `externalLyricOutput` | `ExternalLyricOutputOwner` (`lyrics/output`) | Bluetooth/Dynamic Island/floating lyric lines, the ColorOS timeline, Xiaomi Super Island and Live Update, Lyricon |
 | `lyricsCaches` | `PlayerLyricsCaches` (`metadata`) | NetEase and YouTube Music lyric LRU caches |
@@ -54,7 +55,7 @@ State, and the behavior that only concerns that state, lives in owner classes: t
 | `statePersistence` | `PlayerStatePersistence` | Playback snapshots, debounced and immediate writes, queue restoration, cold-start resume and local source validation |
 | `queueCommands` | `PlaybackQueueCommands` | Queue display snapshots, inserts, moves, removals, and remote queue updates |
 | `mutations` / `metadataPublication` | `SongMetadataMutations` / `SongMetadataPublication` | Serialize metadata commits and publish to the queue, current song, and repositories |
-| `metadataSearch` / `customMetadata` / `localAssets` | `SongMetadataSearch` / `SongCustomMetadata` / `LocalSongAssetWriter` | Search matches, manual metadata edits, and local tag, artwork, and lyric embedding |
+| `customMetadata` / `localAssets` | `SongCustomMetadata` / `LocalSongAssetWriter` | Manual metadata edits, and local tag, artwork, and lyric embedding |
 | `lyricPersistence` | `SongLyricPersistence` | Lyric and translation edits, sidecar writes, and committed lyric overrides |
 | `heartbeat` / `seek` | `PlaybackHeartbeat` / `PlaybackSeek` | Heartbeat mode and queue refill, seeking, and output synchronization |
 | `listenTogetherStreams` / `networkResume` | `ListenTogetherStreams` / `PlaybackNetworkResume` | Listen Together shared and fallback streams, network recovery, and automatic resume |

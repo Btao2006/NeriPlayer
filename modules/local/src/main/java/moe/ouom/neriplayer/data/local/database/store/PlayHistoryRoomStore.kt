@@ -58,9 +58,7 @@ internal class PlayHistoryRoomStore(
         }
         val removedKeys = previousByKey.keys - nextByKey.keys
         database.withTransaction {
-            if (changedEntries.isNotEmpty()) {
-                database.playHistoryDao().upsert(mapper.toEntities(changedEntries))
-            }
+            mapper.toEntityBatches(changedEntries).forEach { database.playHistoryDao().upsert(it) }
             removedKeys.toList().chunked(500).forEach { chunk ->
                 if (chunk.isNotEmpty()) {
                     database.playHistoryDao().deleteByIdentityKeys(chunk)
@@ -69,6 +67,13 @@ internal class PlayHistoryRoomStore(
             markRoomPrimary(now)
         }
     }
+
+    /** 长音频播放中的位置只改这一行，返回 false 说明表里没有这首歌 */
+    suspend fun saveResumePosition(entry: PlayedEntry): Boolean = database.playHistoryDao().updateResumePosition(
+        identityKey = identityKey(entry),
+        resumePositionMs = entry.resumePositionMs,
+        playedAt = entry.playedAt
+    ) > 0
 
     suspend fun replaceAll(
         entries: List<PlayedEntry>,

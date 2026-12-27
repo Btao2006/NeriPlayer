@@ -1,7 +1,6 @@
 package moe.ouom.neriplayer.ui.screen.server
 
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
@@ -26,6 +25,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performClick
@@ -62,37 +62,6 @@ class MusicServerStateRestorationTest {
 
     @Before
     fun requireComposeHost() = assumeComposeHostAvailable()
-
-    @Test
-    fun entrySelectionSurvivesRestoreAndReturnsThroughTheArtist() {
-        val restoration = StateRestorationTester(composeRule)
-        lateinit var entry: MusicServerEntryState
-        restoration.setContent {
-            entry = rememberMusicServerEntryState()
-            Column {
-                if (entry.opened) {
-                    Text(entry.album?.name ?: entry.artist?.name ?: "Browser")
-                    Button(onClick = entry::back) { Text("Back") }
-                } else Text("Closed")
-            }
-        }
-        composeRule.runOnIdle { entry.opened = true; entry.artist = artist; entry.album = albums[17] }
-
-        restoration.emulateSavedInstanceStateRestore()
-
-        composeRule.onNodeWithText("Album 17").assertIsDisplayed()
-        composeRule.runOnIdle {
-            assertTrue(entry.opened)
-            assertEquals(artist, entry.artist)
-            assertEquals(albums[17], entry.album)
-        }
-        composeRule.onNodeWithText("Back").performClick()
-        composeRule.onNodeWithText(artist.name).assertIsDisplayed()
-        composeRule.onNodeWithText("Back").performClick()
-        composeRule.onNodeWithText("Browser").assertIsDisplayed()
-        composeRule.onNodeWithText("Back").performClick()
-        composeRule.onNodeWithText("Closed").assertIsDisplayed()
-    }
 
     @Test
     fun coldArtistRestoreWaitsForRealAlbumsBeforeRestoringItsAnchor() {
@@ -164,14 +133,20 @@ class MusicServerStateRestorationTest {
                 }
             }
         }
-        composeRule.runOnIdle { scope.launch { scroll.listState.scrollToItem(15, 17) } }
+        // 分栏时歌手资料移到侧边，列表里少了一个表头
+        val split = composeRule.onAllNodesWithTag("creatorDetailSplitLayout").fetchSemanticsNodes().isNotEmpty()
+        val index = if (split) 14 else 15
+        val target = albums[14]
+        composeRule.runOnIdle { scope.launch { scroll.listState.scrollToItem(index, 17) } }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Album 14").assertIsDisplayed().performClick()
+        composeRule.runOnIdle { assertEquals("album:${target.id}", scroll.savedPosition().itemKey) }
+        composeRule.onNodeWithText(target.name).assertIsDisplayed().performClick()
         composeRule.onNodeWithText("Back to artist").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.runOnIdle {
             assertEquals("Album", restoredQuery)
-            assertEquals(15, scroll.listState.firstVisibleItemIndex)
+            assertEquals("album:${target.id}", scroll.savedPosition().itemKey)
+            assertEquals(index, scroll.listState.firstVisibleItemIndex)
             assertEquals(17, scroll.listState.firstVisibleItemScrollOffset)
         }
     }

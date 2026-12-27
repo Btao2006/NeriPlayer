@@ -9,7 +9,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -22,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.ouom.neriplayer.common.R as CoreCommonR
+import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.core.player.privileged.coloros.ColorOsAccessMode
 import moe.ouom.neriplayer.core.player.privileged.coloros.ColorOsConfigBackend
 import moe.ouom.neriplayer.core.player.privileged.coloros.ColorOsConfigCoordinator
@@ -36,15 +36,13 @@ import moe.ouom.neriplayer.ui.screen.tab.settings.component.AutoSettingSpecListI
 import moe.ouom.neriplayer.ui.screen.tab.settings.miuix.MiuixSettingsDialog
 import moe.ouom.neriplayer.ui.screen.tab.settings.miuix.MiuixSettingsSwitch
 import moe.ouom.neriplayer.ui.screen.tab.settings.miuix.MiuixSettingsTextButton
+import moe.ouom.neriplayer.ui.util.rememberStorageSafeScope
 
 @Composable
 internal fun ColorOsLockscreenLyricsSetting(
-    repository: AutoSettingsRepository,
-    highlightTargetId: String?,
-    highlightPulse: Int,
-    onHighlightFinished: (() -> Unit)?,
+    repository: AutoSettingsRepository
 ) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberStorageSafeScope()
     val enabled by repository.colorOsLockscreenLyricsEnabledFlow.collectAsState(initial = false)
     var showConfiguration by rememberSaveable { mutableStateOf(false) }
     AutoSettingSpecListItem(
@@ -59,9 +57,6 @@ internal fun ColorOsLockscreenLyricsSetting(
                 })
             }
         },
-        highlightTargetId = highlightTargetId,
-        highlightPulse = highlightPulse,
-        onHighlightFinished = onHighlightFinished,
         onClick = { showConfiguration = true },
     )
     if (showConfiguration) ColorOsConfigurationDialog(onDismiss = { showConfiguration = false })
@@ -70,7 +65,7 @@ internal fun ColorOsLockscreenLyricsSetting(
 @Composable
 private fun ColorOsConfigurationDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current.applicationContext
-    val scope = rememberCoroutineScope()
+    val scope = rememberStorageSafeScope()
     val journalFile = remember(context) { File(context.noBackupFilesDir, "coloros-lyrics/recovery.json") }
     var modeName by rememberSaveable { mutableStateOf(ColorOsAccessMode.SHIZUKU.name) }
     val mode = ColorOsAccessMode.valueOf(modeName)
@@ -134,14 +129,19 @@ internal suspend fun executeColorOsConfiguration(
         }
         // 先确认本机有目标资源，避免在不受支持的系统上请求提权
         loadColorOsSystemUiAsset(context)
-        ColorOsPrivilegedBackendFactory.open(context, mode).use { backend -> operation(backend) }
+        ColorOsPrivilegedBackendFactory.open(context, mode).use { backend -> operation(backend) }.also { result ->
+            NPLogger.i("ColorOsConfig", "ColorOS lockscreen configuration finished: action=$action, mode=$mode, status=${result.status}, detail=${result.detailCode}")
+        }
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (failure: ColorOsConfigException) {
+        NPLogger.w("ColorOsConfig", "ColorOS lockscreen configuration rejected: action=$action, mode=$mode, status=${failure.status}", failure)
         ColorOsConfigResult(failure.status, canRestore = journalFile.exists(), detailCode = failure.detailCode)
-    } catch (_: SecurityException) {
+    } catch (error: SecurityException) {
+        NPLogger.w("ColorOsConfig", "ColorOS lockscreen configuration denied: action=$action, mode=$mode", error)
         ColorOsConfigResult(ColorOsConfigStatus.PERMISSION_DENIED, canRestore = journalFile.exists())
-    } catch (_: Exception) {
+    } catch (error: Exception) {
+        NPLogger.w("ColorOsConfig", "ColorOS lockscreen configuration failed: action=$action, mode=$mode", error)
         ColorOsConfigResult(ColorOsConfigStatus.ERROR, canRestore = journalFile.exists())
     }
 }

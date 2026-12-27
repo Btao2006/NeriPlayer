@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import moe.ouom.neriplayer.common.logging.NPLogger
+import moe.ouom.neriplayer.common.logging.logFallback
 import moe.ouom.neriplayer.core.download.DOWNLOAD_MANAGER_TAG as TAG
 import moe.ouom.neriplayer.core.download.ManagedDownloadStorage
 import moe.ouom.neriplayer.core.download.artifact.ManagedDownloadArtifactCoordinator
@@ -354,7 +355,8 @@ internal class DownloadOperationSettlement(
                 expectedAttemptId = attemptId,
                 expectedLeaseId = acquiredLeaseId,
                 requestGeneration = requestGeneration,
-                failureReason = error.failureReason
+                failureReason = error.failureReason,
+                failureMessage = error.userMessage
             )
         }
         if (!settled) {
@@ -507,7 +509,8 @@ internal class DownloadOperationSettlement(
         expectedAttemptId: Long?,
         expectedLeaseId: String?,
         requestGeneration: Long,
-        failureReason: DownloadFailureReason = DownloadFailureReason.SOURCE_UNAVAILABLE
+        failureReason: DownloadFailureReason = DownloadFailureReason.SOURCE_UNAVAILABLE,
+        failureMessage: String? = null
     ): Boolean {
         val appContext = context.applicationContext
         val songKey = song.stableKey()
@@ -599,7 +602,8 @@ internal class DownloadOperationSettlement(
             status = DownloadStatus.FAILED,
             expectedAttemptId = attemptGuard,
             operationId = normalizedOperationId,
-            failureReason = failureReason
+            failureReason = failureReason,
+            failureMessage = failureMessage
         )
         if (normalizedOperationId == null) {
             batchRequests.forgetPendingDownloadQueueEntriesIfCurrent(
@@ -703,7 +707,7 @@ internal class DownloadOperationSettlement(
             return
         }
         val operationState = operationId?.let { id ->
-            runCatching { DownloadExecutionRoomStore.state(context, id) }.getOrNull()
+            runCatching { DownloadExecutionRoomStore.state(context, id) }.logFallback(TAG) { "释放成品租约前读取下载状态失败: operationId=$id" }.getOrNull()
         }
         val artifactState = runCatching {
             managedDownloadArtifactCoordinator.currentStateAnyRoot(
@@ -711,7 +715,7 @@ internal class DownloadOperationSettlement(
                 song = song,
                 expectedLeaseId = leaseId
             )
-        }.getOrNull()
+        }.logFallback(TAG) { "释放成品租约前读取成品状态失败: song=${song.name}" }.getOrNull()
         val cancellationRequested = downloadCancellation.isCancelled(songKey) ||
             operationState == "CANCEL_REQUESTED" ||
             operationState == "CANCELLED" ||

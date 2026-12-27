@@ -9,9 +9,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.animation.core.VisibilityThreshold
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Spring
 import androidx.compose.foundation.border
+import moe.ouom.neriplayer.common.logging.logFailure
+import moe.ouom.neriplayer.ui.component.overlay.DialogMessage
 import moe.ouom.neriplayer.ui.screen.playlist.PlaylistSegmentedToggle
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.animateColorAsState
@@ -67,7 +68,7 @@ import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Shuffle
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import moe.ouom.neriplayer.ui.component.control.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -79,7 +80,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -118,6 +118,8 @@ import moe.ouom.neriplayer.ui.component.overlay.DensityScaledAlertDialog as Aler
 import moe.ouom.neriplayer.ui.component.overlay.DensityScaledModalBottomSheet as ModalBottomSheet
 import moe.ouom.neriplayer.ui.haptic.HapticTextButton
 import moe.ouom.neriplayer.ui.haptic.performHapticFeedback
+import moe.ouom.neriplayer.ui.theme.NeriMotion.spring
+import moe.ouom.neriplayer.ui.util.rememberStorageSafeScope
 
 /** 来源与类型是两个独立维度，筛选时取交集 */
 internal enum class LocalPlaylistHistorySourceFilter { ALL, LOCAL, SYNC }
@@ -187,7 +189,7 @@ internal fun LocalPlaylistHistorySheet(
     val accent = MaterialTheme.colorScheme.primary
     val context = LocalContext.current
     val resources = LocalResources.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberStorageSafeScope()
     val repository = remember(context) { LocalPlaylistRepository.getInstance(context) }
     val history = repository.history ?: return
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -222,7 +224,7 @@ internal fun LocalPlaylistHistorySheet(
         if (busyId != null) return
         busyId = id
         scope.launch {
-            val result = runCatching { block() }.getOrNull()
+            val result = runCatching { block() }.logFailure("PlaylistHistory") { "Revert playlist history failed: entry=$id" }.getOrNull()
             busyId = null
             message = resources.getString(
                 when (result?.status) {
@@ -435,7 +437,7 @@ internal fun LocalPlaylistHistorySheet(
         AlertDialog(
             onDismissRequest = { pendingConfirm = null },
             title = { Text(title) },
-            text = { Text(text) },
+            text = { DialogMessage(text) },
             confirmButton = {
                 HapticTextButton(onClick = {
                     pendingConfirm = null
@@ -450,7 +452,7 @@ internal fun LocalPlaylistHistorySheet(
                             } catch (error: CancellationException) {
                                 throw error
                             } catch (error: Exception) {
-                                NPLogger.w("PlaylistHistory", "clear failed: ${error.message}")
+                                NPLogger.w("PlaylistHistory", "clear failed", error)
                                 message = resources.getString(AppR.string.playlist_history_clear_failed)
                             }
                         }

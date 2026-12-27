@@ -2,6 +2,7 @@ package moe.ouom.neriplayer.ui.component.comment
 
 import android.content.res.Configuration
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
@@ -30,8 +32,8 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.LinearProgressIndicator
+import moe.ouom.neriplayer.ui.component.control.CircularProgressIndicator
+import moe.ouom.neriplayer.ui.component.control.LinearProgressIndicator
 import moe.ouom.neriplayer.ui.component.overlay.DropdownMenu
 import moe.ouom.neriplayer.ui.component.overlay.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -41,13 +43,14 @@ import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SheetState
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import moe.ouom.neriplayer.ui.component.control.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -80,6 +83,7 @@ import moe.ouom.neriplayer.ui.haptic.HapticIconButton
 import moe.ouom.neriplayer.ui.haptic.HapticTextButton
 import moe.ouom.neriplayer.ui.theme.NeriDesign
 import moe.ouom.neriplayer.ui.viewmodel.CommentListStatus
+import moe.ouom.neriplayer.ui.viewmodel.CommentReplyState
 import moe.ouom.neriplayer.ui.viewmodel.CommentUiState
 import moe.ouom.neriplayer.ui.viewmodel.CommentViewModel
 import moe.ouom.neriplayer.util.format.formatPlayCount
@@ -175,6 +179,21 @@ internal fun CommentSheetSurface(
     )
 }
 
+/** 一层楼展开以后，回复下面的那一行 */
+@Composable
+private fun CommentReplyFooter(thread: CommentReplyState, offlineMode: Boolean, modifier: Modifier, onLoad: () -> Unit) = Box(modifier) {
+    when {
+        thread.loading -> CommentLoadingMoreRow()
+        thread.error != null -> CommentLoadMoreErrorRow(thread.error, onLoad)
+        thread.hasMore -> HapticTextButton(onClick = onLoad, enabled = !offlineMode, modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(AppR.string.comment_more_replies))
+        }
+        thread.comments.isEmpty() -> Text(
+            stringResource(AppR.string.comment_empty_replies), Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall
+        )
+    }
+}
+
 /**
  * 评论面板的完整内容: 可拖拽的勾柄与标题条 (总数 / 排序入口 / 全屏按钮)、排序加载进度条、
  * 评论列表 (含展开的楼中楼与底部状态行)、底部错误提示条、底部输入框。
@@ -221,44 +240,12 @@ internal fun CommentSheetContent(
     onDismiss: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    val configuration = LocalConfiguration.current
-    val landscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val compactComposer = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val sortLoadingDescription = stringResource(AppR.string.comment_sort_loading)
-    val listState = rememberLazyListState()
     var replyFocusRequest by remember(ui.source) { mutableIntStateOf(0) }
     val requestReply: (CommentReplyTarget?) -> Unit = { target ->
         onReply(target)
         if (target != null) replyFocusRequest++
-    }
-
-    // 切换评论来源（换歌 / 自动切歌）时把列表位置重置到顶部: 数据已整体替换, 旧的滚动位置会让新来源停在中间 (§23/§24)
-    LaunchedEffect(ui.source, ui.sort) {
-        listState.scrollToItem(0)
-    }
-
-    // 触底自动翻页: 仅在成功态、还有下一页、且没有正在进行的请求时触发 (§29/§30)
-    val reachedEnd by remember {
-        derivedStateOf {
-            val info = listState.layoutInfo
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index
-                ?: return@derivedStateOf false
-            lastVisible >= info.totalItemsCount - 2
-        }
-    }
-    LaunchedEffect(reachedEnd, ui.hasMore, ui.isLoadingMore, ui.isRefreshing, ui.isCheckingCache, ui.loadMoreError, ui.status, ui.likingIds, ui.pendingSort, ui.isSending) {
-        if (reachedEnd &&
-            ui.hasMore &&
-            !ui.isLoadingMore &&
-            !ui.isRefreshing &&
-            !ui.isCheckingCache &&
-            !ui.isSending &&
-            ui.pendingSort == null &&
-            ui.likingIds.isEmpty() &&
-            ui.loadMoreError == null &&
-            ui.status == CommentListStatus.SUCCESS
-        ) {
-            onLoadMore()
-        }
     }
 
     // 半屏 / 全屏 / 关闭三档由公共组件 HalfExpandableSheetPanel 提供，
@@ -271,6 +258,7 @@ internal fun CommentSheetContent(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    // 这里的 landscape 由面板给出：高度够分两档时，横屏也显示展开按钮
                     .padding(horizontal = if (landscape) 16.dp else 20.dp,
                         vertical = if (landscape) 4.dp else 8.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -319,16 +307,7 @@ internal fun CommentSheetContent(
             }
         }
 
-        PullToRefreshBox(
-            isRefreshing = ui.isRefreshing,
-            onRefresh = onRefresh,
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .testTag("comment-list-viewport")
-            // 这里不再挂「列表下拉降档」手势: 全屏 / 半屏档位下列表下拉都要能刷新评论 (真机反馈 #1),
-            // 档位切换交给横条拖拽与标题栏的全屏按钮
-        ) {
+        CommentListViewport(ui, onRefresh, onLoadMore) { listState ->
             when (ui.status) {
                 CommentListStatus.IDLE -> Unit
                 CommentListStatus.LOADING -> CommentLoadingBlock()
@@ -356,7 +335,8 @@ internal fun CommentSheetContent(
                         val thread = ui.replyThreads[comment.id]
                         val replyEnabled = !offlineMode && !ui.isSending
                         // 一级评论与楼中楼共用同一个点赞可用性判断 (真机反馈 #3)
-                        val likeEnabled = !ui.isRefreshing && !ui.isCheckingCache && !ui.isLoadingMore && !ui.isSending && ui.pendingSort == null
+                        val canReply = ui.source?.canWrite != false
+                        val likeEnabled = ui.source?.canLike != false && !ui.isRefreshing && !ui.isCheckingCache && !ui.isLoadingMore && !ui.isSending && ui.pendingSort == null
                         item(key = "${comment.platform.name}:${comment.id}", contentType = "comment") {
                             CommentItem(
                                 comment = comment,
@@ -370,6 +350,7 @@ internal fun CommentSheetContent(
                                 repliesExpanded = thread?.expanded == true,
                                 hasReplyThread = thread != null,
                                 replyEnabled = replyEnabled,
+                                canReply = canReply,
                                 likingIds = ui.likingIds,
                                 onLikeReply = onLike,
                                 onTimestampClick = onTimestampClick,
@@ -382,6 +363,7 @@ internal fun CommentSheetContent(
                                     comment = reply,
                                     rootId = comment.id,
                                     replyEnabled = replyEnabled,
+                                    showReplyAction = canReply,
                                     onReply = requestReply,
                                     // 楼中楼展开时逐条淡入并把下方内容平滑推开
                                     modifier = Modifier
@@ -395,20 +377,7 @@ internal fun CommentSheetContent(
                                 )
                             }
                             item(key = "reply-footer:${comment.id}", contentType = "reply-footer") {
-                                Box(Modifier.animateItem()) {
-                                when {
-                                    thread.loading -> CommentLoadingMoreRow()
-                                    thread.error != null -> CommentLoadMoreErrorRow(thread.error) { onLoadReplies(comment.id) }
-                                    thread.hasMore -> HapticTextButton(
-                                        onClick = { onLoadReplies(comment.id) }, enabled = !offlineMode,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) { Text(stringResource(AppR.string.comment_more_replies)) }
-                                    thread.comments.isEmpty() -> Text(
-                                        stringResource(AppR.string.comment_empty_replies), Modifier.padding(16.dp),
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
-                                }
-                                }
+                                CommentReplyFooter(thread, offlineMode, Modifier.animateItem()) { onLoadReplies(comment.id) }
                             }
                         }
                     }
@@ -475,7 +444,53 @@ internal fun CommentSheetContent(
         }
 
         CommentComposer(ui, offlineMode, onDraft, requestReply, onSend, replyFocusRequest,
-            compact = landscape)
+            compact = compactComposer)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ColumnScope.CommentListViewport(
+    ui: CommentUiState,
+    onRefresh: () -> Unit,
+    onLoadMore: () -> Unit,
+    content: @Composable BoxScope.(LazyListState) -> Unit
+) {
+    // 新排序生效时一起丢弃旧手势、刷新指示器和条目动画，等待或失败时保留原列表
+    key(ui.source, ui.sort) {
+        val listState = rememberLazyListState()
+        val reachedEnd by remember {
+            derivedStateOf {
+                val info = listState.layoutInfo
+                val lastVisible = info.visibleItemsInfo.lastOrNull()?.index
+                    ?: return@derivedStateOf false
+                lastVisible >= info.totalItemsCount - 2
+            }
+        }
+        if (ui.status == CommentListStatus.SUCCESS &&
+            reachedEnd &&
+            ui.hasMore &&
+            !ui.isLoadingMore &&
+            !ui.isRefreshing &&
+            !ui.isCheckingCache &&
+            !ui.isSending &&
+            ui.pendingSort == null &&
+            ui.likingIds.isEmpty() &&
+            ui.loadMoreError == null
+        ) {
+            LaunchedEffect(Unit) { onLoadMore() }
+        }
+
+        PullToRefreshBox(
+            isRefreshing = ui.isRefreshing,
+            onRefresh = onRefresh,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .testTag("comment-list-viewport")
+        ) {
+            content(listState)
+        }
     }
 }
 

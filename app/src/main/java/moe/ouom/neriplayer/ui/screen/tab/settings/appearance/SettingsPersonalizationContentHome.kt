@@ -1,5 +1,6 @@
 package moe.ouom.neriplayer.ui.screen.tab.settings.appearance
 
+import moe.ouom.neriplayer.ui.settings.LocalSettingsHighlight
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -12,8 +13,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.LiveTv
+import androidx.compose.material.icons.outlined.Podcasts
 import androidx.compose.material.icons.outlined.Radar
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material3.Icon
@@ -24,7 +27,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -33,11 +35,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import moe.ouom.neriplayer.common.R as CoreCommonR
 import moe.ouom.neriplayer.data.model.settings.home.InternationalHomeFeedKindIds
 import moe.ouom.neriplayer.data.model.settings.home.InternationalHomeSectionIds
 import moe.ouom.neriplayer.data.model.settings.home.HomeMajorSectionIds
+import moe.ouom.neriplayer.data.model.settings.home.HomePodcastSubSectionIds
 import moe.ouom.neriplayer.data.model.settings.home.HomeRadarSubSectionIds
 import moe.ouom.neriplayer.data.model.settings.home.HomeRecommendedSubSectionIds
 import moe.ouom.neriplayer.data.model.settings.home.HomeTrendingSubSectionIds
@@ -47,6 +51,16 @@ import moe.ouom.neriplayer.ui.screen.tab.settings.miuix.MiuixSettingsSwitch
 import moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsSectionIntro
 import moe.ouom.neriplayer.ui.screen.tab.settings.page.settingsHighlightTarget
 import moe.ouom.neriplayer.data.model.settings.home.applyHomeSectionOrder
+import moe.ouom.neriplayer.data.model.settings.home.homeOrderAfterReorder
+import moe.ouom.neriplayer.data.model.settings.home.homeOrderWithMods
+import moe.ouom.neriplayer.data.model.settings.home.modOfHomeKey
+import moe.ouom.neriplayer.ui.i18n.UiText
+import moe.ouom.neriplayer.ui.i18n.asString
+import moe.ouom.neriplayer.ui.playback.visual.mod.modIconVector
+import moe.ouom.neriplayer.ui.screen.mod.source.installedMods
+import moe.ouom.neriplayer.ui.screen.tab.home.HomeModSection
+import moe.ouom.neriplayer.ui.screen.tab.home.rememberHiddenHomeMods
+import moe.ouom.neriplayer.ui.screen.tab.home.rememberHomeModSections
 import moe.ouom.neriplayer.ui.screen.tab.settings.home.internationalHomeSectionTitles
 import moe.ouom.neriplayer.ui.screen.tab.settings.home.internationalHomeFeedKindTitles
 import moe.ouom.neriplayer.ui.screen.tab.settings.home.internationalHomeFeedKindTargets
@@ -74,12 +88,32 @@ private class HomeFeedKinds(hidden: Set<String>, actions: HomeSectionSettingsAct
     val rows = InternationalHomeFeedKindIds.DEFAULT_ORDER.map { kind -> HomeFeedKindRow(kind, kind !in hidden, actions) }
 }
 
+/** [owner] 是放上这个分区的模组，内置的分区为空 */
 private class HomeMajorRow(
-    val titleRes: Int,
-    val icon: ImageVector,
-    val checked: Boolean,
-    val children: HomeSectionChildren? = null
-)
+    val title: UiText, val icon: ImageVector, val checked: Boolean, val children: HomeSectionChildren? = null, val owner: String? = null
+) {
+    constructor(titleRes: Int, icon: ImageVector, checked: Boolean, children: HomeSectionChildren? = null) :
+        this(UiText.Resource(titleRes), icon, checked, children)
+}
+
+/** 模组放在首页的分区，和内置的排在同一个列表里。[installed] 之外的模组不再占位置 */
+internal class HomeModSettings(
+    val sections: List<HomeModSection> = emptyList(), val hidden: Set<String> = emptySet(), private val installed: Set<String> = emptySet()
+) {
+    /** 关着的模组和这次没给出来的分区看不见，但是留着位置 */
+    fun merged(saved: List<String>, reordered: List<String>): List<String> =
+        homeOrderAfterReorder(saved, reordered) { modOfHomeKey(it) in installed }
+}
+
+private fun HomeModSettings.rows(): Map<String, HomeMajorRow> = sections.associate { it.key to rowOf(it) }
+
+private fun HomeModSettings.rowOf(section: HomeModSection) =
+    HomeMajorRow(UiText.Literal(section.title), section.look(), section.key !in hidden, owner = section.owner.takeUnless(section.title::equals))
+
+private fun HomeModSection.look(): ImageVector = icon?.let(::modIconVector) ?: Icons.Outlined.Extension
+
+private fun HomeModSettings.editor(saved: List<String>, save: (List<String>) -> Unit) =
+    HomeSectionOrderEditor(homeOrderWithMods(saved, sections.map { it.key })) { save(merged(saved, it)) }
 
 private class HomeSectionLayout(
     val rows: Map<String, HomeMajorRow>,
@@ -105,6 +139,10 @@ private fun AppHomeCardsSettingsState.domesticHomeRows() = mapOf(
         CoreCommonR.string.settings_home_card_netease_recommended, Icons.Outlined.Star, showHomeRecommendedCard,
         HomeSubSections(HomeRecommendedSubSectionIds.DEFAULT_ORDER, recommendedOrder, recommendedHidden)
     ),
+    HomeMajorSectionIds.PODCAST to HomeMajorRow(
+        CoreCommonR.string.podcast_tab, Icons.Outlined.Podcasts, showHomePodcastCard,
+        HomeSubSections(HomePodcastSubSectionIds.DEFAULT_ORDER, podcastOrder, podcastHidden)
+    ),
     HomeMajorSectionIds.BILIBILI to HomeMajorRow(
         CoreCommonR.string.settings_home_card_bilibili, Icons.Outlined.LiveTv, showHomeBilibiliCard
     )
@@ -121,12 +159,12 @@ private fun AppHomeCardsSettingsState.internationalHomeRows(actions: HomeSection
         HomeMajorRow(title, icon, id !in internationalLayout.hidden, children)
     }
 
-private fun AppHomeCardsSettingsState.homeSectionLayout(international: Boolean, actions: HomeSectionSettingsActions) =
+private fun AppHomeCardsSettingsState.homeSectionLayout(international: Boolean, actions: HomeSectionSettingsActions, mods: HomeModSettings) =
     if (international) HomeSectionLayout(
-        internationalHomeRows(actions), HomeSectionOrderEditor(internationalLayout.order, actions::reorderInternational),
+        internationalHomeRows(actions) + mods.rows(), mods.editor(internationalLayout.order, actions::reorderInternational),
         CoreCommonR.string.international_home_sections_desc, "manual:international_home_", actions::setInternationalVisible
     ) else HomeSectionLayout(
-        domesticHomeRows(), HomeSectionOrderEditor(majorOrder, actions::reorderMajor),
+        domesticHomeRows() + mods.rows(), mods.editor(majorOrder, actions::reorderMajor),
         CoreCommonR.string.settings_personalization_home_section_desc, "setting:home_card_", actions::setMajorVisible
     )
 
@@ -136,29 +174,30 @@ internal fun SettingsPersonalizationHomeCard(
     homeStartAvailable: Boolean,
     state: AppHomeCardsSettingsState,
     actions: HomeSectionSettingsActions,
-    highlightTargetId: String?,
-    highlightPulse: Int,
-    onHighlightFinished: (() -> Unit)?
+    mods: HomeModSettings
 ) {
-    val layout = state.homeSectionLayout(internationalEnabled, actions)
-    PersonalizationCardContainer {
+    val layout = state.homeSectionLayout(internationalEnabled, actions, mods)
+    Column(Modifier.fillMaxWidth()) {
         MiuixSettingsSectionIntro(
             title = stringResource(CoreCommonR.string.settings_personalization_home_section),
             description = stringResource(layout.descriptionRes)
         )
         HomeReorderableColumn(items = layout.editor.order, onReorder = layout.editor.reorder) { index, id, isDragging ->
-            HomeSectionSettingsRow(layout, index, id, isDragging, actions, highlightTargetId, highlightPulse, onHighlightFinished)
+            HomeSectionSettingsRow(layout, index, id, isDragging, actions)
         }
 
-        LazyAnimatedVisibility(visible = !homeStartAvailable) {
-            Text(
-                text = stringResource(CoreCommonR.string.settings_home_hidden_notice),
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+        HomeHiddenNotice(homeStartAvailable)
     }
+}
+
+@Composable
+private fun HomeHiddenNotice(homeStartAvailable: Boolean) = LazyAnimatedVisibility(visible = !homeStartAvailable) {
+    Text(
+        text = stringResource(CoreCommonR.string.settings_home_hidden_notice),
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
 }
 
 @Composable
@@ -167,46 +206,37 @@ private fun ReorderableColumnScope.HomeSectionSettingsRow(
     index: Int,
     id: String,
     isDragging: Boolean,
-    actions: HomeSectionSettingsActions,
-    highlightTargetId: String?,
-    highlightPulse: Int,
-    onHighlightFinished: (() -> Unit)?
+    actions: HomeSectionSettingsActions
 ) {
     val row = layout.rows.getValue(id)
-    val title = stringResource(row.titleRes)
+    val title = row.title.asString()
     val children = row.children
     val expansion = remember(id) { mutableStateOf(false) }
-    if (children is HomeFeedKinds) RevealFeedOnSearch(expansion, highlightTargetId, highlightPulse)
+    if (children is HomeFeedKinds) RevealFeedOnSearch(expansion)
     ReorderableItem {
         ReorderDragLift(isDragging) {
             SettingsHomeCardSwitch(
-                title = title, icon = row.icon, checked = row.checked,
+                title = title, detail = row.owner, icon = row.icon, checked = row.checked,
                 onCheckedChange = { layout.setVisible(id, it) },
                 expanded = expansion.value,
                 onToggleExpanded = if (children != null) ({ expansion.value = !expansion.value }) else null,
                 targetId = layout.targetPrefix + id,
-                highlightTargetId = highlightTargetId,
-                highlightPulse = highlightPulse,
-                onHighlightFinished = onHighlightFinished,
                 leadingExtra = { HomeReorderHandleIcon(title, layout.editor.order, index, layout.editor.reorder) }
             )
         }
     }
     when (val openChildren = children.takeIf { expansion.value }) {
         is HomeSubSections -> HomeSubSectionList(id, openChildren, actions)
-        is HomeFeedKinds -> HomeFeedKindSwitches(openChildren, highlightTargetId, highlightPulse, onHighlightFinished)
+        is HomeFeedKinds -> HomeFeedKindSwitches(openChildren)
         null -> Unit
     }
 }
 
 @Composable
-private fun RevealFeedOnSearch(
-    expansion: MutableState<Boolean>,
-    highlightTargetId: String?,
-    highlightPulse: Int
-) {
-    if (highlightPulse > 0 && highlightTargetId in internationalHomeFeedKindTargets.values) {
-        LaunchedEffect(highlightTargetId, highlightPulse) {
+private fun RevealFeedOnSearch(expansion: MutableState<Boolean>) {
+    val highlight = LocalSettingsHighlight.current
+    if (internationalHomeFeedKindTargets.values.any(highlight::isOn)) {
+        LaunchedEffect(highlight) {
             expansion.value = true
         }
     }
@@ -214,10 +244,7 @@ private fun RevealFeedOnSearch(
 
 @Composable
 private fun HomeFeedKindSwitches(
-    kinds: HomeFeedKinds,
-    highlightTargetId: String?,
-    highlightPulse: Int,
-    onHighlightFinished: (() -> Unit)?
+    kinds: HomeFeedKinds
 ) {
     Column(Modifier.fillMaxWidth().padding(start = 28.dp)) {
         kinds.rows.forEach { row ->
@@ -227,7 +254,7 @@ private fun HomeFeedKindSwitches(
                 onCheckedChange = row::setVisible,
                 toggleFromRow = true,
                 modifier = Modifier.settingsHighlightTarget(
-                    internationalHomeFeedKindTargets.getValue(row.kind), highlightTargetId, highlightPulse, onHighlightFinished
+                    internationalHomeFeedKindTargets.getValue(row.kind)
                 )
             )
         }
@@ -247,7 +274,9 @@ private val homeSubSectionTitles = mapOf(
     HomeRecommendedSubSectionIds.DAILY_RESOURCE to CoreCommonR.string.home_netease_daily_playlists,
     HomeRecommendedSubSectionIds.HIGH_QUALITY to CoreCommonR.string.home_netease_high_quality_playlists,
     HomeRecommendedSubSectionIds.HOT_PLAYLISTS to CoreCommonR.string.home_netease_hot_playlists,
-    HomeRecommendedSubSectionIds.ACG_PLAYLISTS to CoreCommonR.string.home_netease_acg_playlists
+    HomeRecommendedSubSectionIds.ACG_PLAYLISTS to CoreCommonR.string.home_netease_acg_playlists,
+    HomePodcastSubSectionIds.RECOMMENDED to CoreCommonR.string.podcast_recommended,
+    HomePodcastSubSectionIds.HOT to CoreCommonR.string.podcast_hot
 )
 
 @Composable
@@ -300,25 +329,18 @@ private fun HomeSubSectionSwitch(
 @Composable
 private fun SettingsHomeCardSwitch(
     title: String,
+    detail: String?,
     icon: ImageVector,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     expanded: Boolean,
     onToggleExpanded: (() -> Unit)?,
     targetId: String,
-    highlightTargetId: String?,
-    highlightPulse: Int,
-    onHighlightFinished: (() -> Unit)?,
     leadingExtra: @Composable () -> Unit
 ) {
     ListItem(
         modifier = Modifier
-            .settingsHighlightTarget(
-                targetId = targetId,
-                highlightTargetId = highlightTargetId,
-                highlightPulse = highlightPulse,
-                onHighlightFinished = onHighlightFinished
-            )
+            .settingsHighlightTarget(targetId)
             .then(if (onToggleExpanded == null) Modifier.settingsItemClickable { onCheckedChange(!checked) } else Modifier),
         leadingContent = {
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -353,6 +375,7 @@ private fun SettingsHomeCardSwitch(
                 }
             }
         },
+        supportingContent = detail?.let { { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
         trailingContent = {
             MiuixSettingsSwitch(
                 checked = checked,
@@ -363,3 +386,13 @@ private fun SettingsHomeCardSwitch(
         colors = ListItemDefaults.colors(containerColor = Color.Transparent)
     )
 }
+
+@Composable
+internal fun rememberHomeModSettings(): HomeModSettings {
+    val sections = rememberHomeModSections()
+    if (sections.isEmpty()) return NoHomeModSettings
+    val hidden = rememberHiddenHomeMods() ?: return NoHomeModSettings
+    return remember(sections, hidden) { HomeModSettings(sections, hidden, installedMods()) }
+}
+
+private val NoHomeModSettings = HomeModSettings()

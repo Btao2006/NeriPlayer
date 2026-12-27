@@ -35,6 +35,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
+import moe.ouom.neriplayer.ui.component.control.LinearProgressIndicator
+import moe.ouom.neriplayer.ui.component.control.Checkbox
+import moe.ouom.neriplayer.ui.component.control.IconButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,15 +47,14 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import moe.ouom.neriplayer.common.R as CoreCommonR
-import moe.ouom.neriplayer.R
 import moe.ouom.neriplayer.data.model.download.DownloadedSong
 import moe.ouom.neriplayer.data.local.media.isMediaStoreCoverReference
+import moe.ouom.neriplayer.ui.component.appicon.rememberAppIconPainter
 import moe.ouom.neriplayer.ui.navigation.LocalMiniPlayerHeight
 import moe.ouom.neriplayer.ui.effect.glass.AdvancedGlassRole
 import moe.ouom.neriplayer.ui.effect.glass.AdvancedGlassSurface
@@ -295,7 +297,7 @@ private fun DownloadedSongCover(resolvedCover: String?, offlineMode: Boolean) {
                 .size(48.dp)
                 .clip(neriRoundedShape(12.dp)),
             contentScale = ContentScale.Crop,
-            error = painterResource(id = R.drawable.ic_launcher_foreground)
+            error = rememberAppIconPainter(sizePx = 128)
         )
     } else {
         // 显示默认音乐图标

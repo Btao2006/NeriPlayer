@@ -3,6 +3,8 @@ package moe.ouom.neriplayer.core.update
 import java.io.File
 import moe.ouom.neriplayer.core.update.download.AppUpdateProgress
 
+internal enum class AppUpdateConfirmation { Session, Apk }
+
 internal sealed interface AppUpdateState {
     data object Idle : AppUpdateState
 
@@ -27,7 +29,8 @@ internal sealed interface AppUpdateState {
 
     data class Installing(
         val candidate: AppUpdateCandidate,
-        val apk: File
+        val apk: File,
+        val confirmation: AppUpdateConfirmation = AppUpdateConfirmation.Session
     ) : AppUpdateState
 
     data class Failed(
@@ -50,6 +53,14 @@ internal val AppUpdateState.candidate: AppUpdateCandidate?
 /** 界面上展示的新版本号：应用内可装的候选版本或只能在 GitHub 下载的 CI 构建 */
 internal val AppUpdateState.offeredVersion: String?
     get() = candidate?.version ?: (this as? AppUpdateState.AvailableExternally)?.build?.version
+
+/** 失败是因为 GitHub 不通，值得向还没开启代理的用户提议 */
+internal val AppUpdateState.isBlockedFromGitHub: Boolean
+    get() = this is AppUpdateState.Failed && error.isSolvedByProxy
+
+/** 重新检查后发现已经没有可装的新版本 */
+internal val AppUpdateState.endsOffer: Boolean
+    get() = this is AppUpdateState.UpToDate || this is AppUpdateState.NoCompatibleBuild || this is AppUpdateState.AvailableExternally
 
 internal val AppUpdateState.isBusy: Boolean
     get() = this is AppUpdateState.Checking || this is AppUpdateState.Downloading || this is AppUpdateState.Installing

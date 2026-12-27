@@ -19,7 +19,6 @@ internal data class ExternalBluetoothLyricPayload(
     val translation: String? = null
 )
 
-internal const val EXTERNAL_BLUETOOTH_LYRIC_STALE_GRACE_MS = 1_500L
 internal const val EXTERNAL_BLUETOOTH_METADATA_MAX_UTF8_BYTES = 240
 
 internal fun findExternalBluetoothLyricLine(
@@ -28,7 +27,7 @@ internal fun findExternalBluetoothLyricLine(
     lyricOffsetMs: Long = 0L
 ): String? {
     if (lyrics.isEmpty()) return null
-    val targetTimeMs = (positionMs + lyricOffsetMs).coerceAtLeast(0L)
+    val targetTimeMs = externalLyricTimeMs(positionMs, lyricOffsetMs)
     val index = findCurrentExternalBluetoothLyricIndex(lyrics, targetTimeMs)
     return lyrics.getOrNull(index)
         ?.text
@@ -42,14 +41,10 @@ internal fun msUntilNextExternalLyricLine(
     positionMs: Long,
     lyricOffsetMs: Long
 ): Long? {
-    val targetTimeMs = (positionMs + lyricOffsetMs).coerceAtLeast(0L)
-    var low = 0
-    var high = lyrics.size
-    while (low < high) {
-        val mid = (low + high) ushr 1
-        if (lyrics[mid].startTimeMs <= targetTimeMs) low = mid + 1 else high = mid
-    }
-    return lyrics.getOrNull(low)?.let { it.startTimeMs - targetTimeMs }
+    val targetTimeMs = externalLyricTimeMs(positionMs, lyricOffsetMs)
+    val next = lyrics.getOrNull(lastStartedLyricIndex(lyrics, targetTimeMs) + 1) ?: return null
+    if (targetTimeMs < 0 && next.startTimeMs > Long.MAX_VALUE + targetTimeMs) return Long.MAX_VALUE
+    return next.startTimeMs - targetTimeMs
 }
 
 internal fun findFloatingTranslatedLyricLine(
@@ -60,7 +55,7 @@ internal fun findFloatingTranslatedLyricLine(
     translationMatchesByIndex: Map<Int, LyricEntry>? = null
 ): String? {
     if (lyrics.isEmpty() || translations.isEmpty()) return null
-    val targetTimeMs = (positionMs + lyricOffsetMs).coerceAtLeast(0L)
+    val targetTimeMs = externalLyricTimeMs(positionMs, lyricOffsetMs)
     val lyricIndex = findCurrentExternalBluetoothLyricIndex(lyrics, targetTimeMs)
     if (lyrics.getOrNull(lyricIndex)?.text.isNullOrBlank()) return null
     val matches = translationMatchesByIndex ?: matchTranslationsToLineIndices(
@@ -167,31 +162,6 @@ private fun songAndLyricsMetadata(
     )
 }
 
-internal fun findCurrentExternalBluetoothLyricIndex(
-    lyrics: List<LyricEntry>,
-    currentTimeMs: Long
-): Int {
-    var low = 0
-    var high = lyrics.lastIndex
-    var result = -1
-    while (low <= high) {
-        val mid = (low + high) ushr 1
-        if (lyrics[mid].startTimeMs <= currentTimeMs) {
-            result = mid
-            low = mid + 1
-        } else {
-            high = mid - 1
-        }
-    }
-    if (result < 0) return result
-
-    val line = lyrics[result]
-    val activeUntilMs = line.endTimeMs
-        .coerceAtLeast(line.startTimeMs)
-        .saturatingAdd(EXTERNAL_BLUETOOTH_LYRIC_STALE_GRACE_MS)
-    return result.takeIf { currentTimeMs <= activeUntilMs } ?: -1
-}
-
 private fun String?.sanitizeExternalBluetoothMetadataValue(): String? {
     val source = this ?: return null
     val normalized = buildString(source.length) {
@@ -239,12 +209,4 @@ private fun String.truncateExternalBluetoothMetadataUtf8(): String {
         }
     }.trimEnd()
     return prefix + suffix
-}
-
-private fun Long.saturatingAdd(value: Long): Long {
-    return if (value > 0L && this > Long.MAX_VALUE - value) {
-        Long.MAX_VALUE
-    } else {
-        this + value
-    }
 }

@@ -14,10 +14,13 @@ set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 
 include(cmake/NeriNativeCompileOptions.cmake)
+include(cmake/NeriCoreSources.cmake)
 add_subdirectory(third_party/libusb)
 add_subdirectory(usb)
 add_subdirectory(crash)
 add_subdirectory(dsp)
+add_subdirectory(vocalsep)
+add_subdirectory(lyricalign)
 
 # jni methods have no native callers, so include every bridge object explicitly
 add_library(
@@ -26,6 +29,8 @@ add_library(
     $<TARGET_OBJECTS:neri_crash>
     $<TARGET_OBJECTS:neri_usb_android>
     $<TARGET_OBJECTS:neri_dsp_android>
+    $<TARGET_OBJECTS:neri_vocalsep_android>
+    $<TARGET_OBJECTS:neri_lyricalign_android>
 )
 set_target_properties(neri_native PROPERTIES OUTPUT_NAME "_neri")
 
@@ -37,6 +42,8 @@ target_link_libraries(
     PRIVATE
     neri_usb_core
     neri_dsp_core
+    neri_lyricalign_core
+    neri_vocalsep_core
     neri_libusb
     android
     ${NERI_LOG_LIBRARY}

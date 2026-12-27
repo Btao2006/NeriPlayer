@@ -656,6 +656,27 @@ void verifiesBitPerfectPartialUnderrunKeepsValidFrames() {
         [](uint8_t byte) { return byte == 0U; }));
 }
 
+void honorsPreselectedDigitalGainWhenHardwareAttenuationEnds() {
+    neri::usb::PcmPipeline pipeline;
+    std::string error;
+    assert(pipeline.configure(configFor(48000, 48000), &error));
+    pipeline.setBitPerfect(true);
+    const auto input = fullScale16BitFrames(8U);
+    std::vector<uint8_t> output(input.size());
+    assert(pipeline.write(input.data(), input.size(), &error) == input.size());
+    assert(pipeline.fill(output.data(), output.size(), true) == input.size());
+    pipeline.setTargetGain(0.04f);
+    pipeline.setBitPerfect(false);
+    assert(pipeline.write(input.data(), input.size(), &error) == input.size());
+    assert(pipeline.fill(output.data(), output.size(), true) == input.size());
+    for (size_t i = 0; i < output.size(); i += 2) {
+        int16_t sample = 0;
+        std::memcpy(&sample, output.data() + i, sizeof(sample));
+        const int magnitude = (i % 4 == 0) ? sample : -sample;
+        assert(magnitude >= 1309 && magnitude <= 1311);
+    }
+}
+
 void verifiesBitPerfectLeavingRestoresSmoothGain() {
     neri::usb::PcmPipeline pipeline;
     std::string error;
@@ -673,6 +694,129 @@ void verifiesBitPerfectLeavingRestoresSmoothGain() {
     const auto snapshot = pipeline.snapshot();
     assert(snapshot.appliedGain < 1.0f);
     assert(snapshot.appliedGain > 0.5f);
+}
+
+void verifiesChannelBalanceGainsMatchPlayerFormula() {
+    const auto centred = neri::usb::channelBalanceGains(0.0f);
+    assert(centred.left == 1.0f && centred.right == 1.0f);
+    const auto right = neri::usb::channelBalanceGains(0.25f);
+    assert(right.left == 0.75f && right.right == 1.0f);
+    const auto left = neri::usb::channelBalanceGains(-0.5f);
+    assert(left.left == 1.0f && left.right == 0.5f);
+    const auto clamped = neri::usb::channelBalanceGains(2.0f);
+    assert(clamped.left == 0.0f && clamped.right == 1.0f);
+    const auto invalid = neri::usb::channelBalanceGains(std::numeric_limits<float>::quiet_NaN());
+    assert(invalid.left == 1.0f && invalid.right == 1.0f);
+}
+
+void verifiesChannelBalanceRampsToOneSide() {
+    neri::usb::PcmPipeline pipeline;
+    std::string error;
+    assert(pipeline.configure(configFor(48000, 48000), &error));
+    pipeline.setTargetGain(1.0f);
+    pipeline.setChannelBalance(1.0f);
+    // 80 ms 斜坡在 48 kHz 下是 3840 帧，多写一段确认落到目标值
+    constexpr size_t kFrames = 4800U;
+    const std::vector<uint8_t> input = fullScale16BitFrames(kFrames);
+    assert(pipeline.write(input.data(), input.size(), &error) == input.size());
+    std::vector<uint8_t> output(input.size(), 0);
+    assert(pipeline.fill(output.data(), output.size(), true) == input.size());
+
+    // 斜坡从居中开始，首帧几乎不衰减，避免拖动滑块时左声道突变
+    assert(std::abs(readInt16Sample(output, 0)) > 32000);
+    const size_t lastFrame = (kFrames - 1U) * 4U;
+    assert(readInt16Sample(output, lastFrame) == 0);
+    assert(readInt16Sample(output, lastFrame + 2U) == readInt16Sample(input, lastFrame + 2U));
+    assert(pipeline.snapshot().channelBalance == 1.0f);
+}
+
+void verifiesChannelBalanceSnapsAfterSilence() {
+    neri::usb::PcmPipeline pipeline;
+    std::string error;
+    assert(pipeline.configure(configFor(48000, 48000), &error));
+    pipeline.setTargetGain(1.0f);
+    pipeline.setChannelBalance(-0.5f);
+    std::array<uint8_t, 16> paused {};
+    assert(pipeline.fill(paused.data(), paused.size(), false) == 0);
+
+    constexpr size_t kFrames = 4800U;
+    const std::vector<uint8_t> input = fullScale16BitFrames(kFrames);
+    assert(pipeline.write(input.data(), input.size(), &error) == input.size());
+    std::vector<uint8_t> output(input.size(), 0);
+    assert(pipeline.fill(output.data(), output.size(), true) == input.size());
+    const size_t lastFrame = (kFrames - 1U) * 4U;
+    assert(readInt16Sample(output, lastFrame) == readInt16Sample(input, lastFrame));
+    const int expectedRight = readInt16Sample(input, lastFrame + 2U) / 2;
+    assert(std::abs(readInt16Sample(output, lastFrame + 2U) - expectedRight) <= 1);
+}
+
+// 只衰减一侧时，另一侧增益恰好为 1，32-bit 样本不能因为 float 往返丢掉低位
+void verifiesChannelBalanceKeepsUnityChannelLowBits() {
+    constexpr int32_t kSample = 0x40000001;
+    constexpr size_t kFrames = 4800U;
+    for (const float balance : { 0.5f, 1.0f }) {
+        neri::usb::PcmPipeline pipeline;
+        std::string error;
+        auto config = configFor32Bit(48000, 48000);
+        config.input.encoding = 22;
+        assert(pipeline.configure(config, &error));
+        pipeline.setTargetGain(1.0f);
+        pipeline.setChannelBalance(balance);
+        std::vector<uint8_t> input(kFrames * 8U, 0);
+        for (size_t frame = 0; frame < kFrames; ++frame) {
+            writeInt32Sample(input, frame * 8U, kSample);
+            writeInt32Sample(input, frame * 8U + 4U, kSample);
+        }
+        assert(pipeline.write(input.data(), input.size(), &error) == input.size());
+        std::vector<uint8_t> output(input.size(), 0);
+        assert(pipeline.fill(output.data(), output.size(), true) == input.size());
+
+        for (size_t frame = 0; frame < kFrames; ++frame) {
+            int32_t right = 0;
+            std::memcpy(&right, output.data() + frame * 8U + 4U, sizeof(right));
+            assert(right == kSample);
+        }
+        int32_t lastLeft = 0;
+        std::memcpy(&lastLeft, output.data() + (kFrames - 1U) * 8U, sizeof(lastLeft));
+        assert(lastLeft < kSample);
+    }
+}
+
+// 只有四声道备用设置的声卡：立体声落在前两个声道，平衡仍然作用在它们上，补零的声道保持静音
+void verifiesChannelBalanceAppliesToMultichannelOutput() {
+    neri::usb::PcmPipeline pipeline;
+    std::string error;
+    auto config = configFor(48000, 48000);
+    config.output = { 48000, 4, 2, 16, 8 };
+    assert(pipeline.configure(config, &error));
+    pipeline.setTargetGain(1.0f);
+    pipeline.setChannelBalance(1.0f);
+    constexpr size_t kFrames = 4800U;
+    const std::vector<uint8_t> input = fullScale16BitFrames(kFrames);
+    assert(pipeline.write(input.data(), input.size(), &error) == input.size());
+    std::vector<uint8_t> output(kFrames * 8U, 0);
+    assert(pipeline.fill(output.data(), output.size(), true) == output.size());
+
+    const size_t lastInput = (kFrames - 1U) * 4U;
+    const size_t lastOutput = (kFrames - 1U) * 8U;
+    assert(readInt16Sample(output, lastOutput) == 0);
+    assert(readInt16Sample(output, lastOutput + 2U) == readInt16Sample(input, lastInput + 2U));
+    assert(readInt16Sample(output, lastOutput + 4U) == 0);
+    assert(readInt16Sample(output, lastOutput + 6U) == 0);
+}
+
+void verifiesBitPerfectIgnoresChannelBalance() {
+    neri::usb::PcmPipeline pipeline;
+    std::string error;
+    assert(pipeline.configure(configFor(48000, 48000), &error));
+    pipeline.setBitPerfect(true);
+    pipeline.setTargetGain(1.0f);
+    pipeline.setChannelBalance(-1.0f);
+    const std::vector<uint8_t> input = fullScale16BitFrames(64U);
+    assert(pipeline.write(input.data(), input.size(), &error) == input.size());
+    std::vector<uint8_t> output(input.size(), 0);
+    assert(pipeline.fill(output.data(), output.size(), true) == input.size());
+    assert(output == input);
 }
 
 void verifiesIntegerUpconversionPadsWithoutChangingBits() {
@@ -925,6 +1069,13 @@ int main() {
     verifiesBitPerfectMuteIsHardAndUnmuteIsExact();
     verifiesBitPerfectPartialUnderrunKeepsValidFrames();
     verifiesBitPerfectLeavingRestoresSmoothGain();
+    honorsPreselectedDigitalGainWhenHardwareAttenuationEnds();
+    verifiesChannelBalanceGainsMatchPlayerFormula();
+    verifiesChannelBalanceRampsToOneSide();
+    verifiesChannelBalanceSnapsAfterSilence();
+    verifiesChannelBalanceKeepsUnityChannelLowBits();
+    verifiesChannelBalanceAppliesToMultichannelOutput();
+    verifiesBitPerfectIgnoresChannelBalance();
     verifiesIntegerUpconversionPadsWithoutChangingBits();
     verifiesFloatFromIntegerSourceRoundTripsExactly();
     verifiesExactRatePassThroughAcrossWrites();

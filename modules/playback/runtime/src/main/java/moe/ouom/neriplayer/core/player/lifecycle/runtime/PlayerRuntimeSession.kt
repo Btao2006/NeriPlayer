@@ -2,18 +2,23 @@ package moe.ouom.neriplayer.core.player.lifecycle.runtime
 
 import android.os.SystemClock
 import androidx.annotation.VisibleForTesting
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.core.player.audio.effects.AudioEffectsOwner
 import moe.ouom.neriplayer.core.player.audio.effects.AudioOutputRouteMonitor
+import moe.ouom.neriplayer.core.player.audio.focus.SystemMixedPlaybackGuard
 import moe.ouom.neriplayer.core.player.audio.output.PlaybackSoundOwner
 import moe.ouom.neriplayer.core.player.audio.output.PlayerManagerPlaybackQualityPort
 import moe.ouom.neriplayer.core.player.audio.output.PlayerManagerPlaybackSoundPort
 import moe.ouom.neriplayer.core.player.audio.output.PlayerManagerPlaybackTransportPort
 import moe.ouom.neriplayer.core.player.audio.route.AudioDeviceRouteOwner
 import moe.ouom.neriplayer.core.player.audio.route.PlayerManagerAudioDeviceRoutePort
+import moe.ouom.neriplayer.core.player.hold.PlaybackStorageMonitor
 import moe.ouom.neriplayer.core.player.persistence.stats.AppPlaybackStatsPendingWrites
 import moe.ouom.neriplayer.core.player.playback.AppPlaybackStatsWritePort
 import moe.ouom.neriplayer.core.player.runtime.quality.PlaybackQualityOwner
@@ -67,6 +72,9 @@ internal class PlayerRuntimeSession(
         private set
     var audioOutputRouteMonitor: AudioOutputRouteMonitor? = null
         private set
+    var systemMixedPlaybackGuard: SystemMixedPlaybackGuard? = null
+        private set
+    private var storageMonitor: PlaybackStorageMonitor? = null
     var playbackTransportOwner = PlaybackTransportOwner(
         mainScope, PlayerManagerPlaybackTransportPort, SystemClock::elapsedRealtime
     )
@@ -130,12 +138,32 @@ internal class PlayerRuntimeSession(
 
     fun startAudioOutputRouteMonitor(monitor: AudioOutputRouteMonitor) {
         audioOutputRouteMonitor?.stop()
-        audioOutputRouteMonitor = monitor.also { it.start() }
+        audioOutputRouteMonitor = monitor.also { it.start(audioDeviceRouteOwner::onPlaybackRouteChanged) }
     }
 
     fun stopAudioOutputRouteMonitor() {
         audioOutputRouteMonitor?.stop()
         audioOutputRouteMonitor = null
+    }
+
+    fun startSystemMixedPlaybackGuard(guard: SystemMixedPlaybackGuard) {
+        systemMixedPlaybackGuard?.stop()
+        systemMixedPlaybackGuard = guard
+    }
+
+    fun stopSystemMixedPlaybackGuard() {
+        systemMixedPlaybackGuard?.stop()
+        systemMixedPlaybackGuard = null
+    }
+
+    fun startStorageMonitor(monitor: PlaybackStorageMonitor) {
+        storageMonitor?.stop()
+        storageMonitor = monitor.also(PlaybackStorageMonitor::start)
+    }
+
+    fun stopStorageMonitor() {
+        storageMonitor?.stop()
+        storageMonitor = null
     }
 
     fun releaseScopes() {
@@ -200,6 +228,8 @@ internal class PlayerRuntimeSession(
         return SleepTimerManager(
             scope = mainScope,
             onTimerExpired = {
+                // 切换期间普通暂停会被锁拒绝，先撤掉续播，否则定时到点后又响起来
+                usbRouteTransitionOwner.cancelResumeAfterDisable()
                 port.pauseForSleepTimer()
                 sleepTimerManager.cancel()
             },
@@ -234,8 +264,12 @@ internal class PlayerRuntimeSession(
     }
 
     private companion object {
-        fun newIoScope() = CoroutineScope(Dispatchers.IO + SupervisorJob())
-        fun newMainScope() = CoroutineScope(Dispatchers.Main + SupervisorJob())
+        // SupervisorJob 只隔离兄弟协程，未捕获的异常仍会交给线程的崩溃处理器，播放器里的收集器不能因此杀掉进程
+        val uncaughtExceptionLogger = CoroutineExceptionHandler { context, error ->
+            NPLogger.e("NERI-PlayerManager", "Uncaught coroutine exception in ${context[CoroutineName]?.name ?: "player scope"}", error)
+        }
+        fun newIoScope() = CoroutineScope(Dispatchers.IO + SupervisorJob() + uncaughtExceptionLogger)
+        fun newMainScope() = CoroutineScope(Dispatchers.Main + SupervisorJob() + uncaughtExceptionLogger)
     }
 }
 

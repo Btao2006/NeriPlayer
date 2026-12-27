@@ -1,6 +1,7 @@
 package moe.ouom.neriplayer.ui.component.lyrics
 
 import moe.ouom.neriplayer.data.model.lyrics.LyricEntry
+import moe.ouom.neriplayer.lyrics.parser.forEachTimedWord
 import moe.ouom.neriplayer.lyrics.parser.hasWordTimedEntries
 import moe.ouom.neriplayer.lyrics.parser.isNeteaseYrc
 import moe.ouom.neriplayer.lyrics.parser.isTtmlLyrics
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -25,6 +27,7 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextMotion
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -44,6 +47,16 @@ import kotlin.math.max
 private const val TranslationAlignmentToleranceMs = 450L
 private const val FocusedLyricVisualCompensationRatio = 0.42f
 private val FocusedLyricMaskSafePadding = 24.dp
+// 歌词组件在普通逐行文本的上下各留 12dp
+private val AdvancedLyricLinePadding = 12.dp
+
+/** 不是正在唱的行有多亮，逐词歌词里还没唱到的字再打几折 */
+@Immutable
+class LyricBrightness(val inactiveLine: Float, val unsungWord: Float, val inactiveUnsungWord: Float = unsungWord) {
+    companion object {
+        val Default = LyricBrightness(inactiveLine = 0.28f, unsungWord = 0.2f)
+    }
+}
 
 @Composable
 fun AdvancedLyricsView(
@@ -74,6 +87,7 @@ fun AdvancedLyricsView(
     topFadeLength: Dp = 112.dp,
     bottomFadeLength: Dp = 196.dp,
     bottomContentInset: Dp = 0.dp,
+    brightness: LyricBrightness = LyricBrightness.Default,
     onLyricLongClick: ((LyricEntry) -> Unit)? = null,
     onSeekTo: (Long) -> Unit = {}
 ) {
@@ -91,6 +105,7 @@ fun AdvancedLyricsView(
         return
     }
 
+    val lineSpacingScale = LocalLyricLineSpacingScale.current
     val normalFontSize = scaledLyricFontSize(baseFontSizeSp, lyricFontScale).sp
     val accompanimentFontSize = scaledLyricFontSize(baseFontSizeSp * 0.62f, lyricFontScale).sp
     val normalTextStyle = remember(normalFontSize) {
@@ -113,19 +128,25 @@ fun AdvancedLyricsView(
     val translationTextStyle = remember(
         baseTranslationTextStyle,
         baseFontSizeSp,
-        translationFontScale
+        translationFontScale,
+        lineSpacingScale
     ) {
         val translationFontSize = scaledLyricFontSize(baseFontSizeSp * 0.70f, translationFontScale).sp
         baseTranslationTextStyle.copy(
             fontSize = translationFontSize,
-            lineHeight = (translationFontSize.value * 1.12f).sp
+            lineHeight = (translationFontSize.value * spacedLyricLineHeight(1.12f, lineSpacingScale)).sp,
+            // Material 的样式会把行高也加在单行上，这里只让折行之间的空白变化
+            lineHeightStyle = LineHeightStyle.Default
         )
     }
-    val listState = rememberLazyListState()
     val blurDelta = (lyricBlurAmount * 0.45f).coerceIn(0f, 4f)
     val safeCurrentPosition = (currentTimeMs + lyricOffsetMs)
         .coerceAtLeast(0L)
         .coerceAtMost(Int.MAX_VALUE.toLong())
+    val initialIndex = remember {
+        initialAdvancedLyricIndex(syncedLyrics.lines, safeCurrentPosition.toInt(), animateViewportScroll)
+    }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
     val renderPositionProvider = rememberInterpolatedPlaybackPositionProvider(
         currentTimeMs = safeCurrentPosition,
         isPlaying = isPlaying,
@@ -139,17 +160,19 @@ fun AdvancedLyricsView(
 
     BoxWithConstraints(modifier = modifier) {
         val density = LocalDensity.current
-        val focusedLineVisualCompensation = with(density) {
-            normalTextStyle.lineHeight.toDp() * FocusedLyricVisualCompensationRatio
-        }
-        val effectiveOffset = resolvePlayedLyricViewportOffset(
+        val lineHeight = with(density) { normalTextStyle.lineHeight.toDp() }
+        val preferredOffset = resolvePlayedLyricViewportOffset(
             viewportHeight = maxHeight,
             keepAliveZone = keepAliveZone,
             minimumOffset = offset,
             playedLyricViewportFraction = playedLyricViewportFraction,
-            focusedLineVisualCompensation = focusedLineVisualCompensation,
+            focusedLineVisualCompensation = lineHeight * FocusedLyricVisualCompensationRatio,
             topFadeLength = topFadeLength
         )
+        // 预排区允许向上移动行内留白，但传给列表的总边距不能为负
+        val effectiveOffset = fitFocusedLyricOffset(
+            preferredOffset, maxHeight, lineHeight, AdvancedLyricLinePadding * lineSpacingScale
+        ).coerceAtLeast(-keepAliveZone)
 
         CompositionLocalProvider(LocalTextStyle provides translationTextStyle) {
             KaraokeLyricsView(
@@ -183,6 +206,7 @@ fun AdvancedLyricsView(
                 textColor = textColor,
                 showTranslation = showLyricTranslation,
                 showPhonetic = false,
+                lineSpacingScale = lineSpacingScale,
                 useBlurEffect = lyricBlurEnabled,
                 animateViewportScroll = animateViewportScroll,
                 userScrollEnabled = userScrollEnabled,
@@ -195,11 +219,29 @@ fun AdvancedLyricsView(
                 focusedLineScale = 1.015f,
                 unfocusedLineScale = 0.965f,
                 activeLineAlpha = 1f,
-                inactiveLineAlpha = 0.28f,
+                inactiveLineAlpha = brightness.inactiveLine,
+                unsungWordAlpha = brightness.unsungWord,
+                inactiveUnsungWordAlpha = brightness.inactiveUnsungWord,
                 blendMode = resolveAdvancedLyricsBlendMode(useAdditiveBlend)
             )
         }
     }
+}
+
+// 首次直接对齐时从当前主唱行开始排版，后续滚动、拖动预览仍由 KaraokeLyricsView 处理
+internal fun initialAdvancedLyricIndex(
+    lines: List<ISyncedLine>,
+    positionMs: Int,
+    animateViewportScroll: Boolean
+): Int {
+    if (animateViewportScroll || lines.isEmpty()) return 0
+    val active = lines.indexOfFirst { line ->
+        positionMs >= line.start && (positionMs < line.end ||
+            (line as? KaraokeLine.MainKaraokeLine)?.accompanimentLines?.any { positionMs < it.end } == true)
+    }
+    if (active >= 0) return active
+    val next = lines.indexOfFirst { positionMs < it.start }
+    return if (next >= 0) next else lines.lastIndex
 }
 
 internal fun resolveAdvancedLyricsBlendMode(useAdditiveBlend: Boolean): BlendMode {
@@ -290,6 +332,10 @@ fun buildPhoneticLyricEntries(
     rawLyrics: String?,
     lyrics: List<LyricEntry>
 ): List<LyricEntry> {
+    // 普通行和 YRC 音节没有内嵌音译，只有 TTML 和带语言标签的 KRC 需要再读原文
+    if (rawLyrics == null || (!isTtmlLyrics(rawLyrics) && !rawLyrics.contains("[language:"))) {
+        return emptyList()
+    }
     return resolveAdvancedBaseSyncedLyrics(
         rawLyrics = rawLyrics,
         lyrics = lyrics
@@ -367,15 +413,16 @@ private fun SyncedLyrics.withBilingualDisplayLines(): SyncedLyrics {
 }
 
 private fun LyricEntry.toSyncedLine(): ISyncedLine {
-    val syllables = words.orEmpty().mapIndexedNotNull { index, word ->
-        val content = extractWordContent(index)
-        if (content.isEmpty()) {
-            null
-        } else {
-            KaraokeSyllable(
-                content = content,
-                start = word.startTimeMs.toIntSafely(),
-                end = max(word.endTimeMs.toIntSafely(), word.startTimeMs.toIntSafely())
+    val syllables = buildList {
+        forEachTimedWord { word, start, end ->
+            if (start == end) return@forEachTimedWord
+            val startMs = word.startTimeMs.toIntSafely()
+            add(
+                KaraokeSyllable(
+                    content = text.substring(start, end),
+                    start = startMs,
+                    end = max(word.endTimeMs.toIntSafely(), startMs)
+                )
             )
         }
     }
@@ -396,29 +443,6 @@ private fun LyricEntry.toSyncedLine(): ISyncedLine {
         start = startTimeMs.toIntSafely(),
         end = max(endTimeMs.toIntSafely(), syllables.last().end)
     )
-}
-
-private fun LyricEntry.extractWordContent(index: Int): String {
-    val safeWords = words.orEmpty()
-    if (safeWords.isEmpty()) {
-        return text
-    }
-
-    var cursor = 0
-    safeWords.forEachIndexed { currentIndex, word ->
-        val requestedLength = word.charCount.coerceAtLeast(0)
-        val isLast = currentIndex == safeWords.lastIndex
-        val endExclusive = when {
-            isLast -> text.length
-            requestedLength == 0 -> cursor
-            else -> (cursor + requestedLength).coerceAtMost(text.length)
-        }
-        if (currentIndex == index) {
-            return text.substring(cursor.coerceAtMost(text.length), endExclusive)
-        }
-        cursor = endExclusive
-    }
-    return ""
 }
 
 private fun SyncedLyrics.withoutEmbeddedTranslations(): SyncedLyrics =

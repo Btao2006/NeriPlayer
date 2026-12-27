@@ -1,5 +1,6 @@
 package moe.ouom.neriplayer.data.local.storage.host
 
+import moe.ouom.neriplayer.common.logging.logFallback
 import moe.ouom.neriplayer.data.local.media.LocalMediaSupport
 import android.content.Context
 import androidx.room.withTransaction
@@ -32,7 +33,12 @@ import moe.ouom.neriplayer.data.sync.store.github.SecureTokenStorage
 internal fun androidLocalImportCache(context: Context, additionalSongs: () -> List<SongItem>): LocalImportCacheAccess {
     val references = LocalImportCoverReferences(context, additionalSongs)
     return LocalImportCache(
-        File(context.filesDir, "local_audio_covers"), references::read,
+        File(context.filesDir, "local_audio_covers"),
+        // 引用读不全时清理层会当作没有可清理的封面，这里留下真正原因
+        readReferences = {
+            runCatching { references.read() }
+                .logFallback("StorageUsage") { "Cleanable local covers cannot be determined" }.getOrThrow()
+        },
         referenceSnapshotValid = references::isSnapshotValid,
         fileAccessLock = LocalMediaSupport.embeddedCoverFileAccessMonitor(),
         isCoverInUse = LocalMediaSupport::isEmbeddedCoverInUse,
@@ -98,7 +104,7 @@ private class LocalImportCoverReferences(private val context: Context, private v
             .getMigrationMetadata("playback_queue_cutover_state")?.value == "room_primary"
         val queueFiles = if (roomPrimary) emptyList() else listOf("last_playlist.json")
         (queueFiles + listOf("pending_download_queue_v1.json", "downloaded_song_catalog_v3.json", "downloaded_song_catalog_v4.json",
-            "downloaded_song_catalog_v4.json.managed-v1.json"))
+            "downloaded_song_catalog_v4.json.managed-v1.json", "downloaded_song_catalog_v4.json.managed-v1.pending.json"))
             .map { File(context.filesDir, it) }.filter { it.exists() }.forEach { file ->
                 readLocalImportSnapshotReferences(file, references)
             }

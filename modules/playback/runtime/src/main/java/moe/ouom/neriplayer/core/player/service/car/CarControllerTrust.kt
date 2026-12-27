@@ -34,6 +34,16 @@ object CarControllerTrust {
             isSystemGoogleServices(context)
     }
 
+    /**
+     * 系统认可的媒体控制器（如获得通知使用权的车联应用）已能从会话读到当前封面位图，
+     * 所以只凭这一点只能读会话发布的封面，不能读目录里其他曲目的封面。
+     * 部分车联宿主只要元数据里有封面 URI 就不再读位图，URI 打不开时卡片没有封面。
+     */
+    fun isSessionArtworkTrusted(context: Context, callerUid: Int): Boolean =
+        context.packageManager.getPackagesForUid(callerUid)
+            .orEmpty()
+            .any { isTrustedMediaController(context, it, callerUid) }
+
     fun isTrusted(context: Context, callerUid: Int): Boolean =
         context.packageManager.getPackagesForUid(callerUid)
             .orEmpty()

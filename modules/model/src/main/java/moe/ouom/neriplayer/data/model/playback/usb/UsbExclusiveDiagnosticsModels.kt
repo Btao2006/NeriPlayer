@@ -19,6 +19,7 @@ data class UsbExclusiveDiagnosticsSnapshot(
     val currentPlayerDeviceType: Int?,
     val audioOutputs: List<UsbAudioOutputDebugInfo>,
     val usbHostDevices: List<UsbHostDeviceDebugInfo>,
+    val usbHostScanComplete: Boolean,
     val selectedUsbOutput: UsbAudioOutputDebugInfo?,
     val selectedUsbHostDevice: UsbHostDeviceDebugInfo?,
     val lastPermissionEvent: UsbPermissionDebugEvent?,
@@ -55,22 +56,33 @@ data class UsbExclusiveDiagnosticsSnapshot(
     val inputFormat: String,
     val requestedOutputFormat: String,
     val requestedPlaybackParameters: String,
-    val requestedVolume: Float
+    val requestedVolume: Float,
+    /** 系统没有为已授权的 DAC 发布任何 USB 音频设备，通常是开发者选项"停用 USB 音频转接" */
+    val systemUsbAudioRoutingAbsent: Boolean = false,
+    /** 此刻仍在生效的打开冷却；fallbackReason 里的冷却字符串过期后不会自己清掉 */
+    val nativeOpenGateReason: String? = null,
+    /** 冷却包着的真实打开失败，例如认领接口失败或没有兼容格式；它不会因为等待而消失 */
+    val nativeOpenFailureCause: String? = null,
+    val hardwareVolumeStatus: UsbHardwareVolumeStatus = UsbHardwareVolumeStatus.FIXED
 ) {
+    val hardwareVolumeFailed: Boolean get() = hardwareVolumeStatus.failed
     val hasUsbAudioOutput: Boolean get() = audioOutputs.any { it.isUsbOutput }
     val hasUsbHostAudioDevice: Boolean get() = usbHostDevices.any { it.hasAudioInterface }
-    val hasUsbPermission: Boolean get() = usbHostDevices.any { it.hasPermission }
-    val canRequestPermission: Boolean get() = usbHostDevices.any { it.hasAudioInterface && !it.hasPermission }
+    val hasUsbPermission: Boolean get() = selectedUsbHostDevice?.hasPermission == true
+    val canRequestPermission: Boolean get() = selectedUsbHostDevice?.hasPermission == false
 
     fun toReport(): String = buildString {
         appendLine("USB Exclusive Diagnostics")
         appendLine("systemRoute=$systemRouteSummary")
         appendLine("systemRouteLimitation=$systemRouteLimitation")
+        appendLine("systemUsbAudioRoutingAbsent=$systemUsbAudioRoutingAbsent")
         appendLine("nativeExclusive=$nativeExclusiveSummary")
         appendLine("nativeSource=$nativeExclusiveSource")
         appendLine("nativeRuntime=$nativeExclusiveRuntime")
         appendLine("nativeStreaming=$nativeExclusiveStreaming")
         appendLine("nativeError=${nativeExclusiveError ?: "none"}")
+        appendLine("nativeOpenGate=${nativeOpenGateReason ?: "none"}")
+        appendLine("nativeOpenFailure=${nativeOpenFailureCause ?: "none"}")
         appendLine(
             "service: instance=$audioServiceInstanceActive foreground=$audioServiceForegroundActive " +
                 "wakeLock=$usbWakeLockHeld"
@@ -95,6 +107,8 @@ data class UsbExclusiveDiagnosticsSnapshot(
         appendLine("inputFormat=$inputFormat")
         appendLine("requestedOutputFormat=$requestedOutputFormat")
         appendLine("playbackParameters=$requestedPlaybackParameters volume=$requestedVolume")
+        appendLine("hardwareVolumeFailed=$hardwareVolumeFailed")
+        appendLine("hardwareVolumeStatus=$hardwareVolumeStatus")
         appendLine("settings: usbExclusive=$usbExclusivePlaybackEnabled, allowMixed=$allowMixedPlaybackEnabled")
         appendLine("usbDeviceSelection=$selectedDeviceKey")
         appendLine(
@@ -118,6 +132,7 @@ data class UsbExclusiveDiagnosticsSnapshot(
             audioOutputs.forEach { appendLine("  ${it.compactLine()}") }
         }
         appendLine()
+        appendLine("usbHostScanComplete=$usbHostScanComplete")
         appendLine("USB host devices:")
         if (usbHostDevices.isEmpty()) {
             appendLine("  none")

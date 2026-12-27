@@ -26,17 +26,17 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilledTonalButton
+import moe.ouom.neriplayer.ui.component.control.FilterChip
+import moe.ouom.neriplayer.ui.component.control.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import moe.ouom.neriplayer.ui.component.control.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import moe.ouom.neriplayer.ui.component.control.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import moe.ouom.neriplayer.ui.component.control.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -74,6 +74,8 @@ import moe.ouom.neriplayer.ui.theme.NeriDesign
 import moe.ouom.neriplayer.ui.theme.neriRoundedShape
 import moe.ouom.neriplayer.ui.viewmodel.playlist.BiliVideoItem
 import moe.ouom.neriplayer.ui.viewmodel.tab.HomeViewModel
+import moe.ouom.neriplayer.ui.screen.tab.explore.ExploreSearchContentMaxWidth
+import moe.ouom.neriplayer.ui.screen.tab.explore.exploreCenteredMaxWidth
 import moe.ouom.neriplayer.util.format.formatDate
 import moe.ouom.neriplayer.util.format.formatDurationSec
 import moe.ouom.neriplayer.util.format.formatPlayCount
@@ -238,7 +240,7 @@ internal fun BiliMusicRankDetailScreen(
                     state.songs.isNotEmpty() -> LazyColumn(
                         state = listState,
                         contentPadding = PaddingValues(bottom = 24.dp + miniPlayerHeight),
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.exploreCenteredMaxWidth(ExploreSearchContentMaxWidth)
                     ) {
                         item(key = "bili-music-rank-play-all") {
                             FilledTonalButton(
@@ -392,7 +394,7 @@ internal fun BiliMusicHotDetailScreen(
                 state.items.isNotEmpty() -> LazyColumn(
                     state = listState,
                     contentPadding = PaddingValues(bottom = 24.dp + miniPlayerHeight),
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.exploreCenteredMaxWidth(ExploreSearchContentMaxWidth)
                 ) {
                     item(key = "bili-music-hot-play-all") {
                         FilledTonalButton(

@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Gavel
 import androidx.compose.material.icons.outlined.NewReleases
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Update
@@ -50,8 +51,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -72,6 +76,9 @@ import moe.ouom.neriplayer.core.update.offeredVersion
 import moe.ouom.neriplayer.core.update.download.InstalledApkInspector
 import moe.ouom.neriplayer.data.model.settings.update.AppUpdateChannel
 import moe.ouom.neriplayer.data.settings.AutoSettingsSchema
+import moe.ouom.neriplayer.ui.component.appicon.rememberAppIconSelection
+import moe.ouom.neriplayer.ui.screen.tab.settings.about.icon.AppIconSheet
+import moe.ouom.neriplayer.ui.screen.tab.settings.about.icon.titleRes
 import moe.ouom.neriplayer.ui.screen.tab.settings.component.rememberAutoSettingSpecRepository
 import moe.ouom.neriplayer.ui.screen.tab.settings.component.settingsItemClickable
 import moe.ouom.neriplayer.ui.screen.tab.settings.page.LocalSettingsPageNavigator
@@ -94,18 +101,11 @@ internal object NeriPlayerLinks {
     const val THIRD_PARTY_LICENSES = "$REPOSITORY/blob/master/THIRD_PARTY_LICENSES.md"
 }
 
-internal class SettingsAboutHighlight(
-    val targetId: String?,
-    val pulse: Int,
-    val onFinished: (() -> Unit)?
-)
-
 internal fun LazyListScope.settingsAboutPageItems(
     devModeEnabled: Boolean,
     onDevModeChange: (Boolean) -> Unit,
     onInlineMessageChange: (String) -> Unit,
-    onShowMessage: (String) -> Unit,
-    highlight: SettingsAboutHighlight
+    onShowMessage: (String) -> Unit
 ) {
     item(key = "About:hero") {
         val context = LocalContext.current
@@ -117,11 +117,14 @@ internal fun LazyListScope.settingsAboutPageItems(
         }
         SettingsAboutHero(installedAbis = abis)
     }
-    miuixSettingsSectionCardItem("About:update") { SettingsAboutUpdateEntry() }
+    miuixSettingsSectionCardItem("About:update") {
+        SettingsAboutIconEntry()
+        SettingsAboutUpdateEntry()
+    }
     item(key = "About:build-title") { MiuixSettingsSectionIntro(stringResource(R.string.about_section_build)) }
     miuixSettingsSectionCardItem("About:build") {
         val actions = rememberSettingsAboutActions(devModeEnabled, onDevModeChange, onInlineMessageChange, onShowMessage)
-        SettingsAboutBuildRows(devModeEnabled, actions, highlight)
+        SettingsAboutBuildRows(devModeEnabled, actions)
     }
     item(key = "About:project-title") { MiuixSettingsSectionIntro(stringResource(R.string.about_section_project)) }
     miuixSettingsSectionCardItem("About:project") {
@@ -129,6 +132,21 @@ internal fun LazyListScope.settingsAboutPageItems(
         SettingsAboutProjectRows(actions)
     }
     item(key = "About:footer") { SettingsAboutFooter() }
+}
+
+@Composable
+private fun SettingsAboutIconEntry() {
+    var picking by rememberSaveable { mutableStateOf(false) }
+    if (picking) AppIconSheet(onDismiss = { picking = false })
+    AboutRow(
+        glyphKey = "about_app_icon",
+        icon = Icons.Outlined.Palette,
+        title = stringResource(R.string.app_icon_title),
+        supporting = stringResource(rememberAppIconSelection().titleRes),
+        modifier = Modifier.settingsHighlightTarget("manual:about_app_icon"),
+        trailingIcon = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+        onClick = { picking = true }
+    )
 }
 
 @Composable
@@ -185,8 +203,7 @@ private fun SettingsAboutUpdateEntry() {
 @Composable
 private fun SettingsAboutBuildRows(
     devModeEnabled: Boolean,
-    actions: SettingsAboutActions,
-    highlight: SettingsAboutHighlight
+    actions: SettingsAboutActions
 ) {
     val versionSuffix = if (devModeEnabled) {
         " (${stringResource(CoreCommonR.string.settings_version_debug_suffix)})"
@@ -200,12 +217,7 @@ private fun SettingsAboutBuildRows(
         icon = Icons.Outlined.Update,
         title = stringResource(CoreCommonR.string.common_version),
         supporting = versionName,
-        modifier = Modifier.settingsHighlightTarget(
-            targetId = "manual:about_debug",
-            highlightTargetId = highlight.targetId,
-            highlightPulse = highlight.pulse,
-            onHighlightFinished = highlight.onFinished
-        ),
+        modifier = Modifier.settingsHighlightTarget("manual:about_debug"),
         onClick = {
             actions.onCopyValue(versionName)
             actions.onVersionClick()
@@ -281,7 +293,8 @@ private fun AboutRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     monospace: Boolean = false,
-    external: Boolean = false
+    external: Boolean = false,
+    trailingIcon: ImageVector? = if (external) Icons.AutoMirrored.Outlined.OpenInNew else null
 ) {
     ListItem(
         modifier = modifier.settingsItemClickable(onClick = onClick),
@@ -301,17 +314,15 @@ private fun AboutRow(
                 style = if (monospace) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium
             )
         },
-        trailingContent = if (external) {
+        trailingContent = trailingIcon?.let { image ->
             {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                    imageVector = image,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(if (external) 18.dp else 24.dp)
                 )
             }
-        } else {
-            null
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent)
     )

@@ -14,6 +14,7 @@ import kotlinx.coroutines.yield
 import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.core.download.CancelledPendingDownloadOperation
 import moe.ouom.neriplayer.core.download.DOWNLOAD_MANAGER_TAG as TAG
+import moe.ouom.neriplayer.core.download.DownloadLibrarySnapshot
 import moe.ouom.neriplayer.core.download.ManagedDownloadStorage
 import moe.ouom.neriplayer.core.download.StartupRecoveryResult
 import moe.ouom.neriplayer.core.download.StoredEntry
@@ -42,11 +43,13 @@ import moe.ouom.neriplayer.core.download.policy.commit.requiresFinalizedPublicat
 import moe.ouom.neriplayer.core.download.policy.publication.isFinalizedDownloadedMetadata
 import moe.ouom.neriplayer.core.download.policy.publication.isUnfinalizedDownloadedMetadata
 import moe.ouom.neriplayer.core.download.storage.operation.lifecycle.metadataForAudioEntry
+import moe.ouom.neriplayer.core.download.storage.recovery.tryDownloadStorageRecovery
 import moe.ouom.neriplayer.core.player.download.*
 import moe.ouom.neriplayer.core.player.download.transfer.AudioDownloadTransferPolicy
 import moe.ouom.neriplayer.data.identity.stableKey
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.model.download.DownloadedAudioMetadata
+import moe.ouom.neriplayer.data.model.download.DownloadedSong
 import moe.ouom.neriplayer.data.model.download.execution.FinalizedDownloadPublicationResult
 import moe.ouom.neriplayer.data.model.stableKey
 import moe.ouom.neriplayer.data.model.traffic.TrafficNetworkType
@@ -132,7 +135,7 @@ internal class DownloadArtifactRecovery(
             if (error is CancellationException) {
                 throw error
             }
-            NPLogger.w(TAG, "读取 pending 音频失败，保留文件等待下次启动: ${error.message}")
+            NPLogger.w(TAG, "读取 pending 音频失败，保留文件等待下次启动: ${error.message}", error)
             return PendingDownloadRecoverySummary(
                 leaseAcquired = directoryMutationLeaseOwned,
                 initialScanComplete = false
@@ -228,12 +231,13 @@ internal class DownloadArtifactRecovery(
             if (error is CancellationException) {
                 throw error
             }
-            NPLogger.w(TAG, "读取待收尾下载音频失败，等待下次恢复: ${error.message}")
+            NPLogger.w(TAG, "读取待收尾下载音频失败，等待下次恢复: ${error.message}", error)
             return
         }
         val recoverableAudioEntries = (
             snapshot.audioEntries + snapshot.audioEntriesWithoutMetadata
             ).distinctBy(StoredEntry::reference)
+        val settledPublications = SettledPublications.read(context)
         for ((index, audio) in recoverableAudioEntries.withIndex()) {
             if (
                 admissionTicket != null &&
@@ -251,6 +255,7 @@ internal class DownloadArtifactRecovery(
                 ?: downloadedAudioMetadataStore.read(context, audio)
                 ?: continue
             val song = buildSongFromDurableMetadata(audio, metadata) ?: continue
+            if (settledPublications.contains(song.stableKey(), metadata)) continue
             runCatching {
                 val mutationAdmitted = admission.admitArtifactRecoveryMutation(
                     context = context,
@@ -270,7 +275,8 @@ internal class DownloadArtifactRecovery(
                 NPLogger.w(
                     TAG,
                     "恢复未最终化已发布音频失败，保留等待重试: " +
-                        "song=${song.name}, file=${audio.name}, error=${error.message}"
+                        "song=${song.name}, file=${audio.name}, error=${error.message}",
+                    error
                 )
             }
         }
@@ -343,22 +349,16 @@ internal class DownloadArtifactRecovery(
                         forceRefresh = false
                     )
                 }.getOrElse { error ->
-                    NPLogger.w(TAG, "读取历史缺失封面失败，等待下次恢复: ${error.message}")
+                    if (error is CancellationException) throw error
+                    NPLogger.w(TAG, "读取下载快照失败，推迟封面修复: ${error.javaClass.simpleName}")
                     return@launch
                 }
+                // 封面目录整个列一次，好过每首歌单独查一次封面还在不在；没列全就照旧逐首查
+                val listedCovers = tryDownloadStorageRecovery("列出封面目录") {
+                    ManagedDownloadStorage.listCoverReferences(appContext)
+                }.orEmpty()
                 val candidates = snapshot.audioEntries.mapNotNull { audio ->
-                    val metadata = metadataForAudioEntry(snapshot, audio)
-                        ?: downloadedAudioMetadataStore.read(appContext, audio)
-                        ?: return@mapNotNull null
-                    if (!isFinalizedDownloadedMetadata(metadata)) {
-                        return@mapNotNull null
-                    }
-                    val song = buildSongFromDurableMetadata(audio, metadata)
-                        ?: return@mapNotNull null
-                    if (AudioDownloadTransferPolicy.buildCoverDownloadCandidateUrls(song).isEmpty()) {
-                        return@mapNotNull null
-                    }
-                    song to audio
+                    missingCoverCandidate(appContext, snapshot, listedCovers, audio)
                 }
                 if (candidates.isEmpty()) {
                     return@launch
@@ -374,6 +374,7 @@ internal class DownloadArtifactRecovery(
                                 val candidate = candidates.getOrNull(nextCandidateIndex.getAndIncrement())
                                     ?: return@async
                                 if (
+                                    ManagedDownloadDirectoryMutationFence.isChangeRequested() ||
                                     !admission.isDownloadAdmissionTicketCurrent(
                                         appContext,
                                         admissionTicket
@@ -386,8 +387,10 @@ internal class DownloadArtifactRecovery(
                                     context = appContext,
                                     admissionTicket = admissionTicket
                                 ) {
-                                    downloadRuntime.withSongExecutionLock(song.stableKey()) {
-                                        repairFinalizedDownloadedCoverLocked(appContext, song, audio, coverRepaired)
+                                    tryDownloadStorageRecovery("修复下载封面") {
+                                        downloadRuntime.withSongExecutionLock(song.stableKey()) {
+                                            repairFinalizedDownloadedCoverLocked(appContext, song, audio, coverRepaired)
+                                        }
                                     }
                                 }
                                 if (!mutationAdmitted) {
@@ -693,7 +696,8 @@ internal class DownloadArtifactRecovery(
             NPLogger.w(
                 TAG,
                 "恢复 pending 音频失败，保留等待重试: " +
-                    "file=${pendingAudio.name}, error=${error.message}"
+                    "file=${pendingAudio.name}, error=${error.message}",
+                error
             )
         }
         return result.isSuccess && itemResolved
@@ -829,6 +833,33 @@ internal class DownloadArtifactRecovery(
         )
     }
 
+    private suspend fun missingCoverCandidate(
+        appContext: Context,
+        snapshot: DownloadLibrarySnapshot,
+        listedCovers: Set<String>,
+        audio: StoredEntry
+    ): Pair<SongItem, StoredEntry>? {
+        val metadata = metadataForAudioEntry(snapshot, audio) ?: tryDownloadStorageRecovery("读取封面元数据") {
+            downloadedAudioMetadataStore.read(appContext, audio)
+        } ?: return null
+        if (!isFinalizedDownloadedMetadata(metadata)) return null
+        val song = buildSongFromDurableMetadata(audio, metadata) ?: return null
+        if (AudioDownloadTransferPolicy.buildCoverDownloadCandidateUrls(song).isEmpty()) return null
+        val coverListed = withRecordedCover(song, audio, metadata).coverPath in listedCovers
+        return if (coverListed) null else song to audio
+    }
+
+    // 启动时内存目录可能尚未恢复，封面以 sidecar 记录为准；
+    // 否则每次启动都会把全部封面当成缺失，重写所有 sidecar 并整库重扫
+    private fun withRecordedCover(
+        song: SongItem,
+        audio: StoredEntry,
+        metadata: DownloadedAudioMetadata
+    ): DownloadedSong {
+        val optimistic = downloadOptimisticCatalogEntry.buildOptimisticDownloadedSongImpl(song, audio)
+        return optimistic.copy(coverPath = optimistic.coverPath ?: metadata.coverPath)
+    }
+
     private suspend fun repairFinalizedDownloadedCoverLocked(
         appContext: Context,
         song: SongItem,
@@ -841,14 +872,7 @@ internal class DownloadArtifactRecovery(
         if (!isFinalizedDownloadedMetadata(currentMetadata)) {
             return
         }
-        // 启动时内存目录可能尚未恢复，封面以 sidecar 记录为准；
-        // 否则每次启动都会把全部封面当成缺失，重写所有 sidecar 并整库重扫
-        val beforeRepair = downloadOptimisticCatalogEntry.buildOptimisticDownloadedSongImpl(song, audio)
-            .let { optimistic ->
-                optimistic.copy(
-                    coverPath = optimistic.coverPath ?: currentMetadata.coverPath
-                )
-            }
+        val beforeRepair = withRecordedCover(song, audio, currentMetadata)
         val repaired = downloadExistingAudio.repairDownloadedCoverIfMissing(
             context = appContext,
             song = song,

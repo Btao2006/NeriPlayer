@@ -2,6 +2,7 @@
 
 package moe.ouom.neriplayer.core.player.lan
 
+import androidx.annotation.VisibleForTesting
 import moe.ouom.neriplayer.core.player.engine.datasource.ConditionalHttpDataSourceFactory
 import moe.ouom.neriplayer.core.player.lan.track.lanStreamSessionSong
 import moe.ouom.neriplayer.core.player.lan.queue.LanPlayerQueueBinding
@@ -125,7 +126,7 @@ internal interface LanPlayerHost {
     fun syncLyriconSong(song: SongItem?)
     suspend fun loadUnsharedLyrics(song: SongItem): List<LyricEntry>
     suspend fun loadUnsharedTranslatedLyrics(song: SongItem): List<LyricEntry>
-    suspend fun loadUnsharedRomanizedLyrics(song: SongItem): List<LyricEntry>
+    suspend fun loadUnsharedRomanizedLyrics(song: SongItem, original: List<LyricEntry>): List<LyricEntry>
 
     fun currentShareableStreamUrls(): List<String>
     fun currentPlaybackCacheKeyForRecovery(): String?
@@ -135,6 +136,8 @@ internal interface LanPlayerHost {
     val currentPlaybackCache: Cache?
     fun isPlaybackCacheKeyUnsafe(key: String): Boolean
     suspend fun readVerifiedCacheForRoom(key: String, song: SongItem): SongUrlResult.Success?
+    /** 模组的歌只有主控有，由主控取地址再转发 */
+    suspend fun resolveModStream(song: SongItem, forceRefresh: Boolean): SongUrlResult
     suspend fun resolveRoomStreamUrls(
         song: SongItem,
         firstQualityOnly: Boolean = false,
@@ -171,6 +174,13 @@ class LanPlayerAdapter internal constructor(
     private val presentation = LanAudioPresentation(playerHost = playerHost)
     private var savedSpeed = 1f
     private var originalPlayback: LanGuestPlaybackSnapshot? = null
+
+    /** 模拟 begin() 已记下加入房间前的播放现场，测试不必真的拉起前台服务 */
+    @VisibleForTesting
+    internal fun rememberOriginalPlaybackForTest(snapshot: LanGuestPlaybackSnapshot) {
+        originalPlayback = snapshot
+    }
+
     private var engine: LanMedia3AudioEngine? = null
     private var ntp: LanNtpEstimator? = null
     private var incoming: Incoming? = null
@@ -347,7 +357,7 @@ class LanPlayerAdapter internal constructor(
         // 队列确认先于音源准备，旧歌曲的地址和进度不能随新选择落盘
         displayedMediaId = null
         playerHost.clearMediaUrl()
-        playerHost.publishAudioInfo(PlaybackAudioInfo(lanAudioSource(track.channelId)))
+        playerHost.publishAudioInfo(PlaybackAudioInfo(lanAudioSource(track, selected)))
         playerHost.setCurrentSongForPlayback(selected)
         playerHost.publishRoomPosition(0)
         playerHost.setPlaybackDuration(track.durationMs)
@@ -429,13 +439,13 @@ class LanPlayerAdapter internal constructor(
         main()
         preparationError = "SOURCE"
         val audio = engine ?: return false
-        val source = incoming?.takeIf { it.track.stableKey == track.stableKey } ?: return false
-        val mediaEndpoint = endpoint ?: return false
+        val source = incoming?.takeIf { it.track.stableKey == track.stableKey } ?: return prepareRejected(track, "no shared source for this track")
+        val mediaEndpoint = endpoint ?: return prepareRejected(track, "media endpoint unknown")
         if (!matchesPreparedOccurrence(track, source.occurrenceId)) {
             preparationError = "SOURCE_CHANGED"
-            return false
+            return prepareRejected(track, "queue moved on before prepare")
         }
-        if (playerHost.usbExclusivePlaybackEnabled) { preparationError = "OUTPUT"; return false }
+        if (playerHost.usbExclusivePlaybackEnabled) { preparationError = "OUTPUT"; return prepareRejected(track, "usb exclusive output is on") }
         val positionMs = (positionSeconds * 1000).roundToLong().coerceAtLeast(0)
         val mediaId = source.resource.mediaId
         val prepared = try {
@@ -453,13 +463,14 @@ class LanPlayerAdapter internal constructor(
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (error: Exception) {
             preparationError = error.message?.takeIf { it in setOf("AUDIO_CONTENT", "LOCAL_STORAGE", "LOCAL_TRANSFER", "MEMORY_LIMIT") } ?: "LOCAL_TRANSFER"
+            NPLogger.w("LAN-Player", "stage=prepare failed code=$preparationError channel=${track.channelId} host=${hosting()}", error)
             return false
         }
         val selectionCurrent = matchesPreparedOccurrence(track, source.occurrenceId)
         if (incoming != source || endpoint != mediaEndpoint || !selectionCurrent || !prepared) {
             if (!selectionCurrent) preparationError = "SOURCE_CHANGED"
             LanPlaybackBinding.queueOffers.consume(mediaId)
-            return false
+            return prepareRejected(track, "prepared=$prepared, selectionCurrent=$selectionCurrent, sourceCurrent=${incoming == source}")
         }
         val offered = LanPlaybackBinding.queueOffers.consume(mediaId)
         val selected = offered?.resolve(playerHost.currentQueueFlow.value)
@@ -471,16 +482,22 @@ class LanPlayerAdapter internal constructor(
                 if (displayedMediaId != mediaId || selected != null) {
                     if (!publishRoomSong(track, positionMs, selected)) {
                         preparationError = "SOURCE_CHANGED"
-                        return false
+                        return prepareRejected(track, "room song no longer matches the queue")
                     }
                     displayedMediaId = mediaId
                 }
+                NPLogger.i("LAN-Player", "stage=prepare ready channel=${track.channelId} positionMs=$positionMs host=${hosting()}")
                 return true
             }
         }
         audio.invalidate()
         playerHost.publishPlayerPlaybackState(Player.STATE_IDLE)
         playerHost.setPlaybackDuration(track.durationMs)
+        return prepareRejected(track, "audio is not usable in this room")
+    }
+
+    private fun prepareRejected(track: ListenTogetherTrack, reason: String): Boolean {
+        NPLogger.w("LAN-Player", "stage=prepare rejected code=$preparationError channel=${track.channelId} host=${hosting()} reason=$reason")
         return false
     }
 
@@ -491,7 +508,8 @@ class LanPlayerAdapter internal constructor(
         }
     }
 
-    private fun publishRoomSong(track: ListenTogetherTrack, positionMs: Long, selected: LanQueueSelection?): Boolean {
+    @VisibleForTesting
+    internal fun publishRoomSong(track: ListenTogetherTrack, positionMs: Long, selected: LanQueueSelection?): Boolean {
         val existing = playerHost.currentQueueFlow.value
         val queue = LanPlayerQueueBinding.state
         val source = incoming
@@ -509,7 +527,7 @@ class LanPlayerAdapter internal constructor(
         playerHost.stopLocalPlayback()
         playerHost.clearLocalMediaItems()
         playerHost.clearMediaUrl()
-        playerHost.publishAudioInfo(PlaybackAudioInfo(lanAudioSource(track.channelId)))
+        playerHost.publishAudioInfo(PlaybackAudioInfo(lanAudioSource(track, song)))
         engine?.audioFormat?.let(::updateAudioFormat)
         playerHost.setCurrentSongForPlayback(song)
         playerHost.publishRoomPosition(positionMs)
@@ -578,7 +596,8 @@ class LanPlayerAdapter internal constructor(
     private fun updateAudioFormat(format: Format) {
         val source = incoming ?: return
         playerHost.publishAudioInfo(lanStreamingAudioMetadata(source.track.channelId,
-            source.resource.qualityKey, format) { playerHost.application.getString(it) })
+            source.resource.qualityKey, format) { playerHost.application.getString(it) }
+            .copy(source = lanAudioSource(source.track, playerHost.currentSongFlow.value)))
     }
 
     override fun ready(track: ListenTogetherTrack): Boolean = incoming?.takeIf { it.track.stableKey == track.stableKey }
@@ -602,6 +621,7 @@ class LanPlayerAdapter internal constructor(
         }
         val snapshot = LanGuestPlaybackSnapshot.capture(playerHost)
         originalPlayback = snapshot
+        NPLogger.i("LAN-Player", "stage=begin host=${hosting()} positionMs=${snapshot.positionMs} queue=${playerHost.currentQueueFlow.value.size}")
         LanPlayerQueueBinding.onProjectionChanged = { songs, index ->
             main()
             playerHost.applyRemoteQueueUpdate(songs, index)
@@ -663,6 +683,7 @@ class LanPlayerAdapter internal constructor(
         LanSharedPresentationStore.clear()
         val temporaryHostSong = song?.sourceStableKey?.startsWith("lan-session:") == true
         val restore = LanPlaybackBinding.guestPlayback ?: beforeSession.takeIf { temporaryHostSong }
+        NPLogger.i("LAN-Player", "stage=end restoreLocalQueue=${restore != null}")
         restore?.restore(playerHost)
         LanPlaybackBinding.clear()
         LanPlaybackArtwork.update(null, null)

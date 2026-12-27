@@ -84,9 +84,15 @@ internal class PlayerStatePersistence(
         shouldResumePlayback: Boolean = queueStore.snapshot().playlist.isNotEmpty() && shouldResumePlaybackSnapshot()
     ): PlaybackStatePersistRequest? = if (LanPlaybackBinding.guestPlayback != null || LanPlaybackBinding.pendingQueueEdits ||
         queueStore.snapshot().playlist.any { it.sourceStableKey?.startsWith("lan-session:") == true }) null
-    else statePersistenceCoordinator.prepare {
+    else statePersistenceCoordinator.prepare { captureStateSnapshot(positionMs, shouldResumePlayback) }
+
+    /** 采集当前要落盘的播放现场；只读，不经过去抖和代际校验 */
+    internal fun captureStateSnapshot(
+        positionMs: Long = playbackStatus.positionMs.value.coerceAtLeast(0L),
+        shouldResumePlayback: Boolean
+    ): PlaybackStatePersistenceSnapshot {
         val session = queueStore.sessionSnapshot()
-        PlaybackStatePersistenceSnapshot(
+        return PlaybackStatePersistenceSnapshot(
             session = session,
             playback = PersistedPlaybackState(
                 index = session.queue.currentIndex,
@@ -133,7 +139,10 @@ internal class PlayerStatePersistence(
         reason: String
     ): Boolean {
         if (!engine.initialized) return false
-        val request = prepareStatePersist(positionMs, shouldResumePlayback) ?: return false
+        val request = prepareStatePersist(positionMs, shouldResumePlayback) ?: run {
+            NPLogger.d("NERI-PlayerManager", "persistStateNow: skipped, queue belongs to a room or persistence is closed, reason=$reason")
+            return false
+        }
         return persistStateNow(request, reason)
     }
 
@@ -219,7 +228,7 @@ internal class PlayerStatePersistence(
         statePersistClock.markPersisted(SystemClock.elapsedRealtime())
         NPLogger.d(
             "NERI-PlayerManager",
-            "restoreState completed: queueSize=${queueStore.snapshot().playlist.size}, currentIndex=${queueStore.snapshot().currentIndex}, restoredResumePositionMs=$playbackResume.restoredResumePositionMs, restoredShouldResumePlayback=$playbackResume.restoredShouldResume, shuffle=${queueStore.shuffleModeFlow.value}, repeatMode=${nowPlaying.repeatModeSetting}, currentSong=${nowPlaying.currentSong.value?.name}, mediaUrlPresent=${!currentMedia.mediaUrl.value.isNullOrBlank()}"
+            "restoreState completed: queueSize=${queueStore.snapshot().playlist.size}, currentIndex=${queueStore.snapshot().currentIndex}, restoredResumePositionMs=${playbackResume.restoredResumePositionMs}, restoredShouldResumePlayback=${playbackResume.restoredShouldResume}, shuffle=${queueStore.shuffleModeFlow.value}, repeatMode=${nowPlaying.repeatModeSetting}, currentSong=${nowPlaying.currentSong.value?.name}, mediaUrlPresent=${!currentMedia.mediaUrl.value.isNullOrBlank()}"
         )
     }
 
@@ -285,8 +294,14 @@ internal class PlayerStatePersistence(
     ): Long? = withContext(Dispatchers.Main.immediate) {
         port.ensureInitialized()
         val candidate = pendingRestoredPlaybackResume() ?: return@withContext null
-        if (!canResumeInCurrentListenTogetherRoom(candidate.restored)) return@withContext null
-        val sourceAvailable = probeCurrentRestoredSource(candidate) ?: return@withContext null
+        if (!canResumeInCurrentListenTogetherRoom(candidate.restored)) {
+            NPLogger.d("NERI-PlayerManager", "resumeRestoredPlaybackIfNeeded(): left to listen together room, id=${candidate.song.id}")
+            return@withContext null
+        }
+        val sourceAvailable = probeCurrentRestoredSource(candidate) ?: run {
+            NPLogger.d("NERI-PlayerManager", "resumeRestoredPlaybackIfNeeded(): playback changed while probing source, id=${candidate.song.id}")
+            return@withContext null
+        }
         if (!canResumeInCurrentListenTogetherRoom(candidate.restored)) return@withContext null
         if (!sourceAvailable) {
             onSourceUnavailable()
@@ -338,7 +353,7 @@ internal class PlayerStatePersistence(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            NPLogger.w("NERI-PlayerManager", "Restored local source probe failed: ${error.javaClass.name}")
+            NPLogger.w("NERI-PlayerManager", "Restored local source probe failed: id=${song.id}", error)
             false
         }
     }

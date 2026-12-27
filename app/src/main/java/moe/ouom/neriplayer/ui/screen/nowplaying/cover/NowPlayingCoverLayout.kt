@@ -18,9 +18,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import moe.ouom.neriplayer.data.local.media.isLocalSong
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.local.media.displayName
@@ -39,7 +44,6 @@ internal fun buildNowPlayingCoverSource(
     coverUrl: String?,
     songKey: String?,
     songKeyAliases: List<String>,
-    downloadPresenceVersion: Int,
     assetRootGeneration: Long,
     assetSongRevision: Long,
     song: SongItem?
@@ -50,11 +54,23 @@ internal fun buildNowPlayingCoverSource(
         songKey = songKey,
         songKeyAliases = songKeyAliases,
         cacheKey = buildNowPlayingCoverCacheKey(
-            coverUrl, downloadPresenceVersion, assetRootGeneration, assetSongRevision
+            coverUrl, assetRootGeneration, assetSongRevision
         ),
         contentDescription = song?.displayName().orEmpty(),
         clearCover = clearCover
     )
+}
+
+internal data class NowPlayingCoverViewport(
+    val windowWidth: Dp,
+    val landscape: Boolean,
+    val wideLandscape: Boolean
+)
+
+@Composable
+internal fun currentNowPlayingCoverViewport(): NowPlayingCoverViewport {
+    val width = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
+    return resolveNowPlayingCoverViewport(width, LocalConfiguration.current.orientation)
 }
 
 internal fun resolveNowPlayingCoverSize(
@@ -123,7 +139,7 @@ internal fun NowPlayingCoverBitmap(bitmap: ImageBitmap, contentDescription: Stri
 }
 
 @Composable
-internal fun NowPlayingCoverPlaceholder() {
+internal fun NowPlayingCoverPlaceholder(flight: NowPlayingLyricsCoverFlight? = null) {
     Box(
         modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.primaryContainer),
         contentAlignment = Alignment.Center
@@ -131,6 +147,13 @@ internal fun NowPlayingCoverPlaceholder() {
         Icon(
             imageVector = Icons.Outlined.MusicNote,
             contentDescription = null,
+            modifier = if (flight == null) Modifier else Modifier.graphicsLayer {
+                // 只有底色随封面伸缩，缺图时音符保持端点的固有尺寸
+                val current = flight.measuredBounds() ?: return@graphicsLayer
+                val cover = flight.targetBounds(lyrics = false)
+                scaleX = cover.width.roundToInt() / maxOf(current.width.roundToInt().toFloat(), size.width)
+                scaleY = cover.height.roundToInt() / maxOf(current.height.roundToInt().toFloat(), size.height)
+            },
             tint = MaterialTheme.colorScheme.onPrimaryContainer
         )
     }

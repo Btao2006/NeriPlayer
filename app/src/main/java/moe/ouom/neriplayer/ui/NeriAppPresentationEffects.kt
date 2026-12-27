@@ -1,5 +1,6 @@
 package moe.ouom.neriplayer.ui
 
+import android.os.Build
 import android.view.WindowManager
 import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.Composable
@@ -38,9 +39,11 @@ internal data class NowPlayingBackgroundMode(val dynamic: Boolean, val audioReac
 internal fun resolveNowPlayingBackgroundMode(
     dynamicRequested: Boolean,
     coverBlurEnabled: Boolean,
-    audioReactiveRequested: Boolean
+    audioReactiveRequested: Boolean,
+    // 动态背景靠安卓 13 起才有的着色器，之前的系统画不出来，也就不必为它分析音频
+    shaderSupported: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 ): NowPlayingBackgroundMode {
-    val dynamic = dynamicRequested && !coverBlurEnabled
+    val dynamic = dynamicRequested && !coverBlurEnabled && shaderSupported
     return NowPlayingBackgroundMode(dynamic, audioReactiveRequested && dynamic)
 }
 
@@ -78,6 +81,11 @@ internal fun isNowPlayingUnderlayCovered(
     dragOpenProgress == null &&
     !linked &&
     morphProgress == 1f
+
+/** 盖住之后换色直接到位，底下看不见的页面不用逐帧重组；还在展开、拖动或返回时底下露着，照常过渡 */
+internal fun AppNowPlayingState.coversApp(flight: SharedCoverFlightState): Boolean =
+    show && !backRevealing.value && flight.dragOpenProgress == null && !flight.linked &&
+        (flight.nowPlayingMorphProgressState?.value ?: 1f) == 1f
 
 internal fun Modifier.drawNowPlayingUnderlay(
     flight: SharedCoverFlightState,
@@ -145,11 +153,12 @@ internal fun Modifier.nowPlayingBackdropRecede(flight: SharedCoverFlightState): 
 /** Window and player side effects that follow the Now Playing overlay visibility. */
 @Composable
 internal fun NowPlayingPresentationEffects(
-    showNowPlaying: Boolean,
+    nowPlayingShown: () -> Boolean,
     lifecycleResumed: Boolean,
     audioReactiveEnabled: Boolean,
     keepScreenOn: Boolean
 ) {
+    val showNowPlaying = nowPlayingShown()
     DisposableEffect(showNowPlaying, audioReactiveEnabled, lifecycleResumed) {
         AudioReactive.setEnabled(showNowPlaying && audioReactiveEnabled && lifecycleResumed)
         onDispose { AudioReactive.setEnabled(false) }

@@ -6,6 +6,7 @@ import moe.ouom.neriplayer.core.player.persistence.LocalMetadataBaseline
 import moe.ouom.neriplayer.core.player.persistence.LocalSongAssetEmbedding
 import moe.ouom.neriplayer.core.player.persistence.withLyricProvenance
 import androidx.annotation.VisibleForTesting
+import androidx.core.net.toUri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -25,6 +26,7 @@ import moe.ouom.neriplayer.core.player.playback.attempt.PlaybackAttemptOwner
 import moe.ouom.neriplayer.core.player.queue.state.PlayerQueueStateStore
 import moe.ouom.neriplayer.core.player.state.NowPlayingStateOwner
 import moe.ouom.neriplayer.core.player.state.PlaybackResumeOwner
+import moe.ouom.neriplayer.data.identity.localFileNameFromFileReference
 import moe.ouom.neriplayer.data.identity.sameIdentityAs
 import moe.ouom.neriplayer.data.local.media.CustomSongCoverStorage
 import android.content.Context
@@ -32,10 +34,12 @@ import moe.ouom.neriplayer.data.local.media.LocalMediaMetadataWriteOutcome
 import moe.ouom.neriplayer.data.local.media.LocalLyricsScanMetadata
 import moe.ouom.neriplayer.data.local.media.LocalMediaSupport
 import moe.ouom.neriplayer.data.local.media.LocalSongSupport
+import moe.ouom.neriplayer.data.local.media.inspection.sidecarContentFileName
 import moe.ouom.neriplayer.data.local.media.isMediaStoreCoverReference
 import moe.ouom.neriplayer.data.local.media.source.ResolvedLocalMediaSource
 import moe.ouom.neriplayer.data.local.playlist.LocalPlaylistRepository
 import moe.ouom.neriplayer.data.model.SongItem
+import moe.ouom.neriplayer.data.model.extension.SongLabels
 import moe.ouom.neriplayer.data.model.playback.PlaybackCommandSource
 import moe.ouom.neriplayer.data.model.playback.storage.PlayerDownloadedMetadataSyncOutcome
 
@@ -230,6 +234,10 @@ internal class LocalSongAssetWriter(
             requestToken = playbackAttempt.requestToken,
             resumePlayback = action == LocalMetadataWritePlaybackAction.RELEASE_AND_RESUME
         )
+        NPLogger.i(
+            "NERI-PlayerManager",
+            "release current audio before writing its metadata: id=${targetSong.id}, positionMs=${snapshot.positionMs}, resume=${snapshot.resumePlayback}"
+        )
         port.stopPlaybackPreservingQueue(clearMediaUrl = true)
         snapshot.copy(requestToken = playbackAttempt.requestToken)
     }
@@ -246,6 +254,7 @@ internal class LocalSongAssetWriter(
                     resumeIndex != queueStore.snapshot().currentIndex ||
                     !port.isCurrentSong(snapshot.song)
             ) {
+                NPLogger.d("NERI-PlayerManager", "skip resume after metadata write: playback changed meanwhile, id=${snapshot.song.id}")
                 return@withContext
             }
             port.playAtIndex(
@@ -259,11 +268,11 @@ internal class LocalSongAssetWriter(
     }
 
     @Volatile
-    private var writeOverrideForTest: ((SongItem, String?, Boolean, Boolean) -> LocalMediaMetadataWriteOutcome)? = null
+    private var writeOverrideForTest: ((SongItem, String?, Boolean, Boolean, Boolean) -> LocalMediaMetadataWriteOutcome)? = null
 
     @VisibleForTesting
-    fun replaceWriteForTest(write: ((SongItem, String?, Boolean, Boolean) -> LocalMediaMetadataWriteOutcome)?)
-        : ((SongItem, String?, Boolean, Boolean) -> LocalMediaMetadataWriteOutcome)? =
+    fun replaceWriteForTest(write: ((SongItem, String?, Boolean, Boolean, Boolean) -> LocalMediaMetadataWriteOutcome)?)
+        : ((SongItem, String?, Boolean, Boolean, Boolean) -> LocalMediaMetadataWriteOutcome)? =
         writeOverrideForTest.also { writeOverrideForTest = write }
 
     internal suspend fun writeLocalEditableMetadata(
@@ -271,15 +280,20 @@ internal class LocalSongAssetWriter(
         coverReference: String? = song.customCoverUrl,
         writeCover: Boolean = coverReference != null,
         writeLyrics: Boolean = false,
+        /** false 时保留音频文件里已有的标题和艺人，只写歌词和封面 */
+        writeSongInfo: Boolean = true,
         inspectEmbeddedLyrics: (Context, SongItem) -> LocalLyricsScanMetadata? = LocalMediaSupport::inspectEmbeddedLyrics,
         writeMetadata: suspend (Context, SongItem, String?, Boolean, Boolean) -> LocalMediaMetadataWriteOutcome =
             { context, target, cover, updateCover, updateLyrics ->
-                LocalMediaSupport.writeEditableMetadata(context, target, cover, updateCover, updateLyrics)
+                LocalMediaSupport.writeEditableMetadata(
+                    context, target, cover, updateCover, updateLyrics, writeSongInfo = writeSongInfo
+                )
             }
     ): LocalMediaMetadataWriteOutcome {
-        writeOverrideForTest?.let { return it(song, coverReference, writeCover, writeLyrics) }
-        val writableSong = resolveLocalSidecarWriteSong(song)
+        writeOverrideForTest?.let { return it(song, coverReference, writeCover, writeLyrics, writeSongInfo) }
+        val writableSong = resolveLocalSidecarWriteSong(song, sidecarsOnly = false)
             ?.takeIf { LocalSongSupport.isLocalSong(it, engine.application) }
+            .also { if (it == null) NPLogger.w("NERI-PlayerManager", "local metadata write skipped: audio file is not writable, id=${song.id}, song=${song.name}") }
             ?: return LocalMediaMetadataWriteOutcome.NOT_WRITABLE
         val writeSong = if (writeLyrics) {
             completeUnknownLocalWriteLyrics(writableSong, inspectEmbeddedLyrics)
@@ -289,7 +303,12 @@ internal class LocalSongAssetWriter(
         }
         val playbackSnapshot = parkCurrentPlaybackForLocalMetadataWrite(song)
         return try {
-            writeMetadata(engine.application, writeSong, coverReference, writeCover, writeLyrics)
+            writeMetadata(engine.application, writeSong, coverReference, writeCover, writeLyrics).also { outcome ->
+                NPLogger.d(
+                    "NERI-PlayerManager",
+                    "local metadata write finished: outcome=$outcome, id=${song.id}, cover=$writeCover, lyrics=$writeLyrics, songInfo=$writeSongInfo"
+                )
+            }
         } finally {
             resumePlaybackAfterLocalMetadataWrite(playbackSnapshot)
         }
@@ -308,7 +327,7 @@ internal class LocalSongAssetWriter(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            NPLogger.w("PlayerManager", "本地回写前未能确认现有歌词: ${error.message}")
+            NPLogger.w("PlayerManager", "本地回写前未能确认现有歌词，跳过回写: id=${song.id}, song=${song.name}", error)
             null
         }
         if (embedded?.embeddedSourceResolved != true) return null
@@ -321,9 +340,11 @@ internal class LocalSongAssetWriter(
     }
 
     private suspend fun resolveLocalMetadataWriteReference(
-        song: SongItem
+        song: SongItem,
+        sidecarsOnly: Boolean
     ): String? {
-        val sourceContext = port.localMediaSourceContext(song)
+        val file = if (sidecarsOnly) ResolvedLocalMediaSource.writableSidecarFile(engine.application, song) else null
+        val sourceContext = file ?: port.localMediaSourceContext(song)
         val directReference = sourceContext?.reference
         if (directReference != null) {
             return downloads().resolvePermittedLocalPlaybackUri(
@@ -336,14 +357,23 @@ internal class LocalSongAssetWriter(
         return downloads().getLocalPlaybackUri(engine.application, song)
     }
 
-    internal suspend fun resolveLocalSidecarWriteSong(song: SongItem): SongItem? {
-        val playbackReference = resolveLocalMetadataWriteReference(song) ?: return null
-        return song.copy(
+    /** 要写进文件和侧载的内容。模组改过的歌名和封面只拿来显示，不能写进去 */
+    internal suspend fun resolveLocalSidecarWriteSong(song: SongItem, sidecarsOnly: Boolean = true): SongItem? {
+        val playbackReference = resolveLocalMetadataWriteReference(song, sidecarsOnly) ?: return null
+        return SongLabels.original(song).copy(
             mediaUri = playbackReference,
             localFilePath = if (playbackReference.startsWith('/')) playbackReference else null,
-            localFileName = song.localFileName
-                ?: playbackReference.substringAfterLast('/').takeIf(String::isNotBlank)
+            localFileName = song.localFileName?.takeIf(String::isNotBlank)
+                ?: localFileNameFromFileReference(playbackReference)
+                ?: sidecarContentFileName(engine.application, playbackReference.toUri())
         )
+    }
+
+    internal fun acceptSingleSongWrite(outcome: LocalMediaMetadataWriteOutcome): Boolean {
+        if (outcome == LocalMediaMetadataWriteOutcome.SUCCESS) return true
+        showLocalEditableMetadataWriteFeedback(outcome, PlayerDownloadedMetadataSyncOutcome.NOT_DOWNLOADED)
+        // 侧载已校验并提交，单曲编辑应更新播放队列，批量嵌入仍需确认音频写入成功
+        return outcome == LocalMediaMetadataWriteOutcome.SIDECAR_ONLY
     }
 
     internal fun showLocalEditableMetadataWriteFeedback(

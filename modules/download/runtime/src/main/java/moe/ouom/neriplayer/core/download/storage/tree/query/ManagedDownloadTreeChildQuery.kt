@@ -3,9 +3,13 @@ package moe.ouom.neriplayer.core.download.storage.tree.query
 import android.content.Context
 import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
+import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.core.download.storage.tree.cache.QueriedTreeChild
 import java.io.IOException
 import java.util.concurrent.TimeoutException
+
+private const val TAG = "ManagedDownloadTreeQuery"
+private const val SLOW_QUERY_MS = 3_000L
 
 internal object ManagedDownloadTreeChildQuery {
     private val queryRunner = BoundedStorageQueryRunner<QueryResult>()
@@ -40,6 +44,7 @@ internal object ManagedDownloadTreeChildQuery {
         parent: DocumentFile,
         onQueryFailure: (Throwable) -> Unit
     ): QueryResult {
+        val startedAtNanos = System.nanoTime()
         val result = queryRunner.query(parent.uri.toString()) {
             queryChildrenBlocking(context, parent)
         } ?: QueryResult(
@@ -47,6 +52,14 @@ internal object ManagedDownloadTreeChildQuery {
             state = State.FAILED,
             failure = TimeoutException("DocumentsProvider query unavailable within bounded wait")
         )
+        val elapsedMs = (System.nanoTime() - startedAtNanos) / 1_000_000L
+        if (!result.isComplete || elapsedMs >= SLOW_QUERY_MS) {
+            NPLogger.d(
+                TAG,
+                "SAF 目录枚举不完整或过慢: parent=${parent.uri}, state=${result.state}, " +
+                    "children=${result.children.size}, elapsedMs=$elapsedMs"
+            )
+        }
         result.failure?.let(onQueryFailure)
         return result
     }
@@ -54,6 +67,10 @@ internal object ManagedDownloadTreeChildQuery {
     /** 在调用线程查询，不与进行中的查询合并，也不会因等待上限或查询池占满而返回空结果 */
     fun queryChildrenNow(context: Context, parent: DocumentFile): QueryResult =
         queryChildrenBlocking(context, parent)
+
+    /** 不搭正在进行的整库扫描的车，免得拿到它更早列出的内容；同样有等待上限，等不到时返回 null */
+    fun queryChildrenApart(context: Context, parent: DocumentFile): QueryResult? =
+        queryRunner.query("apart:${parent.uri}") { queryChildrenBlocking(context, parent) }
 
     private fun queryChildrenBlocking(context: Context, parent: DocumentFile): QueryResult {
         val parentUri = parent.uri
@@ -71,6 +88,7 @@ internal object ManagedDownloadTreeChildQuery {
         val childrenUri = try {
             DocumentsContract.buildChildDocumentsUriUsingTree(parentUri, documentId)
         } catch (error: IllegalArgumentException) {
+            NPLogger.fallback(TAG, "SAF 子文档地址无法构造，改用 DocumentFile 枚举", error)
             return QueryResult(
                 children = listChildrenWithDocumentFile(parent),
                 state = State.FAILED
@@ -121,6 +139,7 @@ internal object ManagedDownloadTreeChildQuery {
                 val extras = cursor.extras
                 val providerError = extras?.getString(DocumentsContract.EXTRA_ERROR)
                 val loading = extras?.getBoolean(DocumentsContract.EXTRA_LOADING, false) == true
+                if (!providerError.isNullOrBlank()) NPLogger.w(TAG, "DocumentsProvider 报告目录错误: $providerError")
                 QueryResult(
                     children = children,
                     state = when {
@@ -152,7 +171,8 @@ internal object ManagedDownloadTreeChildQuery {
             parent.listFiles().toList()
         } catch (error: SecurityException) {
             throw error
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            NPLogger.fallback(TAG, "DocumentFile 枚举目录失败，按空目录处理", error)
             emptyList()
         }
         return files

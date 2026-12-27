@@ -22,17 +22,26 @@ package moe.ouom.neriplayer.ui.component.playback
  * Created: 2025/8/8
  */
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.core.graphics.drawable.toBitmap
-import moe.ouom.neriplayer.util.media.copyBitmapForRetainedDisplay
-import moe.ouom.neriplayer.util.media.PLAYBACK_COVER_BITMAP_MAX_DIMENSION_PX
+import coil.request.ImageRequest
 import kotlin.math.min
 import kotlin.math.roundToInt
+import moe.ouom.neriplayer.ui.component.common.CoverSwap
+import moe.ouom.neriplayer.util.media.PLAYBACK_COVER_BITMAP_MAX_DIMENSION_PX
+import moe.ouom.neriplayer.util.media.copyBitmapForRetainedDisplay
+import moe.ouom.neriplayer.util.media.fastScrollableImageRequest
 
 internal const val MINI_PLAYER_COVER_CLEAR_DELAY_MS = 900L
 internal const val MINI_PLAYER_COVER_FRAME_CACHE_LIMIT = 4
@@ -163,6 +172,19 @@ internal fun miniPlayerCoverCacheKey(frame: MiniPlayerCoverFrame): String {
     return "${frame.identityKey}|data=${frame.coverUrl}"
 }
 
+/**
+ * 封面解码后要留一份副本。硬件位图得从显存读回来，会卡住切歌那一帧，因此直接解码成普通位图
+ */
+internal fun miniPlayerCoverRequest(context: Context, frame: MiniPlayerCoverFrame, offlineMode: Boolean): ImageRequest =
+    fastScrollableImageRequest(
+        context = context,
+        data = frame.coverUrl,
+        sizePx = PLAYBACK_COVER_BITMAP_MAX_DIMENSION_PX,
+        crossfade = false,
+        offlineMode = offlineMode,
+        cacheKey = miniPlayerCoverCacheKey(frame)
+    ).newBuilder().allowHardware(false).build()
+
 internal fun resolveMiniPlayerCoverBitmap(drawable: Drawable): ImageBitmap? {
     return runCatching {
         val maxDimension = PLAYBACK_COVER_BITMAP_MAX_DIMENSION_PX
@@ -190,4 +212,15 @@ internal fun resolveMiniPlayerCoverBitmap(drawable: Drawable): ImageBitmap? {
             ).asImageBitmap()
         }
     }.getOrNull()
+}
+
+/** 小封面。[fades] 为 true 时换歌会叠着过渡，手机上的封面跟着手指滑动，不需要这一层 */
+@Composable
+internal fun MiniPlayerCoverImage(frame: MiniPlayerCoverFrame, fades: Boolean, modifier: Modifier) =
+    if (fades) CoverSwap(frame, modifier, key = { it.identityKey }) { MiniPlayerCoverPixels(it, Modifier.fillMaxSize()) }
+    else MiniPlayerCoverPixels(frame, modifier)
+
+@Composable
+private fun MiniPlayerCoverPixels(frame: MiniPlayerCoverFrame, modifier: Modifier) {
+    frame.decodedBitmap?.let { Image(bitmap = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = modifier) }
 }

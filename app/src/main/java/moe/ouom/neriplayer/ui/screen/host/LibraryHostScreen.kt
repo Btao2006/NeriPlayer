@@ -23,6 +23,7 @@ package moe.ouom.neriplayer.ui.screen.host
  */
 
 import android.os.Parcelable
+import moe.ouom.neriplayer.data.model.netease.podcast.NeteasePodcastRadio
 import moe.ouom.neriplayer.ui.navigation.HostSceneRenderer
 import moe.ouom.neriplayer.ui.navigation.MainTabReselectEffect
 import moe.ouom.neriplayer.ui.navigation.MainTabReselectRequests
@@ -49,7 +50,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -65,6 +65,8 @@ import moe.ouom.neriplayer.ui.screen.playlist.NeteaseCloudScreen
 import moe.ouom.neriplayer.ui.screen.playlist.NeteasePlaylistDetailScreen
 import moe.ouom.neriplayer.ui.screen.playlist.BiliPlaylistDetailScreen
 import moe.ouom.neriplayer.ui.screen.playlist.YouTubeMusicPlaylistDetailScreen
+import moe.ouom.neriplayer.ui.screen.podcast.PodcastDetailScreen
+import moe.ouom.neriplayer.ui.screen.podcast.toSaveMap
 import moe.ouom.neriplayer.ui.screen.tab.library.LibraryTab
 import moe.ouom.neriplayer.ui.screen.tab.library.LibraryScreen
 import moe.ouom.neriplayer.data.model.NeteaseArtistSummary
@@ -80,6 +82,7 @@ import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.model.stats.PlaybackStatsPeriod
 import moe.ouom.neriplayer.data.model.bilibili.video.VideoBasicInfo
 import moe.ouom.neriplayer.core.di.AppContainer
+import moe.ouom.neriplayer.ui.screen.local.LocalLibraryDetailScene
 import moe.ouom.neriplayer.data.local.media.displayCoverUrl
 import moe.ouom.neriplayer.data.playlist.usage.PlaylistUsageRepository
 import moe.ouom.neriplayer.platform.youtube.api.transport.stableYouTubeMusicId
@@ -95,6 +98,9 @@ import moe.ouom.neriplayer.ui.util.SAVED_TYPE_KEY
 import moe.ouom.neriplayer.ui.util.toSaveMap
 import moe.ouom.neriplayer.platform.subsonic.repository.ServerAlbum as MusicServerAlbum
 import moe.ouom.neriplayer.platform.subsonic.repository.ServerArtist as MusicServerArtist
+import moe.ouom.neriplayer.mod.audio.ModPlaylist
+import moe.ouom.neriplayer.ui.screen.mod.source.ModPlaylistDetailScreen
+import moe.ouom.neriplayer.platform.subsonic.repository.ServerCollectionKind
 import moe.ouom.neriplayer.ui.screen.server.album.ServerAlbumDetailScreen
 import moe.ouom.neriplayer.ui.screen.server.artist.ServerArtistDetailScreen
 import moe.ouom.neriplayer.ui.screen.server.artist.serverArtistDetailKey
@@ -111,6 +117,22 @@ sealed class LibrarySelectedItem : Parcelable {
     data class LocalArtist(val artistName: String) : LibrarySelectedItem() {
         override fun saveState() = hashMapOf(SAVED_TYPE_KEY to "localArtist", "artistName" to artistName)
     }
+    /** [anchorSongKey] 是点开时专辑里的一首歌：标签读完后专辑的归类标识可能变，靠它还能找回同一张 */
+    @Parcelize
+    data class LocalAlbum(val albumKey: String, val anchorSongKey: String? = null) : LibrarySelectedItem() {
+        override fun saveState() = hashMapOf(
+            SAVED_TYPE_KEY to "localAlbum", "albumKey" to albumKey, "anchorSongKey" to anchorSongKey
+        )
+    }
+    @Parcelize
+    data class LocalFolder(val path: String) : LibrarySelectedItem() {
+        override fun saveState() = hashMapOf(SAVED_TYPE_KEY to "localFolder", "path" to path)
+    }
+    /** 扫描结果页；扫描状态在 ViewModel 里，恢复时没有结果就自己退回 */
+    @Parcelize
+    data object LocalImport : LibrarySelectedItem() {
+        override fun saveState() = hashMapOf<String, Any?>(SAVED_TYPE_KEY to "localImport")
+    }
     @Parcelize
     data class ServerAlbum(
         val profileId: String,
@@ -118,14 +140,19 @@ sealed class LibrarySelectedItem : Parcelable {
         val name: String,
         val artist: String,
         val coverUrl: String?,
-        val songCount: Int
+        val songCount: Int,
+        val kind: ServerCollectionKind = ServerCollectionKind.ALBUM
     ) : LibrarySelectedItem() {
-        fun summary() = MusicServerAlbum(profileId, albumId, name, artist, coverUrl, songCount)
+        constructor(album: MusicServerAlbum) : this(
+            album.profileId, album.id, album.name, album.artist, album.coverUrl, album.songCount, album.kind
+        )
+
+        fun summary() = MusicServerAlbum(profileId, albumId, name, artist, coverUrl, songCount, kind)
 
         override fun saveState() = hashMapOf(
             SAVED_TYPE_KEY to "serverAlbum", "profileId" to profileId, "albumId" to albumId,
             "name" to name, "artist" to artist, "coverUrl" to coverUrl, "songCount" to songCount
-        )
+        ).apply { if (kind != ServerCollectionKind.ALBUM) put("kind", kind.name) }
     }
     @Parcelize
     data class ServerArtist(
@@ -136,12 +163,35 @@ sealed class LibrarySelectedItem : Parcelable {
         val albumCount: Int,
         val fallbackCoverUrl: String? = null
     ) : LibrarySelectedItem() {
+        constructor(artist: MusicServerArtist) : this(
+            artist.profileId, artist.id, artist.name, artist.coverUrl, artist.albumCount, artist.fallbackCoverUrl
+        )
+
         fun summary() = MusicServerArtist(profileId, artistId, name, coverUrl, albumCount, fallbackCoverUrl)
 
         override fun saveState() = hashMapOf(
             SAVED_TYPE_KEY to "serverArtist", "profileId" to profileId, "artistId" to artistId,
             "name" to name, "coverUrl" to coverUrl, "albumCount" to albumCount
         ).apply { fallbackCoverUrl?.let { put("fallbackCoverUrl", it) } }
+    }
+    @Parcelize
+    data class ModSongs(
+        val modId: String,
+        val playlistId: String,
+        val title: String,
+        val description: String,
+        val coverUrl: String?,
+        val editable: Boolean
+    ) : LibrarySelectedItem() {
+        constructor(playlist: ModPlaylist) :
+            this(playlist.modId, playlist.id, playlist.title, playlist.description, playlist.coverUrl, playlist.editable)
+
+        fun playlist() = ModPlaylist(modId, playlistId, title, description, coverUrl, editable = editable)
+
+        override fun saveState() = hashMapOf(
+            SAVED_TYPE_KEY to "modPlaylist", "modId" to modId, "playlistId" to playlistId,
+            "title" to title, "description" to description, "coverUrl" to coverUrl, "editable" to editable
+        )
     }
     @Parcelize
     data class Hot(val monthly: Boolean) : LibrarySelectedItem() {
@@ -158,6 +208,10 @@ sealed class LibrarySelectedItem : Parcelable {
     @Parcelize
     data object NeteaseCloud : LibrarySelectedItem() {
         override fun saveState() = hashMapOf(SAVED_TYPE_KEY to "neteaseCloud")
+    }
+    @Parcelize
+    data class NeteasePodcast(val radio: NeteasePodcastRadio) : LibrarySelectedItem() {
+        override fun saveState() = hashMapOf(SAVED_TYPE_KEY to "neteasePodcast", "podcast" to radio.toSaveMap())
     }
     @Parcelize
     data class NeteaseArtist(val artist: NeteaseArtistSummary) : LibrarySelectedItem() {
@@ -277,8 +331,8 @@ internal fun LibraryHostScreen(
     var pendingTopAppBarHeightOffset by rememberSaveable { mutableFloatStateOf(Float.NaN) }
     var pendingTopAppBarContentOffset by rememberSaveable { mutableFloatStateOf(Float.NaN) }
     // 保存当前选中的标签页类型，避免国际化切换后索引错位；null 时由媒体库打开排序后的第一个
-    var selectedTab by rememberSaveable { mutableStateOf<LibraryTab?>(null) }
-    val libraryStateHolder = rememberSaveableStateHolder()
+    var selectedTab by rememberSaveable(stateSaver = LibraryTab.Saver) { mutableStateOf<LibraryTab?>(null) }
+    val libraryStateHolder = rememberLibraryStateHolder(selected, creatorParents)
     val context = LocalContext.current
 
     fun openLibrarySelectedItem(item: LibrarySelectedItem) {
@@ -483,20 +537,20 @@ internal fun LibraryHostScreen(
                                 )
                         ) {
                             libraryStateHolder.SaveableStateProvider("library_screen") {
+                                LibraryBrowserProviders({ item ->
+                                    captureLibraryScrollPosition(LibraryScrollSource.Local)
+                                    openLibrarySelectedItem(item)
+                                }, onSongClick) {
                                 LibraryScreen(
                             initialTab = selectedTab,
                             onTabChange = { selectedTab = it },
                             onServerAlbumClick = { album ->
                                 skipDetailCloseAnimation = false
-                                openLibrarySelectedItem(LibrarySelectedItem.ServerAlbum(
-                                    album.profileId, album.id, album.name, album.artist, album.coverUrl, album.songCount
-                                ))
+                                openLibrarySelectedItem(LibrarySelectedItem.ServerAlbum(album))
                             },
                             onServerArtistClick = { artist ->
                                 skipDetailCloseAnimation = false
-                                openLibrarySelectedItem(LibrarySelectedItem.ServerArtist(
-                                    artist.profileId, artist.id, artist.name, artist.coverUrl, artist.albumCount, artist.fallbackCoverUrl
-                                ))
+                                openLibrarySelectedItem(LibrarySelectedItem.ServerArtist(artist))
                             },
                             localListState = localListState,
                             favoriteListState = favoriteListState,
@@ -512,29 +566,13 @@ internal fun LibraryHostScreen(
                                 skipDetailCloseAnimation = false
                                 captureLibraryScrollPosition(LibraryScrollSource.Local)
                                 openLibrarySelectedItem(LibrarySelectedItem.Local(playlist.id))
-                                AppContainer.launchBackgroundIo {
-                                    AppContainer.playlistUsageRepo.recordOpen(
-                                        id = playlist.id,
-                                        name = playlist.name,
-                                        picUrl = playlist.displayCoverUrl(context),
-                                        trackCount = playlist.songs.size,
-                                        source = "local"
-                                    )
-                                }
+                                recordLocalPlaylistOpen(context, playlist)
                             },
                             onLocalArtistClick = { artist ->
                                 skipDetailCloseAnimation = false
                                 captureLibraryScrollPosition(LibraryScrollSource.Local)
                                 openLibrarySelectedItem(LibrarySelectedItem.LocalArtist(artist.name))
-                                AppContainer.launchBackgroundIo {
-                                    AppContainer.playlistUsageRepo.recordOpen(
-                                        id = artist.id,
-                                        name = artist.name,
-                                        picUrl = artist.displayCoverUrl(context),
-                                        trackCount = artist.songs.size,
-                                        source = PlaylistUsageRepository.SOURCE_LOCAL_ARTIST
-                                    )
-                                }
+                                recordLocalArtistOpen(context, artist)
                             },
                             onHotPlaylistClick = { period ->
                                 skipDetailCloseAnimation = false
@@ -660,6 +698,7 @@ internal fun LibraryHostScreen(
                             onOpenRecent = onOpenRecent,
                             onOpenStats = onOpenStats
                         )
+                                }
                         }
                         }
                     } else {
@@ -694,14 +733,20 @@ internal fun LibraryHostScreen(
                             )
                         }
 
-                        is LibrarySelectedItem.ServerAlbum -> {
-                            ServerAlbumDetailScreen(
-                                album = current.summary(),
-                                onBack = { closeSelectedDetail() },
-                                onSongClick = onSongClick,
-                                offlineMode = offlineMode
-                            )
-                        }
+                        is LibrarySelectedItem.LocalAlbum, is LibrarySelectedItem.LocalFolder, LibrarySelectedItem.LocalImport ->
+                            libraryStateHolder.SaveableStateProvider(scene.localLibraryStateKey().orEmpty()) {
+                                LocalLibraryDetailScene(
+                                    item = current, onBack = { closeSelectedDetail() }, onSongClick = onSongClick, offlineMode = offlineMode,
+                                    onOpen = { next -> creatorParents = creatorParents + current; openLibrarySelectedItem(next) },
+                                    onNavigateUpTo = { creatorParents = libraryParentsAfterNavigatingUp(creatorParents, it); openLibrarySelectedItem(it) }
+                                )
+                            }
+
+                        is LibrarySelectedItem.ServerAlbum ->
+                            ServerAlbumDetailScreen(current.summary(), { closeSelectedDetail() }, onSongClick, offlineMode)
+
+                        is LibrarySelectedItem.ModSongs ->
+                            ModPlaylistDetailScreen(current.playlist(), { closeSelectedDetail() }, onSongClick, offlineMode)
 
                         is LibrarySelectedItem.ServerArtist -> {
                             libraryStateHolder.SaveableStateProvider(serverArtistDetailKey(current.summary())) {
@@ -710,9 +755,11 @@ internal fun LibraryHostScreen(
                                     onBack = { closeSelectedDetail() },
                                     onAlbumClick = { album ->
                                         creatorParents = creatorParents + current
-                                        openLibrarySelectedItem(LibrarySelectedItem.ServerAlbum(
-                                            album.profileId, album.id, album.name, album.artist, album.coverUrl, album.songCount
-                                        ))
+                                        openLibrarySelectedItem(LibrarySelectedItem.ServerAlbum(album))
+                                    },
+                                    onArtistClick = { artist ->
+                                        creatorParents = creatorParents + current
+                                        openLibrarySelectedItem(LibrarySelectedItem.ServerArtist(artist))
                                     },
                                     offlineMode = offlineMode
                                 )
@@ -746,12 +793,12 @@ internal fun LibraryHostScreen(
                         is LibrarySelectedItem.NeteaseCloud -> {
                             NeteaseCloudScreen(
                                 onBack = { selected = null },
-                                onSongClick = { songs, index ->
-                                    onSongClickWithSourceRoute(songs, index, null)
-                                },
+                                onSongClick = { songs, index -> onSongClickWithSourceRoute(songs, index, null) },
                                 offlineMode = offlineMode
                             )
                         }
+
+                        is LibrarySelectedItem.NeteasePodcast -> PodcastDetailScreen(current.radio, { closeSelectedDetail() }, onSongClick, offlineMode)
 
                         is LibrarySelectedItem.Netease -> {
                             NeteasePlaylistDetailScreen(

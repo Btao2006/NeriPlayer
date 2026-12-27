@@ -2,7 +2,9 @@ package moe.ouom.neriplayer.baselineprofile
 
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.Rect
 import android.os.SystemClock
+import android.view.KeyEvent
 import androidx.benchmark.macro.MacrobenchmarkScope
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -27,18 +29,25 @@ private const val FIXTURE_RETRY_DELAY_MS = 500L
 
 // 导航文案从被测包读取，应用只提供中英文资源，两种语言都要能匹配
 private val navigationLabelNames = listOf("nav_home", "nav_explore", "nav_library", "nav_settings")
-private val navigationLabels: List<Pattern> by lazy {
+private val navigationLabels: List<Pattern> by lazy { navigationLabelNames.map { localizedLabel(it) } }
+
+// 设置首页上几个控件种类最全的入口
+private val settingsPageLabels: List<Pattern> by lazy {
+    listOf("settings_page_now_playing", "settings_page_home_start", "settings_page_accounts").map { localizedLabel(it) }
+}
+
+private val settingsSearchLabel: Pattern by lazy { localizedLabel("settings_search_hint") }
+
+private fun localizedLabel(vararg names: String): Pattern {
     val instrumentationContext = InstrumentationRegistry.getInstrumentation().context
     val packageContext = instrumentationContext.createPackageContext(targetPackage, 0)
-    val localizedContexts = listOf(Locale.SIMPLIFIED_CHINESE, Locale.ENGLISH).map { locale ->
-        packageContext.createConfigurationContext(
+    val labels = listOf(Locale.SIMPLIFIED_CHINESE, Locale.ENGLISH).flatMap { locale ->
+        val localized = packageContext.createConfigurationContext(
             Configuration(packageContext.resources.configuration).apply { setLocale(locale) }
         )
-    }
-    navigationLabelNames.map { name ->
-        val labels = localizedContexts.map { it.string(name) }.distinct()
-        Pattern.compile(labels.joinToString("|") { Pattern.quote(it) })
-    }
+        names.map { localized.string(it) }
+    }.distinct()
+    return Pattern.compile(labels.joinToString("|") { Pattern.quote(it) })
 }
 
 private fun Context.string(name: String): String {
@@ -98,6 +107,38 @@ internal fun MacrobenchmarkScope.browseMainTabs() {
     }
 }
 
+/** 依次打开几个设置页并上下滑动。 */
+internal fun MacrobenchmarkScope.browseSettingsPages() {
+    // 选中的标签只剩文字、没有描述，找不到说明已经停在设置页
+    device.findObject(By.desc(navigationLabels[3]))?.click()
+    device.waitForIdle()
+    var opened = 0
+    settingsPageLabels.forEach { label ->
+        // 入口可能在首屏之外或随版本调整，找不到就跳过
+        val entry = device.findObject(By.text(label)) ?: return@forEach
+        entry.click()
+        device.waitForIdle()
+        fling(Direction.DOWN)
+        fling(Direction.UP)
+        // 宽屏把设置首页一直放在旁边，它的搜索框还看得见，这时再按返回会离开设置
+        if (!device.hasObject(By.text(settingsSearchLabel))) device.pressBack()
+        check(device.wait(Until.hasObject(By.text(label)), UI_TIMEOUT_MS)) { "settings home did not return" }
+        device.waitForIdle()
+        opened++
+    }
+    check(opened > 0) { "no settings page could be opened" }
+}
+
+/** 停在歌单里滑动并连着切歌：列表行、迷你播放器和换歌后的主题取色都在这条路径上。 */
+internal fun MacrobenchmarkScope.scrollAndSkipInPlaylist() {
+    repeat(SKIP_ROUNDS) {
+        fling(Direction.DOWN)
+        device.pressKeyCode(KeyEvent.KEYCODE_MEDIA_NEXT)
+        Thread.sleep(SKIP_SETTLE_MS)
+    }
+    repeat(SKIP_ROUNDS) { fling(Direction.UP) }
+}
+
 /** 生成 benchmark 歌单（2000 首本地歌、8 张大封面、逐行歌词），已存在时复用。 */
 internal fun MacrobenchmarkScope.preparePlaybackFixture() {
     val command = "am broadcast -a $PLAYBACK_FIXTURE_ACTION -n $targetPackage/$FIXTURE_RECEIVER"
@@ -113,10 +154,8 @@ internal fun MacrobenchmarkScope.openBenchmarkPlaylist() {
     // 切标签动画期间点击可能落空，等界面空闲后再点，仍未打开就重试一次
     repeat(PLAYLIST_OPEN_ATTEMPTS) {
         device.waitForIdle()
-        val playlist = device.wait(Until.findObject(By.text(BENCHMARK_PLAYLIST_NAME)), UI_TIMEOUT_MS)
-            ?: error("benchmark playlist not listed")
-        playlist.click()
-        if (awaitTrackRows().size >= MIN_LISTED_TRACKS) {
+        clickBenchmarkPlaylist()
+        if (awaitTrackRows(prepareViewport = true).size >= MIN_LISTED_TRACKS) {
             device.waitForIdle()
             return
         }
@@ -147,6 +186,9 @@ internal fun MacrobenchmarkScope.playSongAndOpenNowPlaying(index: Int) {
 private const val PLAYBACK_FIXTURE_ACTION = "moe.ouom.neriplayer.benchmark.PREPARE_PLAYBACK"
 private const val BENCHMARK_PLAYLIST_NAME = "NeriBench"
 private const val NOW_PLAYING_SETTLE_MS = 1_500L
+private const val SKIP_ROUNDS = 2
+// 留出封面取色和主题切换的时间
+private const val SKIP_SETTLE_MS = 1_500L
 private const val PLAYLIST_OPEN_ATTEMPTS = 2
 
 private val benchmarkTrackTitle: Pattern = Pattern.compile("track-\\d{4}")
@@ -154,34 +196,84 @@ private val benchmarkTrackTitle: Pattern = Pattern.compile("track-\\d{4}")
 // 歌单首屏至少露出这么多行才算打开；迷你播放器最多再贡献一个同名文本
 private const val MIN_LISTED_TRACKS = 5
 private const val ROW_POLL_INTERVAL_MS = 200L
+private const val MAX_REVEAL_SCROLLS = 2
+private const val REVEAL_ROWS_STEPS = 100
 
-/** 轮询到首屏行数足够或超时（未预编译时 2000 首歌单首开明显更慢），按从上到下排序返回。 */
-private fun MacrobenchmarkScope.awaitTrackRows(): List<UiObject2> {
+// 切页动画还没结束时，界面可能已经空闲，等歌单或列表的位置稳定再操作
+private fun MacrobenchmarkScope.clickBenchmarkPlaylist() {
     val deadline = SystemClock.uptimeMillis() + UI_TIMEOUT_MS
-    var rows = emptyList<UiObject2>()
+    var previous: Rect? = null
+    var scrollsLeft = MAX_REVEAL_SCROLLS
     while (SystemClock.uptimeMillis() < deadline) {
-        rows = try {
-            device.findObjects(By.text(benchmarkTrackTitle)).sortedBy { it.visibleBounds.top }
+        try {
+            val row = device.findObject(By.text(BENCHMARK_PLAYLIST_NAME))
+            // 短屏下歌单可能被迷你播放器挡住，选较高的列表以避开横向标签栏
+            val bounds = row?.visibleBounds ?: device.findObjects(By.scrollable(true))
+                .map { it.visibleBounds }.maxByOrNull { it.height() }
+            if (bounds != null && bounds == previous) {
+                if (row != null) {
+                    row.click()
+                    return
+                }
+                // 首次滑动有时只收起大标题
+                if (scrollsLeft > 0) {
+                    scrollsLeft--
+                    revealRows(bounds)
+                }
+            }
+            previous = bounds
         } catch (_: StaleObjectException) {
-            emptyList()
+            // 恢复队列时列表可能重新创建，仍在本次等待期限内重新定位
+            previous = null
         }
-        if (rows.size >= MIN_LISTED_TRACKS) return rows
         Thread.sleep(ROW_POLL_INTERVAL_MS)
     }
-    return rows
+    error("benchmark playlist not listed")
+}
+
+// 在列表中间滑动，避开上下操作栏
+private fun MacrobenchmarkScope.revealRows(bounds: Rect) {
+    val x = bounds.centerX()
+    val y = bounds.centerY()
+    device.swipe(x, y, x, y - bounds.height() / 3, REVEAL_ROWS_STEPS)
+    device.waitForIdle()
+}
+
+// 合成曲名都占一行，高度不一说明有标题被遮住，迷你播放器里的同名文本也不能点击
+private fun MacrobenchmarkScope.hasPlaylistTargets(rows: List<UiObject2>): Boolean {
+    val targets = rows.take(MIN_LISTED_TRACKS - 1)
+    if (targets.map { it.visibleBounds.height() }.distinct().size != 1) return false
+    val tracks = device.findObjects(By.text(benchmarkTrackTitle).hasAncestor(By.scrollable(true)))
+    return targets.all { it in tracks }
+}
+
+/** 轮询到首屏行数足够或超时（未预编译时 2000 首歌单首开明显更慢），按从上到下排序返回。 */
+private fun MacrobenchmarkScope.awaitTrackRows(prepareViewport: Boolean = false): List<UiObject2> {
+    val deadline = SystemClock.uptimeMillis() + UI_TIMEOUT_MS
+    var scrollsLeft = if (prepareViewport) MAX_REVEAL_SCROLLS else 0
+    var rows = emptyList<UiObject2>()
+    while (SystemClock.uptimeMillis() < deadline) {
+        try {
+            rows = device.findObjects(By.text(benchmarkTrackTitle)).sortedBy { it.visibleBounds.top }
+            if (rows.size >= MIN_LISTED_TRACKS && (!prepareViewport || hasPlaylistTargets(rows))) return rows
+            if (scrollsLeft > 0 && rows.isNotEmpty()) {
+                val list = device.findObject(By.scrollable(true).hasDescendant(By.text(benchmarkTrackTitle)))
+                if (list != null) {
+                    scrollsLeft--
+                    revealRows(list.visibleBounds)
+                }
+            }
+        } catch (_: StaleObjectException) {
+            rows = emptyList()
+        }
+        Thread.sleep(ROW_POLL_INTERVAL_MS)
+    }
+    return if (prepareViewport) emptyList() else rows
 }
 
 // 播放页标题栏的收藏按钮只在播放页出现；循环按钮平板横屏的迷你播放器上也有，返回后仍可见，不能用来判断开合
 private val nowPlayingFavoriteLabel: Pattern by lazy {
-    val instrumentationContext = InstrumentationRegistry.getInstrumentation().context
-    val packageContext = instrumentationContext.createPackageContext(targetPackage, 0)
-    val labels = listOf(Locale.SIMPLIFIED_CHINESE, Locale.ENGLISH).flatMap { locale ->
-        val localized = packageContext.createConfigurationContext(
-            Configuration(packageContext.resources.configuration).apply { setLocale(locale) }
-        )
-        listOf("nowplaying_favorite", "nowplaying_favorited").map { localized.string(it) }
-    }.distinct()
-    Pattern.compile(labels.joinToString("|") { Pattern.quote(it) })
+    localizedLabel("nowplaying_favorite", "nowplaying_favorited")
 }
 
 private fun MacrobenchmarkScope.fling(direction: Direction) {

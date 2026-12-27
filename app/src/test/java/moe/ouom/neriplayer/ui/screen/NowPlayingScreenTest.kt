@@ -21,6 +21,7 @@ import moe.ouom.neriplayer.data.model.settings.lyrics.LyricSourcePreference
 import moe.ouom.neriplayer.ui.component.playback.PlaybackSourceType
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.model.lyrics.LyricEntry
+import moe.ouom.neriplayer.data.identity.stableKey
 import moe.ouom.neriplayer.ui.screen.nowplaying.NowPlayingLyricsSharedTransitionElement
 import moe.ouom.neriplayer.ui.screen.nowplaying.NowPlayingQueueReorderAutoScrollMaxPerFrame
 import moe.ouom.neriplayer.ui.screen.nowplaying.NowPlayingQueueReorderOwner
@@ -81,10 +82,20 @@ import moe.ouom.neriplayer.ui.screen.nowplaying.shouldUpdateNowPlayingQueueScrol
 import moe.ouom.neriplayer.ui.screen.nowplaying.shouldUseCompactNowPlayingPortraitLayout
 import moe.ouom.neriplayer.ui.screen.nowplaying.shouldUseNowPlayingToolbarDock
 import moe.ouom.neriplayer.ui.screen.nowplaying.syncNowPlayingQueueEntries
+import moe.ouom.neriplayer.ui.screen.nowplaying.tabletTrackKey
 import kotlin.math.pow
 import moe.ouom.neriplayer.core.download.DownloadedLyricsBundle
 
 class NowPlayingScreenTest {
+
+    @Test
+    fun `only tablets animate the track identity`() {
+        val song = SongItem(id = 7L, name = "Harbor", artist = "Artist", album = "Album", albumId = 0L, durationMs = 5_000L, coverUrl = null)
+        assertEquals(song.stableKey(), tabletTrackKey(song, landscape = true, portrait = false))
+        assertEquals(song.stableKey(), tabletTrackKey(song, landscape = false, portrait = true))
+        assertNull(tabletTrackKey(song, landscape = false, portrait = false))
+        assertNull(tabletTrackKey(null, landscape = true, portrait = false))
+    }
 
     @Test
     fun `download presence only accepts a published catalog entry`() {
@@ -854,11 +865,23 @@ class NowPlayingScreenTest {
     }
 
     @Test
-    fun `playback action toolbar keeps normal spacing when five touch targets fit`() {
+    fun `toolbar uses actual count before reducing touch targets`() {
+        for (count in listOf(1, 3, 5, 6, 8, 9)) {
+            val width = (count * 48 + 32).dp
+            val layout = resolvePlaybackActionToolbarLayout(width, 16.dp, 20.dp, itemCount = count)
+            assertEquals(16.dp, layout.horizontalPadding)
+            assertEquals(48.dp, layout.minimumInteractiveComponentSize)
+            assertFalse(layout.useEqualWidthSlots)
+        }
+    }
+
+    @Test
+    fun `playback action toolbar keeps normal spacing when six touch targets fit`() {
         val layout = resolvePlaybackActionToolbarLayout(
-            availableWidth = 300.dp,
+            availableWidth = 320.dp,
             preferredHorizontalPadding = 16.dp,
-            defaultIconSize = 20.dp
+            defaultIconSize = 20.dp,
+            itemCount = 6
         )
 
         assertEquals(16.dp, layout.horizontalPadding)
@@ -868,11 +891,12 @@ class NowPlayingScreenTest {
     }
 
     @Test
-    fun `playback action toolbar assigns five equal slots when high density width is narrow`() {
+    fun `playback action toolbar assigns six equal slots when high density width is narrow`() {
         val layout = resolvePlaybackActionToolbarLayout(
-            availableWidth = 220.dp,
+            availableWidth = 264.dp,
             preferredHorizontalPadding = 16.dp,
-            defaultIconSize = 20.dp
+            defaultIconSize = 20.dp,
+            itemCount = 6
         )
 
         assertEquals(0.dp, layout.horizontalPadding)
@@ -882,11 +906,12 @@ class NowPlayingScreenTest {
     }
 
     @Test
-    fun `playback action toolbar reduces icon size before a very narrow fifth slot overflows`() {
+    fun `playback action toolbar reduces icon size before a very narrow sixth slot overflows`() {
         val layout = resolvePlaybackActionToolbarLayout(
-            availableWidth = 190.dp,
+            availableWidth = 228.dp,
             preferredHorizontalPadding = 16.dp,
-            defaultIconSize = 20.dp
+            defaultIconSize = 20.dp,
+            itemCount = 6
         )
 
         assertEquals(38.dp, layout.minimumInteractiveComponentSize)

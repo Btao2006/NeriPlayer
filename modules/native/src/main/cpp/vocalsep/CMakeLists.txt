@@ -1,0 +1,3 @@
+add_library(neri_vocalsep_android OBJECT neri_vocalsep_jni.cpp)
+neri_configure_owned_native_target(neri_vocalsep_android)
+target_link_libraries(neri_vocalsep_android PRIVATE neri_vocalsep_core)

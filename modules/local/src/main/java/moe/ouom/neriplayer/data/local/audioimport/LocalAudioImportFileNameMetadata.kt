@@ -2,6 +2,7 @@ package moe.ouom.neriplayer.data.local.audioimport
 
 import java.io.File
 import java.util.Locale
+import moe.ouom.neriplayer.common.locale.LocalizedPlaceholders
 import moe.ouom.neriplayer.data.local.media.LocalSongSupport
 import moe.ouom.neriplayer.data.local.media.isNeteaseManagedSourceStableKey
 import moe.ouom.neriplayer.data.local.media.normalizeLocalAlbumIdentity
@@ -21,7 +22,7 @@ internal val quickMetadataPlaceholders = setOf(
     "未知歌手",
     "未知艺术家",
     "未知专辑"
-)
+) + LocalizedPlaceholders.unknownArtists.map { it.lowercase(Locale.ROOT) }
 internal val managedDownloadSourceNames = setOf(
     "netease",
     "bilibili",
@@ -91,6 +92,31 @@ internal fun repairQuickIdentityFromFileName(song: SongItem): SongItem {
             stripManagedSourcePrefix = isNeteaseManagedSourceStableKey(song.sourceStableKey)
         ),
         originalArtist = replaceUnknown(unknownArtist, parsedArtist, song.originalArtist)
+    )
+}
+
+/** 歌名、歌手和专辑都只来自文件名；「歌名 - 歌手」会被拆反，读到标签之前不能当真 */
+internal fun isIdentityGuessedFromFileName(song: SongItem): Boolean {
+    val displayName = quickIdentityDisplayName(song) ?: return false
+    val parsed = parseFileNameMetadata(displayName)
+    val guessedTitle = parsed?.title ?: displayName.substringBeforeLast('.', displayName)
+    return isMissingOrGuessed(song.name, guessedTitle) &&
+        isMissingOrGuessed(song.artist, parsed?.artist) &&
+        (song.album == LocalSongSupport.LOCAL_ALBUM_IDENTITY || isMissingOrGuessed(song.album, parsed?.album))
+}
+
+private fun isMissingOrGuessed(value: String, guess: String?): Boolean =
+    isMissingQuickMetadata(value) || normalizeParsedMetadataValue(value) == normalizeParsedMetadataValue(guess)
+
+/** 目录扫描还没读标签时，不让文件名猜测盖掉系统媒体库 [indexed] 已经读到的标签 */
+internal fun SongItem.withIndexedIdentityOverGuess(indexed: SongItem): SongItem {
+    if (!isIdentityGuessedFromFileName(this)) return this
+    return copy(
+        name = indexed.name,
+        artist = indexed.artist,
+        album = indexed.album,
+        originalName = indexed.originalName,
+        originalArtist = indexed.originalArtist
     )
 }
 

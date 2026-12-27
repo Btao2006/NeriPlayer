@@ -25,8 +25,6 @@ package moe.ouom.neriplayer.data.backup
 
 import moe.ouom.neriplayer.data.playlist.history.LocalPlaylistHistoryAction
 import moe.ouom.neriplayer.data.playlist.history.withLocalPlaylistHistoryAction
-import moe.ouom.neriplayer.data.identity.identity
-import moe.ouom.neriplayer.data.sync.identity.identity
 import android.content.Context
 import android.net.Uri
 import com.google.gson.Gson
@@ -53,7 +51,11 @@ import moe.ouom.neriplayer.data.model.sync.SyncRecentPlay
 import moe.ouom.neriplayer.data.model.sync.SyncTrackStat
 import moe.ouom.neriplayer.data.model.sync.SyncSong
 import moe.ouom.neriplayer.data.model.sync.SyncData
+import moe.ouom.neriplayer.data.model.sync.SyncDislikeDeletion
+import moe.ouom.neriplayer.data.model.sync.SyncDislikeEntry
+import moe.ouom.neriplayer.data.heartbeat.DislikedSongRepository
 import moe.ouom.neriplayer.data.stats.PlaybackStatsRepository
+import moe.ouom.neriplayer.data.stats.insight.TrackMatches
 import moe.ouom.neriplayer.data.sync.dataset.disk.FileSyncPlaybackDatasetStore
 import moe.ouom.neriplayer.data.sync.runtime.dataset.SyncPlaybackSource
 import moe.ouom.neriplayer.common.logging.NPLogger
@@ -71,7 +73,11 @@ class BackupManager internal constructor(
     private val context: Context,
     private val jsonLimits: BackupJsonLimits = BackupJsonLimits(),
     private val heapHeadroomBytes: () -> Long = {
-        Runtime.getRuntime().run { maxMemory() - (totalMemory() - freeMemory()) }
+        Runtime.getRuntime().run {
+            // 已经没人用、还没回收的对象也会算进已用内存，先回收一次再看余量
+            gc()
+            maxMemory() - (totalMemory() - freeMemory())
+        }
     },
     private val playlistRepository: (Context) -> LocalPlaylistRepository = { LocalPlaylistRepository.getInstance(it) },
     private val historyRepository: (Context) -> PlayHistoryRepository = { PlayHistoryRepository.getInstance(it) },
@@ -81,13 +87,25 @@ class BackupManager internal constructor(
     constructor(context: Context) : this(context, storageFactory = ::SecureTokenStorage)
     private val gson = Gson()
     private val dateFormat = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.getDefault())
+
+    /**
+     * 名单仓库。
+     *
+     * 延迟创建而不是构造参数：BackupManager 在不少测试里用假依赖构造，
+     * 硬塞一个需要真实 Context 的仓库会把那些测试一起拖坏。
+     */
+    private val dislikedSongRepo: DislikedSongRepository by lazy {
+        DislikedSongRepository(context.applicationContext)
+    }
+
+    private fun backupDislikedSongRepo(): DislikedSongRepository = dislikedSongRepo
     
     companion object {
         private const val TAG = "BackupManager"
         private const val BACKUP_FILE_PREFIX = "neriplayer_backup"
         private const val BACKUP_FILE_EXTENSION = ".json"
-        private const val HEAP_ALLOWANCE_PER_METADATA_BYTE = 8L
-        private const val HEAP_ALLOWANCE_PER_METADATA_OBJECT = 1024L
+        private const val HEAP_ALLOWANCE_PER_TEXT_BYTE = 3L
+        private const val HEAP_ALLOWANCE_PER_METADATA_OBJECT = 2048L
     }
 
     private data class PlaylistLookup(
@@ -111,6 +129,18 @@ class BackupManager internal constructor(
         val playbackStatsClearedAt: Long = 0L,
         val legacyLyricCandidates: List<SyncSong>? = emptyList(),
         val lyricOverrides: List<SyncSong>? = emptyList(),
+        /**
+         * 心动模式「不喜欢」名单。
+         *
+         * 与同步协议用同一份 DTO：导出文件与云端快照保持一种形态，
+         * 备份导回来之后再走同步不会出现两套结构互相打架。
+         *
+         * 默认空列表而非 null：与 [BackupData] 其余集合字段一致。
+         * 老备份文件没有这个字段时 Gson 会置 null，读侧用 orEmpty() 兜底，
+         * 两种来源在导入分支上等价。
+         */
+        val dislikeEntries: List<SyncDislikeEntry>? = emptyList(),
+        val dislikeDeletions: List<SyncDislikeDeletion>? = emptyList(),
         val exportDate: String? = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.getDefault()).format(Date())
     )
     
@@ -136,15 +166,20 @@ class BackupManager internal constructor(
                 BackupMetadataMapper.toSyncPlaylist(playlist, context)
             }
             val syncStorage = storageFactory(context)
+            syncStorage.compactLegacyLyrics()
             val lyricOverrides = syncStorage.getLyricOverrides()
             val legacyLyricCandidates = syncStorage.getLegacyLyricCandidates()
             val recentPlays = historyRepo.syncSnapshot()
                 .filter { BackupMetadataMapper.shouldExportHistory(it, context) }
                 .map(BackupMetadataMapper::toSyncRecentPlay)
+            // 名单与同步用同一份 DTO；这里取一次快照，导出与同步不会互相打架
+            val dislikeSnapshot = backupDislikedSongRepo().syncSnapshot()
             val exportContext = currentCoroutineContext()
             context.contentResolver.openOutputStream(uri)?.use { outputStream ->
                 JsonWriter(outputStream.writer(Charsets.UTF_8).withBackupJsonBudget(jsonLimits) { exportContext.ensureActive() }).use { writer ->
                     writer.beginObject()
+                    // 版本号刻意不升：老版本读到 2.4 会直接判定「不支持的版本」而拒绝整个备份。
+                    // 新字段靠读侧的 skipValue 兜住，老版本读新备份只会忽略这两块，其余数据照常恢复
                     writer.name("version").value("2.3")
                     writer.name("timestamp").value(System.currentTimeMillis())
                     writer.name("playlists").beginArray()
@@ -159,6 +194,14 @@ class BackupManager internal constructor(
                     writer.name("lyricOverrides").beginArray()
                     lyricOverrides.forEach { gson.toJson(it, SyncSong::class.java, writer) }
                     writer.endArray()
+                    // 名单写成两个显式数组而不是可缺省字段：读侧对缺失字段按空列表处理，
+                    // 但写侧始终给出，便于人工检查备份内容
+                    writer.name("dislikeEntries").beginArray()
+                    dislikeSnapshot.entries.forEach { gson.toJson(it, SyncDislikeEntry::class.java, writer) }
+                    writer.endArray()
+                    writer.name("dislikeDeletions").beginArray()
+                    dislikeSnapshot.deletions.forEach { gson.toJson(it, SyncDislikeDeletion::class.java, writer) }
+                    writer.endArray()
                     val stats = playbackStatsRepo.writeBackupStatistics(writer)
                     writer.name("playbackStatsClearedAt").value(stats.clearedAt)
                     writer.name("exportDate").value(dateFormat.format(Date()))
@@ -167,6 +210,9 @@ class BackupManager internal constructor(
             } ?: throw TransferIOException(TransferFailureKind.OUTPUT_UNAVAILABLE, "Cannot open output stream")
 
             val fileName = "${BACKUP_FILE_PREFIX}_${dateFormat.format(Date())}$BACKUP_FILE_EXTENSION"
+            NPLogger.i(TAG, "Backup exported: playlists=${syncPlaylists.size}, songs=${playlists.sumOf { it.songs.size }}, " +
+                "recentPlays=${recentPlays.size}, lyricOverrides=${lyricOverrides.size}, legacyLyrics=${legacyLyricCandidates.size}, " +
+                "dislikes=${dislikeSnapshot.entries.size}")
             NPLogger.d(TAG, context.getString(CoreCommonR.string.backup_export_success_file, fileName))
             Result.success(fileName)
 
@@ -181,16 +227,27 @@ class BackupManager internal constructor(
      * 从指定URI导入歌单
      */
     suspend fun importPlaylists(uri: Uri): Result<ImportResult> = withContext(Dispatchers.IO) {
+        // 恢复按部分依次落盘，失败时靠它知道前面哪些已经写进去了
+        var stage = "read file"
         try {
             readBackup(uri).use { content ->
                 val backupData = content.data
                 val backupPlaylists = backupData.playlists.orEmpty()
+                val backupDislikeEntries = backupData.dislikeEntries.orEmpty()
+                val hasDislikeData = backupDislikeEntries.isNotEmpty() ||
+                    backupData.dislikeDeletions.orEmpty().isNotEmpty()
+                NPLogger.i(TAG, "Backup read: version=${backupData.version}, exportDate=${backupData.exportDate}, " +
+                    "playlists=${backupPlaylists.size}, recentPlays=${backupData.recentPlays.orEmpty().size}, " +
+                    "lyricOverrides=${backupData.lyricOverrides.orEmpty().size}, dislikes=${backupDislikeEntries.size}")
 
-                if (backupPlaylists.isEmpty()) {
+                // 只有名单、没有歌单的备份也允许导入：导出侧一直两者都写，
+                // 但用户可能只想要名单回来，拒掉会让这份数据无处可去
+                if (backupPlaylists.isEmpty() && !hasDislikeData) {
                     return@withContext Result.failure(TransferArgumentException(
                         TransferFailureKind.NO_PLAYLIST_DATA, "No playlist data in backup file"))
                 }
 
+                stage = "prepare local data"
                 SyncCoordinator.withExclusive {
                     val playlistRepo = playlistRepository(context)
                     requirePlaylistInitialized(playlistRepo)
@@ -202,6 +259,7 @@ class BackupManager internal constructor(
                     if (!playbackStatsRepo.awaitInitialized()) {
                         throw TransferIOException(TransferFailureKind.PLAYBACK_STATS_NOT_READY, "Playback stats initialization failed")
                     }
+                    stage = "lyrics"
                     val syncStorage = storageFactory(context)
                     syncStorage.retainLegacyLyrics(SyncData(
                         playlists = backupPlaylists,
@@ -211,26 +269,35 @@ class BackupManager internal constructor(
                     check(syncStorage.setLyricOverridesIfMutationVersion(syncStorage.getSyncMutationVersion(), backupData.lyricOverrides.orEmpty())) {
                         "Local state changed while restoring lyric overrides"
                     }
+                    stage = "playlists"
                     val result = withLocalPlaylistHistoryAction(LocalPlaylistHistoryAction.IMPORT_BACKUP) {
                         playlistRepo.restorePlaylists { current ->
                             mergeRestoredPlaylists(backupData, current, syncStorage)
                         }
                     }
+                    stage = "recent plays"
                     importRecentPlays(historyRepo, backupData.recentPlays.orEmpty())
+                    stage = "playback statistics"
                     importPlaybackStats(
                         playbackStatsRepo = playbackStatsRepo,
                         statistics = content.statistics,
-                        playbackStatsClearedAt = backupData.playbackStatsClearedAt
+                        playbackStatsClearedAt = backupData.playbackStatsClearedAt,
+                        playlistRepo = playlistRepo
                     )
+                    // 名单放在歌单恢复之后：mergeRestoredPlaylists 内部可能抛错，
+                    // 名单写早了会在歌单失败时留下一份「半导入」的数据
+                    stage = "dislikes"
+                    importDislikeEntries(backupData)
 
-                    NPLogger.d(TAG, context.getString(CoreCommonR.string.backup_import_success_detail, result))
+                    NPLogger.i(TAG, "Backup restored: total=${result.totalCount}, created=${result.importedCount}, " +
+                        "merged=${result.mergedCount}, unchanged=${result.skippedCount}, dislikes=${result.dislikeCount}")
                     Result.success(result)
                 }
             }
 
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            NPLogger.e(TAG, context.getString(CoreCommonR.string.backup_import_failed), e)
+            NPLogger.e(TAG, "${context.getString(CoreCommonR.string.backup_import_failed)} (stage=$stage)", e)
             Result.failure(e)
         }
     }
@@ -344,7 +411,8 @@ class BackupManager internal constructor(
                 skippedCount = skippedCount,
                 mergedCount = mergedCount,
                 totalCount = backupPlaylists.size,
-                backupDate = backupData.exportDate ?: dateFormat.format(Date(backupData.timestamp))
+                backupDate = backupData.exportDate ?: dateFormat.format(Date(backupData.timestamp)),
+                dislikeCount = backupData.dislikeEntries.orEmpty().size,
             )
         )
     }
@@ -405,8 +473,9 @@ class BackupManager internal constructor(
                 } else {
                     val existingDescriptor = lookup.descriptors.getOrNull(index)
                     when {
-                        existingDescriptor != null && importedSystemDescriptor != null ->
-                            existingDescriptor.id == importedSystemDescriptor.id
+                        // 普通歌单可能恰好和某种语言里的系统歌单同名，不能并进去
+                        existingDescriptor != null || importedSystemDescriptor != null ->
+                            existingDescriptor?.id == importedSystemDescriptor?.id
 
                         else ->
                             existing.id == importedPlaylist.id || existing.name == importedPlaylist.name
@@ -422,6 +491,13 @@ class BackupManager internal constructor(
             candidate++
         }
         return candidate
+    }
+    private suspend fun importDislikeEntries(backupData: BackupData) {
+        val entries = backupData.dislikeEntries.orEmpty()
+        val deletions = backupData.dislikeDeletions.orEmpty()
+        // 老备份缺少名单时无需打开名单仓库
+        if (entries.isEmpty() && deletions.isEmpty()) return
+        backupDislikedSongRepo().applySyncedEntries(entries, deletions, fromBackup = true)
     }
 
     private suspend fun importRecentPlays(
@@ -439,7 +515,8 @@ class BackupManager internal constructor(
     private suspend fun importPlaybackStats(
         playbackStatsRepo: PlaybackStatsRepository,
         statistics: SyncPlaybackSource,
-        playbackStatsClearedAt: Long
+        playbackStatsClearedAt: Long,
+        playlistRepo: LocalPlaylistRepository
     ) {
         val hasTracks = statistics.openTracks().use { it.nextPage().isNotEmpty() }
         val hasBuckets = statistics.openBuckets().use { it.nextPage().isNotEmpty() }
@@ -447,7 +524,8 @@ class BackupManager internal constructor(
         playbackStatsRepo.applyMergedStats(
             source = statistics,
             playbackStatsClearedAt = playbackStatsClearedAt.coerceAtLeast(0L),
-            respectLocalClear = false
+            respectLocalClear = false,
+            matches = TrackMatches.of(playlistRepo.playlists.value)
         )
     }
 
@@ -459,13 +537,13 @@ class BackupManager internal constructor(
         restoreLimits()
     )
 
-    /** 给解码后的字符串、对象和后续合并留出空间，同时约束体积很小的对象 */
+    /** 文字只算去重后的大小，余下的空间留给对象、后续合并和分批写库 */
     private fun restoreLimits(): BackupJsonLimits {
         val headroom = heapHeadroomBytes()
-        val metadataBytes = (headroom / HEAP_ALLOWANCE_PER_METADATA_BYTE).coerceAtLeast(1L)
+        val textBytes = (headroom / HEAP_ALLOWANCE_PER_TEXT_BYTE).coerceAtLeast(1L)
         val metadataObjects = (headroom / HEAP_ALLOWANCE_PER_METADATA_OBJECT).coerceAtLeast(1L)
         return jsonLimits.copy(
-            maxMetadataBytes = minOf(jsonLimits.maxMetadataBytes ?: metadataBytes, metadataBytes),
+            maxRetainedTextBytes = minOf(jsonLimits.maxRetainedTextBytes ?: textBytes, textBytes),
             maxMetadataObjects = minOf(jsonLimits.maxMetadataObjects, metadataObjects)
         )
     }
@@ -482,86 +560,7 @@ class BackupManager internal constructor(
         }
     }
 
-    private suspend fun readBackupMetadata(uri: Uri): BackupData {
-        val input = context.contentResolver.openInputStream(uri) ?: throw TransferIOException(
-            TransferFailureKind.BACKUP_INPUT_UNAVAILABLE, "Cannot open backup input")
-        return input.reader(Charsets.UTF_8).use { backupReader().readMetadata(it) }
-    }
     
-    /**
-     * 分析备份文件与当前歌单的差异
-     */
-    suspend fun analyzeDifferences(uri: Uri): Result<DifferenceAnalysis> = withContext(Dispatchers.IO) {
-        try {
-            val backupData = readBackupMetadata(uri)
-            val backupPlaylists = backupData.playlists.orEmpty()
-
-            val playlistRepo = playlistRepository(context)
-            requirePlaylistInitialized(playlistRepo)
-            val currentPlaylists = playlistRepo.playlists.value
-            val playlistLookup = buildPlaylistLookup(currentPlaylists)
-
-            val differences = mutableListOf<PlaylistDifference>()
-
-            for (syncPlaylist in backupPlaylists) {
-                val syncSystemDescriptor = SystemLocalPlaylists.resolve(
-                    syncPlaylist.id,
-                    syncPlaylist.name,
-                    context
-                )
-                val currentPlaylistIndex = findMatchingPlaylistIndex(
-                    playlists = currentPlaylists,
-                    lookup = playlistLookup,
-                    importedPlaylist = LocalPlaylist(
-                        id = syncSystemDescriptor?.id ?: syncPlaylist.id,
-                        name = syncSystemDescriptor?.currentName ?: syncPlaylist.name
-                    ),
-                    importedSystemDescriptor = syncSystemDescriptor
-                )
-                val currentPlaylist = currentPlaylists.getOrNull(currentPlaylistIndex)
-
-                if (currentPlaylist == null) {
-                    // 新歌单
-                    differences.add(PlaylistDifference(
-                        playlistName = syncPlaylist.name,
-                        type = DifferenceType.NEW_PLAYLIST,
-                        missingSongs = syncPlaylist.songs.size,
-                        existingSongs = 0,
-                        totalSongs = syncPlaylist.songs.size
-                    ))
-                } else {
-                    // 现有歌单，分析差异
-                    val currentSongIds = currentPlaylist.songs.mapTo(
-                        HashSet(currentPlaylist.songs.size)
-                    ) { it.identity() }
-                    val missingSongs = syncPlaylist.songs.count { it.identity() !in currentSongIds }
-
-                    if (missingSongs > 0) {
-                        differences.add(PlaylistDifference(
-                            playlistName = syncPlaylist.name,
-                            type = DifferenceType.MISSING_SONGS,
-                            missingSongs = missingSongs,
-                            existingSongs = currentPlaylist.songs.size,
-                            totalSongs = syncPlaylist.songs.size
-                        ))
-                    }
-                }
-            }
-
-            val analysis = DifferenceAnalysis(
-                backupDate = backupData.exportDate ?: dateFormat.format(Date(backupData.timestamp)),
-                differences = differences,
-                totalMissingSongs = differences.sumOf { it.missingSongs }
-            )
-
-            Result.success(analysis)
-            
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            NPLogger.e(TAG, context.getString(CoreCommonR.string.sync_diff_failed), e)
-            Result.failure(e)
-        }
-    }
     
     /**
      * 生成默认备份文件名
@@ -578,7 +577,8 @@ class BackupManager internal constructor(
         val skippedCount: Int,
         val mergedCount: Int,
         val totalCount: Int,
-        val backupDate: String
+        val backupDate: String,
+        val dislikeCount: Int = 0,
     ) {
         val hasSkipped: Boolean get() = skippedCount > 0
         val hasMerged: Boolean get() = mergedCount > 0
@@ -591,33 +591,5 @@ class BackupManager internal constructor(
         val mergedPlaylist: LocalPlaylist,
         val hasChanges: Boolean,
         val addedSongs: Int
-    )
-    
-    /**
-     * 差异类型
-     */
-    enum class DifferenceType {
-        NEW_PLAYLIST,      // 新歌单
-        MISSING_SONGS      // 缺失歌曲
-    }
-    
-    /**
-     * 歌单差异信息
-     */
-    data class PlaylistDifference(
-        val playlistName: String,
-        val type: DifferenceType,
-        val missingSongs: Int,
-        val existingSongs: Int,
-        val totalSongs: Int
-    )
-    
-    /**
-     * 差异分析结果
-     */
-    data class DifferenceAnalysis(
-        val backupDate: String,
-        val differences: List<PlaylistDifference>,
-        val totalMissingSongs: Int
     )
 }

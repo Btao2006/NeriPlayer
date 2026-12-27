@@ -34,7 +34,7 @@
 
 ### YouTube
 
-- 脚本位于 `src/main/assets/youtube`
+- 解题脚本与桌面端共用，在子模块 [NeriPlayer-Core](https://github.com/cwuom/NeriPlayer-Core/tree/main/youtube) 的 `youtube/assets`，构建时打进应用
 - `youtube/api/challenge` 管理 EJS 挑战、播放器脚本缓存、共享 JavaScriptSandbox 与本地 WebView 回退
 - `consumer-rules.pro` 保留 NewPipe 所需的 Rhino 反射入口
 - 凭据文件、键名和序列化名称须兼容已安装版本
@@ -64,7 +64,8 @@
 - [SubsonicResourceInterceptor](src/main/java/moe/ouom/neriplayer/platform/subsonic/api/SubsonicResourceInterceptor.kt)：把内部资源引用转换为当次认证的音频或图片请求
 - [SubsonicAccounts](src/main/java/moe/ouom/neriplayer/platform/subsonic/auth/SubsonicAccounts.kt)：加密配置、账号状态和修订检查
 - [SubsonicRepository](src/main/java/moe/ouom/neriplayer/platform/subsonic/repository/SubsonicRepository.kt)：连接检查、曲库查询及歌曲与歌词映射
-- [SubsonicBrowseCache](src/main/java/moe/ouom/neriplayer/platform/subsonic/repository/SubsonicBrowseCache.kt)、[SubsonicBrowseRoomStore](src/main/java/moe/ouom/neriplayer/platform/subsonic/repository/SubsonicBrowseRoomStore.kt)、[SubsonicCatalog](src/main/java/moe/ouom/neriplayer/platform/subsonic/repository/SubsonicCatalog.kt)：专辑、单曲与歌手完整目录、请求复用和 Room 快照
+- [SubsonicBrowseCache](src/main/java/moe/ouom/neriplayer/platform/subsonic/repository/SubsonicBrowseCache.kt)、[SubsonicBrowseRoomStore](src/main/java/moe/ouom/neriplayer/platform/subsonic/repository/SubsonicBrowseRoomStore.kt)、[SubsonicCatalog](src/main/java/moe/ouom/neriplayer/platform/subsonic/repository/SubsonicCatalog.kt)：专辑、单曲、歌手、歌单与收藏的完整目录、请求复用和 Room 快照
+- [SubsonicLibraryEditor](src/main/java/moe/ouom/neriplayer/platform/subsonic/repository/SubsonicLibraryEditor.kt)：修改服务器上的喜欢、歌单和评分，完成后重新读取并通知页面
 - [SubsonicLyricsCache](src/main/java/moe/ouom/neriplayer/platform/subsonic/repository/SubsonicLyricsCache.kt)、[SubsonicAudioMetadata](src/main/java/moe/ouom/neriplayer/platform/subsonic/repository/SubsonicAudioMetadata.kt)：成功歌词缓存和服务器音频信息
 - [ServerSongRef](../model/src/main/java/moe/ouom/neriplayer/data/model/server/ServerSongRef.kt)（`:model`）：配置 UUID + 原始字符串 ID 的可逆来源引用
 
@@ -100,7 +101,7 @@ Layers and dependencies:
 
 ### YouTube
 
-- Scripts are in `src/main/assets/youtube`
+- The solver scripts are shared with the desktop app and live in `youtube/assets` of the submodule [NeriPlayer-Core](https://github.com/cwuom/NeriPlayer-Core/tree/main/youtube); the build packs them into the app
 - `youtube/api/challenge` owns EJS challenges, player script caching, the shared JavaScriptSandbox, and the local WebView fallback
 - `consumer-rules.pro` keeps the Rhino reflection entry points NewPipe needs
 - Credential files, keys, and serialized names must stay compatible with installed versions
@@ -129,5 +130,6 @@ Core files:
 - [SubsonicAccounts](src/main/java/moe/ouom/neriplayer/platform/subsonic/auth/SubsonicAccounts.kt): encrypted profiles, account state, and revision checks
 - [SubsonicRepository](src/main/java/moe/ouom/neriplayer/platform/subsonic/repository/SubsonicRepository.kt): connection checks, library queries, and song and lyric mapping
 - [SubsonicBrowseCache](src/main/java/moe/ouom/neriplayer/platform/subsonic/repository/SubsonicBrowseCache.kt), [SubsonicBrowseRoomStore](src/main/java/moe/ouom/neriplayer/platform/subsonic/repository/SubsonicBrowseRoomStore.kt), [SubsonicCatalog](src/main/java/moe/ouom/neriplayer/platform/subsonic/repository/SubsonicCatalog.kt): complete album, song, and artist directories, shared requests, and Room snapshots
+- [SubsonicLibraryEditor](src/main/java/moe/ouom/neriplayer/platform/subsonic/repository/SubsonicLibraryEditor.kt): edits favorites, playlists, and ratings on the server, then re-reads them and notifies open pages
 - [SubsonicLyricsCache](src/main/java/moe/ouom/neriplayer/platform/subsonic/repository/SubsonicLyricsCache.kt), [SubsonicAudioMetadata](src/main/java/moe/ouom/neriplayer/platform/subsonic/repository/SubsonicAudioMetadata.kt): successful lyric cache and server-declared audio metadata
 - [ServerSongRef](../model/src/main/java/moe/ouom/neriplayer/data/model/server/ServerSongRef.kt) (`:model`): reversible source reference from profile UUID and raw string ID

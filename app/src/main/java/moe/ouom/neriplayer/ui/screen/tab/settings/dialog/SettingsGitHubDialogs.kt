@@ -23,6 +23,7 @@ package moe.ouom.neriplayer.ui.screen.tab.settings.dialog
  * Updated: 2026/3/23
  */
 
+import moe.ouom.neriplayer.ui.component.overlay.DialogMessage
 import moe.ouom.neriplayer.ui.i18n.asString
 import android.content.Context
 import android.content.Intent
@@ -34,7 +35,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
+import moe.ouom.neriplayer.ui.component.control.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -288,18 +289,16 @@ internal fun SettingsGitHubDialogs(
         MiuixSettingsDialog(
             onDismissRequest = { onShowClearGitHubConfigDialogChange(false) },
             title = { Text(stringResource(CoreCommonR.string.sync_clear_config)) },
-            text = { Text(stringResource(CoreCommonR.string.sync_clear_config_desc)) },
+            text = { DialogMessage(stringResource(CoreCommonR.string.sync_clear_config_desc)) },
             confirmButton = {
                 MiuixSettingsTextButton(
+                    destructive = true,
                     onClick = {
                         githubVm.clearConfiguration(context)
                         onShowClearGitHubConfigDialogChange(false)
                     }
                 ) {
-                    Text(
-                        stringResource(CoreCommonR.string.action_confirm_clear),
-                        color = MaterialTheme.colorScheme.error
-                    )
+                    Text(stringResource(CoreCommonR.string.action_confirm_clear))
                 }
             },
             dismissButton = {

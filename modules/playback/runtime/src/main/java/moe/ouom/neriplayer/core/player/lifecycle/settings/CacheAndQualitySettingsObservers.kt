@@ -1,6 +1,7 @@
 package moe.ouom.neriplayer.core.player.lifecycle.settings
 
 import kotlinx.coroutines.launch
+import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.data.model.playback.PlaybackAudioSource
 import moe.ouom.neriplayer.data.settings.storage.CacheSizePolicy
 import moe.ouom.neriplayer.core.player.lifecycle.runtime.PlayerRuntimeSession
@@ -17,6 +18,7 @@ internal class CacheAndQualitySettingsObservers(
     fun observeCacheSizeSetting() {
         session.ioScope.launch {
             settingsRepo().maxCacheSizeBytesFlow.collect { bytes ->
+                NPLogger.d("NERI-PlayerCache", "apply audio cache limit: bytes=$bytes")
                 engine.updateCacheSizeLimit(CacheSizePolicy.normalizeCacheSizeBytes(bytes))
             }
         }
@@ -28,10 +30,7 @@ internal class CacheAndQualitySettingsObservers(
                 val previousQuality = session.playbackQualityOwner.neteasePreferredQuality
                 session.playbackQualityOwner.setPreferredQuality(PlaybackAudioSource.NETEASE, q)
                 if (previousQuality != q) {
-                    session.playbackQualityOwner.scheduleRefresh(
-                        source = PlaybackAudioSource.NETEASE,
-                        reason = "netease_quality_changed"
-                    )
+                    refreshWithNeteaseLevels("netease_quality_changed")
                 }
             }
         }
@@ -68,10 +67,7 @@ internal class CacheAndQualitySettingsObservers(
                     it.copy(mobileDataFollowDefaultAudioQuality = enabled)
                 }
                 if (previous.mobileDataFollowDefaultAudioQuality != enabled) {
-                    session.playbackQualityOwner.scheduleRefresh(
-                        source = PlaybackAudioSource.NETEASE,
-                        reason = "mobile_data_follow_default_quality_changed"
-                    )
+                    refreshWithNeteaseLevels("mobile_data_follow_default_quality_changed")
                     session.playbackQualityOwner.scheduleRefresh(
                         source = PlaybackAudioSource.YOUTUBE_MUSIC,
                         reason = "mobile_data_follow_default_quality_changed"
@@ -87,10 +83,7 @@ internal class CacheAndQualitySettingsObservers(
             settingsRepo().mobileDataNeteaseAudioQualityFlow.collect { q ->
                 val previous = playerPreferences.updateQuality { it.copy(mobileDataNeteaseAudioQuality = q) }
                 if (previous.mobileDataNeteaseAudioQuality != q) {
-                    session.playbackQualityOwner.scheduleRefresh(
-                        source = PlaybackAudioSource.NETEASE,
-                        reason = "mobile_data_netease_quality_changed"
-                    )
+                    refreshWithNeteaseLevels("mobile_data_netease_quality_changed")
                 }
             }
         }
@@ -116,6 +109,12 @@ internal class CacheAndQualitySettingsObservers(
                 }
             }
         }
+    }
+
+    /** 模组的歌没有单独选过音质时，用的也是网易云的这几档 */
+    private fun refreshWithNeteaseLevels(reason: String) {
+        session.playbackQualityOwner.scheduleRefresh(PlaybackAudioSource.NETEASE, reason)
+        session.playbackQualityOwner.scheduleRefresh(PlaybackAudioSource.MOD, reason)
     }
 
     fun observeNeteaseSourceFallbackSettings() {

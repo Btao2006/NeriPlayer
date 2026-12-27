@@ -377,6 +377,7 @@ internal class ManagedDownloadStorageAudioCommit(
             treeChildRegistry.forgetFileChildName(root.dir, finalName)
             throw error
         }
+        treeChildRegistry.rememberFileChildName(root.dir, finalName, pendingTarget)
         return audioEntry to finalName
     }
 
@@ -488,7 +489,17 @@ internal class ManagedDownloadStorageAudioCommit(
                 is RootHandle.FileRoot -> treeChildRegistry.reserveUniqueFileChildName(root.dir, availableName)
                 is RootHandle.TreeRoot -> treeChildRegistry.reserveUniqueTreeChildName(context, root.tree, availableName)
             }
-            coreMetadata.writeCollisionPendingMetadata(context, root, finalName, pendingMetadataJson)
+            try {
+                coreMetadata.writeCollisionPendingMetadata(context, root, finalName, pendingMetadataJson)
+            } catch (error: Throwable) {
+                // 预留名还没落成 pending 元数据就失败了, 必须当场释放; 否则这个名字会被
+                // 当成"存活写入者的预留"一直带到后续列举里, 每次重试都白跳一个后缀
+                when (root) {
+                    is RootHandle.FileRoot -> treeChildRegistry.forgetFileChildName(root.dir, finalName)
+                    is RootHandle.TreeRoot -> treeChildRegistry.forgetTreeChildName(root.tree, finalName)
+                }
+                throw error
+            }
             finalName
         }
     }
@@ -776,7 +787,7 @@ internal fun verifyDocumentCommittedLength(
         toleranceBytes = SAF_COMMITTED_SIZE_TOLERANCE_BYTES,
         bufferSizeBytes = STREAM_COPY_BUFFER_SIZE_BYTES,
         description = description,
-        onQueryFailure = { error -> NPLogger.w(TAG, "查询 SAF 目标大小失败: $uri, ${error.message}") },
-        onCountFailure = { error -> NPLogger.w(TAG, "回读 SAF 目标失败: $uri, ${error.message}") }
+        onQueryFailure = { error -> NPLogger.w(TAG, "查询 SAF 目标大小失败: $uri, ${error.message}", error) },
+        onCountFailure = { error -> NPLogger.w(TAG, "回读 SAF 目标失败: $uri, ${error.message}", error) }
     )
 }

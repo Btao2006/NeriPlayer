@@ -15,6 +15,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
 import moe.ouom.neriplayer.common.logging.NPLogger
+import moe.ouom.neriplayer.common.logging.logFailure
 import moe.ouom.neriplayer.core.download.storage.reference.ManagedDownloadReferenceIo
 import org.json.JSONObject
 
@@ -309,7 +310,8 @@ class LocalMediaCompanionTransaction(private val context: Context, private val a
         record = LocalMediaMetadataRecoveryStore.saveCompanionRecord(updated)
     }
 
-    fun commit() {
+    // 返回 false 表示内容已经提交，但仍须凭恢复日志重试删除，不能回滚或改写其它别名
+    fun commit(): Boolean {
         val current = requireNotNull(record)
         if (!current.audioUnchanged && !companionMatches(context, audioReference, current.updatedSha256)) {
             throw IOException("伴随事务音频完整性未确认")
@@ -326,9 +328,10 @@ class LocalMediaCompanionTransaction(private val context: Context, private val a
         save(committed)
         if (!finishLocalMediaCompanionDeletes(context, committed)) {
             LocalMediaMetadataRecoveryStore.releaseCompanionRecord(committed)
-            return
+            return false
         }
         LocalMediaMetadataRecoveryStore.complete(committed)
+        return true
     }
 
     fun rollback(): Boolean {
@@ -386,8 +389,11 @@ internal fun rollbackLocalMediaCompanions(context: Context, record: LocalMetadat
             }
             companionMatches(context, entry.reference, entry.originalSha256) &&
                 (target == null || entry.originalLastModifiedMs == null || target.setLastModified(entry.originalLastModifiedMs))
-        }.getOrDefault(false)
-        if (!entryRestored) restored = false
+        }.logFailure(COMPANION_TRANSACTION_TAG) { "companion rollback failed: ${entry.reference}" }.getOrDefault(false)
+        if (!entryRestored) {
+            NPLogger.w(COMPANION_TRANSACTION_TAG, "companion left as is after rollback: phase=${entry.phase}, reference=${entry.reference}")
+            restored = false
+        }
     }
     return CompanionRollbackResult(latest, restored)
 }
@@ -497,7 +503,7 @@ internal fun finishLocalMediaCompanionDeletes(context: Context, record: LocalMet
                 ) return@runCatching false
             } else if (!companionMatches(context, entry.reference, expected)) return@runCatching false
             deleteCompanion(context, entry.reference)
-        }.getOrDefault(false)
+        }.logFailure(COMPANION_TRANSACTION_TAG) { "companion delete failed: ${entry.reference}" }.getOrDefault(false)
         if (!entryDeleted) deleted = false
     }
     return deleted

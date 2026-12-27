@@ -1,8 +1,10 @@
 package moe.ouom.neriplayer.data.sync.store.webdav
 
+import androidx.annotation.VisibleForTesting
 import moe.ouom.neriplayer.api.sync.webdav.WebDavApiClient
 
 import android.content.Context
+import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.data.sync.store.secure.EncryptedSyncPreferences
 import android.content.SharedPreferences
 import androidx.core.content.edit
@@ -14,6 +16,7 @@ import moe.ouom.neriplayer.data.sync.store.state.hasNonBlankSyncCredential
 import moe.ouom.neriplayer.data.sync.store.state.SyncCompletionTimeStore
 import com.google.gson.Gson
 import java.io.IOException
+import moe.ouom.neriplayer.data.model.sync.transport.WebDavArchiveObjectPolicy
 import moe.ouom.neriplayer.data.sync.remote.WebDavArchiveGcJournal
 import moe.ouom.neriplayer.data.sync.remote.WebDavArchiveGcState
 
@@ -26,6 +29,10 @@ class WebDavStorage internal constructor(private val encryptedPrefs: SharedPrefe
     private val completionTime = SyncCompletionTimeStore(encryptedPrefs, completionTimeChanges, configurationLock, ::getLastSyncTime)
 
     companion object {
+        /** 给其它模块测试用的实例，直接使用传入的偏好 */
+        @VisibleForTesting
+        fun forTest(preferences: SharedPreferences): WebDavStorage = WebDavStorage(preferences)
+
         private const val PREFS_NAME = "webdav_secure_prefs"
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_BASE_PATH = "base_path"
@@ -35,6 +42,7 @@ class WebDavStorage internal constructor(private val encryptedPrefs: SharedPrefe
         private const val KEY_AUTO_SYNC_ENABLED = "auto_sync_enabled"
         private const val KEY_LAST_REMOTE_FINGERPRINT = "last_remote_fingerprint"
         private const val KEY_ARCHIVE_MAINTENANCE = "archive_maintenance_"
+        private const val MAX_ARCHIVE_RECEIPTS = 8192
         private val completionTimeChanges = MutableStateFlow(0L)
         private val configurationLock = Any()
         private val TARGET_CHECKPOINT_KEYS = listOf(KEY_LAST_SYNC_TIME, KEY_LAST_REMOTE_FINGERPRINT)
@@ -70,13 +78,16 @@ class WebDavStorage internal constructor(private val encryptedPrefs: SharedPrefe
     }
 
     fun saveLastSyncTime(timestamp: Long) {
-        encryptedPrefs.edit { putLong(KEY_LAST_SYNC_TIME, timestamp) }
-        completionTime.notifyChanged()
+        completionTime.saveMergeTime(KEY_LAST_SYNC_TIME, timestamp)
     }
 
     fun getLastSyncTime(): Long = encryptedPrefs.getLong(KEY_LAST_SYNC_TIME, 0L)
 
     fun saveLastCompletedSyncTime(timestamp: Long) = completionTime.save(timestamp)
+
+    fun playlistCheckpoint(): String? = completionTime.playlistCheckpoint(::storedTarget)
+
+    fun savePlaylistCheckpoint(checkpoint: String) = completionTime.savePlaylistCheckpoint(checkpoint, ::storedTarget)
 
     /** 配置保存或清除后，旧会话不再写入确认元数据 */
     fun captureSyncMetadataGuard(): (() -> Unit) -> Boolean = completionTime.captureConfigurationGuard()
@@ -113,7 +124,7 @@ class WebDavStorage internal constructor(private val encryptedPrefs: SharedPrefe
         val raw = encryptedPrefs.getString(maintenanceKey(scope, "gc"), null) ?: return WebDavArchiveGcState()
         if (raw.length > 512 * 1024) return WebDavArchiveGcState()
         return runCatching { Gson().fromJson(raw, WebDavArchiveGcState::class.java) }
-            .getOrNull()?.takeIf { runCatching { WebDavArchiveGcJournal.valid(it) }.getOrDefault(false) } ?: WebDavArchiveGcState()
+            .getOrElse { NPLogger.fallback("NERI-WebDavStorage", "WebDAV archive maintenance state is unreadable, starting over", it); null }?.takeIf { runCatching { WebDavArchiveGcJournal.valid(it) }.getOrDefault(false) } ?: WebDavArchiveGcState()
     }
 
     fun saveArchiveGcState(scope: String, state: WebDavArchiveGcState) {
@@ -123,6 +134,21 @@ class WebDavStorage internal constructor(private val encryptedPrefs: SharedPrefe
         if (!editor.commit()) {
             throw IOException("Failed to persist WebDAV archive maintenance state")
         }
+    }
+
+    /** 本机完整读取并核对过的远端对象，以及当时的 ETag */
+    fun archiveReceipts(scope: String): Map<String, String> {
+        val raw = encryptedPrefs.getString(maintenanceKey(scope, "receipts"), null) ?: return emptyMap()
+        return raw.lineSequence().mapNotNull { line ->
+            val (path, etag) = line.split('\t', limit = 2).takeIf { it.size == 2 } ?: return@mapNotNull null
+            if (WebDavArchiveObjectPolicy.isOwnedPath(path)) path to etag else null
+        }.toMap()
+    }
+
+    /** 丢失这份记录只会让下次同步重新下载核对，写入失败不影响同步结果 */
+    fun saveArchiveReceipts(scope: String, receipts: Map<String, String>) {
+        val lines = receipts.entries.asSequence().filter { '\n' !in it.value }.take(MAX_ARCHIVE_RECEIPTS)
+        encryptedPrefs.edit { putString(maintenanceKey(scope, "receipts"), lines.joinToString("\n") { "${it.key}\t${it.value}" }) }
     }
 
     private fun maintenanceKey(scope: String, kind: String): String = KEY_ARCHIVE_MAINTENANCE + scope + "_" + kind

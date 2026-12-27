@@ -10,6 +10,7 @@
 
 #include "libusb/libusb.h"
 #include "usb/control/usb_feature_unit.h"
+#include "usb/control/usb_hardware_volume.h"
 #include "usb/exclusive/usb_exclusive_device_selection.h"
 #include "usb/exclusive/usb_player_replay_buffer.h"
 #include "usb/exclusive/usb_player_startup_preroll.h"
@@ -67,6 +68,9 @@ struct UsbDeviceState {
     int feedbackEndpointInterval = 0;
     neri::usb::uac2::Uac2FeedbackTimingProfile feedbackTimingProfile;
     int usbSpeed = LIBUSB_SPEED_UNKNOWN;
+    // libusb、bcd_usb、iso_endpoint、ep0_size、feedback_endpoint、device_qualifier、
+    // other_speed_config 或 unknown，排查旧内核速度推断用
+    std::string usbSpeedSource = "unknown";
     uint16_t vendorId = 0;
     uint16_t productId = 0;
     uint16_t deviceRelease = 0;
@@ -172,8 +176,7 @@ struct UsbFeatureUnitState {
     std::vector<FeatureUnitRestoreEntry> restore;
     std::vector<neri::usb::control::FeatureUnitVolume> hardwareVolume;
     std::vector<neri::usb::control::FeatureUnitControl> hardwareMute;
-    float appliedFraction = 1.0f;
-    bool mutedForVolume = false;
+    neri::usb::control::HardwareVolume volume;
     std::string status = "not_attempted";
 };
 

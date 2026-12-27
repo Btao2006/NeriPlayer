@@ -55,6 +55,8 @@ import java.io.IOException
 
 private const val TAG = "FavoritePlaylistRepo"
 
+internal enum class FavoritePlaylistEdit { Changed, Unchanged, Failed }
+
 class FavoritePlaylistRepository internal constructor(
     private val context: Context,
     private val roomStore: FavoritePlaylistRoomStore = FavoritePlaylistRoomStore(
@@ -138,6 +140,7 @@ class FavoritePlaylistRepository internal constructor(
         publishInMemory(loaded)
         persistedSnapshots = loaded
         initialized = true
+        NPLogger.i(TAG, "收藏歌单已加载: 显示=${_favorites.value.size}, 快照=${loaded.size}, 使用Room=$roomStorageEnabled")
         return true
     }
 
@@ -197,6 +200,7 @@ class FavoritePlaylistRepository internal constructor(
         if (!persist) return true
 
         val persisted = persist(normalized)
+        NPLogger.d(TAG, "收藏歌单已更新: 显示=${_favorites.value.size}, 快照=${normalized.size}, 来自本机=$triggerSync, 已保存=$persisted")
         if (triggerSync) {
             if (persisted) {
                 markMutationAndScheduleSync()
@@ -245,15 +249,15 @@ class FavoritePlaylistRepository internal constructor(
     private fun markMutationAndScheduleSync() {
         try {
             syncStorage.markSyncMutation()
-        } catch (_: SyncStorageUnavailableException) {
-            NPLogger.w(TAG, "Secure sync storage unavailable; saved favorites retained and automatic sync skipped")
+        } catch (error: SyncStorageUnavailableException) {
+            NPLogger.w(TAG, "Secure sync storage unavailable; saved favorites retained and automatic sync skipped", error)
             return
         }
         try {
             GitHubSyncWorker.scheduleDelayedSync(context, triggerByUserAction = false)
             WebDavSyncWorker.scheduleDelayedSync(context, triggerByUserAction = false)
-        } catch (_: SyncStorageUnavailableException) {
-            NPLogger.w(TAG, "Secure sync storage unavailable; saved favorites retained and automatic sync skipped")
+        } catch (error: SyncStorageUnavailableException) {
+            NPLogger.w(TAG, "Secure sync storage unavailable; saved favorites retained and automatic sync skipped", error)
         } catch (e: Exception) {
             NPLogger.e(TAG, "Failed to schedule sync", e)
         }
@@ -270,10 +274,24 @@ class FavoritePlaylistRepository internal constructor(
         subtitle: String? = null,
         songs: List<SongItem>
     ) {
-        withContext(Dispatchers.IO) {
+        addFavoriteWithResult(id, name, coverUrl, trackCount, source, browseId, playlistId, subtitle, songs)
+    }
+
+    internal suspend fun addFavoriteWithResult(
+        id: Long,
+        name: String,
+        coverUrl: String?,
+        trackCount: Int,
+        source: String,
+        browseId: String? = null,
+        playlistId: String? = null,
+        subtitle: String? = null,
+        songs: List<SongItem>
+    ): FavoritePlaylistEdit {
+        return withContext(Dispatchers.IO) {
             initialLoad.await()
             mutex.withLock {
-            if (!ensureInitializedLocked()) return@withContext
+            if (!ensureInitializedLocked()) return@withContext FavoritePlaylistEdit.Failed
             val list = _snapshots.value.toMutableList()
             val existingIndex = list.indexOfFirst { it.id == id && it.source == source }
             val existing = list.getOrNull(existingIndex)
@@ -305,8 +323,13 @@ class FavoritePlaylistRepository internal constructor(
             } else {
                 list += merged
             }
+            NPLogger.i(TAG, "收藏歌单: id=$id, 来源=$source, 传入歌曲=${songs.size}, 保存歌曲=${merged.songs.size}, 覆盖已有=${existingIndex >= 0}")
 
-            publish(list)
+            when {
+                !publish(list) -> FavoritePlaylistEdit.Failed
+                existing?.isDeleted == false -> FavoritePlaylistEdit.Unchanged
+                else -> FavoritePlaylistEdit.Changed
+            }
             }
         }
     }
@@ -328,6 +351,7 @@ class FavoritePlaylistRepository internal constructor(
                 importStartedAt = importStartedAt,
                 now = System.currentTimeMillis()
             )
+            NPLogger.i(TAG, "导入关注歌手: 来源=$source, 获取=${artists.size}, 新增=${imported.addedCount}")
             if (imported.addedCount == 0) return@withLock 0
             val normalized = normalize(imported.favorites)
             // 提交后才收到取消时，下一次操作必须先确认实际主存
@@ -346,21 +370,26 @@ class FavoritePlaylistRepository internal constructor(
     }
 
     suspend fun removeFavorite(id: Long, source: String) {
-        withContext(Dispatchers.IO) {
+        removeFavoriteWithResult(id, source)
+    }
+
+    internal suspend fun removeFavoriteWithResult(id: Long, source: String): FavoritePlaylistEdit {
+        return withContext(Dispatchers.IO) {
             initialLoad.await()
             mutex.withLock {
-            if (!ensureInitializedLocked()) return@withContext
+            if (!ensureInitializedLocked()) return@withContext FavoritePlaylistEdit.Failed
             val list = _snapshots.value.toMutableList()
             val existingIndex = list.indexOfFirst { it.id == id && it.source == source }
             if (existingIndex == -1) {
-                return@withContext
+                return@withContext FavoritePlaylistEdit.Unchanged
             }
 
             val existing = list[existingIndex]
             if (existing.isDeleted) {
-                return@withContext
+                return@withContext FavoritePlaylistEdit.Unchanged
             }
 
+            NPLogger.i(TAG, "取消收藏歌单: id=$id, 来源=$source, 原有歌曲=${existing.songs.size}")
             list[existingIndex] = existing.copy(
                 songs = emptyList(),
                 trackCount = 0,
@@ -372,7 +401,7 @@ class FavoritePlaylistRepository internal constructor(
                 modifiedAt = System.currentTimeMillis(),
                 isDeleted = true
             )
-            publish(list)
+            if (publish(list)) FavoritePlaylistEdit.Changed else FavoritePlaylistEdit.Failed
             }
         }
     }

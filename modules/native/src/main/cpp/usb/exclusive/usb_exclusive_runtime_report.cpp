@@ -477,6 +477,7 @@ Java_moe_ouom_neriplayer_core_player_usb_transport_UsbExclusiveNativeBridge_nati
             " negotiatedRate=" + std::to_string(holder->device.negotiatedSampleRate) +
             " descriptorRates=" + holder->device.descriptorSampleRates +
             " rateControl=" + holder->device.sampleRateControlStatus +
+            " bitPerfect=" + std::string(holder->player.pcmPipeline.bitPerfect() ? "true" : "false") +
             " channels=" + std::to_string(holder->device.channelCount) +
             " bits=" + std::to_string(holder->device.bitsPerSample) +
             " subslotBytes=" + std::to_string(holder->device.subslotBytes) +
@@ -484,6 +485,7 @@ Java_moe_ouom_neriplayer_core_player_usb_transport_UsbExclusiveNativeBridge_nati
             " syncType=" + holder->device.endpointSyncType +
             " feedback=" + holder->device.endpointFeedback +
             " usbSpeed=" + std::to_string(holder->device.usbSpeed) +
+            " usbSpeedSource=" + holder->device.usbSpeedSource +
             " packetBytes=" + std::to_string(holder->transfer.bytesPerUsbFrame) +
             " packetFrames=" + std::to_string(minimumPacketFrames) + ".." +
                 std::to_string(holder->transfer.packetFramesMax.load()) +

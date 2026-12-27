@@ -5,14 +5,17 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import moe.ouom.neriplayer.common.R as CoreCommonR
 import moe.ouom.neriplayer.common.logging.NPLogger
+import moe.ouom.neriplayer.common.logging.logFailure
 import moe.ouom.neriplayer.data.local.database.store.LocalPlaylistRoomStore
 import moe.ouom.neriplayer.data.local.playlist.LocalPlaylistStateStore
 import moe.ouom.neriplayer.data.local.playlist.LocalPlaylistStorage
 import moe.ouom.neriplayer.data.local.playlist.LocalPlaylistSyncMutation
 import moe.ouom.neriplayer.data.local.playlist.LocalPlaylistSyncMutationStore
+import moe.ouom.neriplayer.data.local.playlist.favorites.ServerFavoriteRecords
 import moe.ouom.neriplayer.data.local.playlist.system.FavoritesPlaylist
 import moe.ouom.neriplayer.data.local.playlist.system.LocalFilesPlaylist
 import moe.ouom.neriplayer.data.model.playlist.LocalPlaylist
+import moe.ouom.neriplayer.data.playlist.history.LocalPlaylistHistoryAction
 import moe.ouom.neriplayer.data.playlist.history.LocalPlaylistHistoryHint
 import moe.ouom.neriplayer.data.playlist.history.LocalPlaylistHistoryRecorder
 
@@ -27,7 +30,8 @@ internal class LocalPlaylistPublication(
     lazySyncMutationStore: Lazy<LocalPlaylistSyncMutationStore>,
     private val outbox: LocalPlaylistOutbox,
     private val autoSyncEnabled: Boolean,
-    private val history: LocalPlaylistHistoryRecorder?
+    private val history: LocalPlaylistHistoryRecorder?,
+    private val serverFavorites: ServerFavoriteRecords?
 ) {
     private val syncMutationStore by lazySyncMutationStore
 
@@ -50,7 +54,6 @@ internal class LocalPlaylistPublication(
             return
         }
 
-        val currentDomainDigest = LocalPlaylistRoomStore.domainDigest(state.playlists.value)
         val nextDomainDigest = LocalPlaylistRoomStore.domainDigest(normalized)
         val legacyPrimaryText = if (!writePolicy.roomStorageEnabled) {
             storage.readPrimary()
@@ -60,7 +63,7 @@ internal class LocalPlaylistPublication(
         val roomWasEnabledBeforeOutbox = writePolicy.roomStorageEnabled
         val pendingOutbox = try {
             val prepared = outbox.preparePendingSyncMutationUpdate(
-                currentDomainDigest = currentDomainDigest,
+                currentDomainDigest = { LocalPlaylistRoomStore.domainDigest(state.playlists.value) },
                 legacyPrimaryText = legacyPrimaryText,
                 nextDomainDigest = nextDomainDigest,
                 syncMutation = syncMutation
@@ -104,9 +107,14 @@ internal class LocalPlaylistPublication(
         }
         if (stateChanged) {
             val previous = state.playlists.value
+            val hint = currentCoroutineContext()[LocalPlaylistHistoryHint]
+            runCatching {
+                serverFavorites?.record(previous, normalized, byUser = markLocalMutation && hint?.fromSync != true &&
+                    hint?.action != LocalPlaylistHistoryAction.IMPORT_BACKUP)
+            }.logFailure("LocalPlaylistRepo") { "Could not note the favorite change for the server sync" }
             state.publishPlaylists(normalized)
             // 记录本机操作和云同步合并；元数据自动补全这类后台整理不进记录
-            val hint = currentCoroutineContext()[LocalPlaylistHistoryHint]
+            logPublishedPlaylists(previous, normalized, committedToRoom, markLocalMutation, hint)
             if (markLocalMutation || hint?.fromSync == true) {
                 history?.record(
                     before = previous,
@@ -153,6 +161,32 @@ internal class LocalPlaylistPublication(
         }
     }
 }
+
+/** 歌单的增删改都从这里落盘，只列出条数或名字变了的歌单，整理元数据这类内容更新只留一行概况 */
+private fun logPublishedPlaylists(
+    previous: List<LocalPlaylist>,
+    current: List<LocalPlaylist>,
+    committedToRoom: Boolean,
+    localEdit: Boolean,
+    hint: LocalPlaylistHistoryHint?
+) {
+    val before = previous.associateBy { it.id }
+    val currentIds = current.mapTo(HashSet()) { it.id }
+    val changes = current.mapNotNull { playlist ->
+        val old = before[playlist.id] ?: return@mapNotNull "created ${playlist.id}(${playlist.songs.size})"
+        when {
+            old.songs.size != playlist.songs.size -> "${playlist.id}(${old.songs.size}->${playlist.songs.size})"
+            old.name != playlist.name -> "renamed ${playlist.id}"
+            else -> null
+        }
+    } + previous.filterNot { it.id in currentIds }.map { "deleted ${it.id}(${it.songs.size})" }
+    val summary = "Playlists saved: storage=${if (committedToRoom) "room" else "json"}, localEdit=$localEdit, " +
+        "fromSync=${hint?.fromSync == true}, action=${hint?.action}, total=${current.size}, changed=${changes.size}" +
+        changes.take(MAX_LOGGED_PLAYLIST_CHANGES).joinToString(prefix = " [", postfix = "]")
+    if (changes.isEmpty()) NPLogger.d("LocalPlaylistRepo", summary) else NPLogger.i("LocalPlaylistRepo", summary)
+}
+
+private const val MAX_LOGGED_PLAYLIST_CHANGES = 8
 
 /** 系统歌单在记录里用当前语言的名字，切换语言后旧记录仍显示存储时的名字 */
 internal fun historyDisplayName(context: Context, playlist: LocalPlaylist): String = when {

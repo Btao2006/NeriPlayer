@@ -66,9 +66,7 @@ class SettingsHomeCardLayoutTest {
                         homeStartAvailable = true,
                         state = AppHomeCardsSettingsState(true, true, true, true, true),
                         actions = actions,
-                        highlightTargetId = null,
-                        highlightPulse = 0,
-                        onHighlightFinished = null
+                        mods = HomeModSettings()
                     )
                 }
             }

@@ -12,7 +12,7 @@ import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
+import moe.ouom.neriplayer.ui.component.control.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import moe.ouom.neriplayer.common.R as CoreCommonR
+import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.core.di.AppContainer
 import moe.ouom.neriplayer.platform.subsonic.auth.SubsonicProfile
 import moe.ouom.neriplayer.ui.screen.tab.settings.miuix.MiuixSettingsInlineMessage
@@ -35,13 +36,14 @@ import moe.ouom.neriplayer.ui.haptic.HapticButton
 import moe.ouom.neriplayer.ui.haptic.HapticOutlinedButton
 import moe.ouom.neriplayer.ui.haptic.HapticTextButton
 import moe.ouom.neriplayer.ui.theme.NeriDesign
+import moe.ouom.neriplayer.ui.util.rememberStorageSafeScope
 
 // 账号管理只读取配置，进入设置时不请求曲库
 @Composable
 fun MusicServerSettingsContent() {
     val repository = AppContainer.subsonicRepository
     val profiles by repository.accounts.profiles.collectAsState()
-    val scope = rememberCoroutineScope()
+    val scope = rememberStorageSafeScope()
     var loaded by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<Int?>(null) }
     var editing by remember { mutableStateOf<SubsonicProfile?>(null) }
@@ -53,7 +55,10 @@ fun MusicServerSettingsContent() {
         loaded = false; error = null
         try { repository.accounts.load(); loaded = true }
         catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { error = CoreCommonR.string.server_error_load_accounts }
+        catch (failure: Exception) {
+            NPLogger.w("MusicServerSettings", "Load music server accounts failed", failure)
+            error = CoreCommonR.string.server_error_load_accounts
+        }
     }
     MusicServerAccountsContent(
         profiles = profiles,
@@ -77,9 +82,15 @@ fun MusicServerSettingsContent() {
             onConfirm = {
                 busy = true; error = null
                 scope.launch {
-                    try { repository.accounts.remove(profile.id); removing = null }
+                    try {
+                        repository.accounts.remove(profile.id); removing = null
+                        NPLogger.i("MusicServerSettings", "Music server account removed: profile=${profile.id}")
+                    }
                     catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { error = CoreCommonR.string.server_error_remove_account; removing = null }
+                    catch (failure: Exception) {
+                        NPLogger.w("MusicServerSettings", "Remove music server account failed: profile=${profile.id}", failure)
+                        error = CoreCommonR.string.server_error_remove_account; removing = null
+                    }
                     finally { busy = false }
                 }
             })

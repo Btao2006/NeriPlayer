@@ -5,8 +5,10 @@ import java.io.File
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import moe.ouom.neriplayer.common.logging.NPLogger
+import moe.ouom.neriplayer.common.logging.playbackLogReference
 import moe.ouom.neriplayer.core.download.ManagedDownloadStorage
 import moe.ouom.neriplayer.core.download.execution.persistence.DownloadExecutionRoomStore
+import moe.ouom.neriplayer.core.download.host.DownloadCredentials
 import moe.ouom.neriplayer.core.download.host.DownloadHosts
 import moe.ouom.neriplayer.core.download.naming.boundManagedDownloadFileName
 import moe.ouom.neriplayer.core.player.download.AUDIO_DOWNLOAD_TAG
@@ -18,9 +20,12 @@ import moe.ouom.neriplayer.core.player.download.progress.AudioDownloadProgressPu
 import moe.ouom.neriplayer.core.player.download.source.AudioDownloadSourceResolver
 import moe.ouom.neriplayer.core.player.download.transfer.AudioDownloadTransferPolicy
 import moe.ouom.neriplayer.core.player.download.transfer.AudioHlsResumeStore
+import moe.ouom.neriplayer.core.player.download.transfer.withContentId
 import moe.ouom.neriplayer.data.identity.stableKey
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.model.download.DownloadStage
+import moe.ouom.neriplayer.data.model.extension.ModQualityUse
+import moe.ouom.neriplayer.data.model.extension.isModSong
 import moe.ouom.neriplayer.data.model.server.isServerSong
 import moe.ouom.neriplayer.data.model.settings.download.DownloadAudioQualitySelection
 import moe.ouom.neriplayer.data.model.youtube.auth.YOUTUBE_MUSIC_ORIGIN
@@ -43,11 +48,17 @@ internal class AudioDownloadAttemptPreparation(
         downloadAudioQuality: DownloadAudioQualitySelection,
         isYouTubeMusic: Boolean,
         isBili: Boolean,
-        state: DownloadExecutionAttemptState
+        state: DownloadExecutionAttemptState,
+        followsPlayback: Boolean = false
     ): ResolvedDownloadSource? {
+        state.takeSpareSource()?.let { return it }
         return sourceResolveSemaphore.withPermit {
             when {
                 song.isServerSong() -> AudioDownloadSourceResolver.resolveServer(song)
+                song.isModSong() -> resolveModSong(
+                    song, downloadAudioQuality.neteaseQuality,
+                    use = if (followsPlayback) ModQualityUse.Stream else ModQualityUse.Download, rejected = state.rejectedUrl
+                )
                 isYouTubeMusic -> AudioDownloadSourceResolver.resolveYouTubeMusic(
                     song = song,
                     preferredQuality = downloadAudioQuality.youtubeQuality,
@@ -58,10 +69,15 @@ internal class AudioDownloadAttemptPreparation(
                     song = song,
                     preferredQuality = downloadAudioQuality.biliQuality
                 )
-                else -> AudioDownloadSourceResolver.resolveNetease(
-                    songId = song.id,
-                    preferredQuality = downloadAudioQuality.neteaseQuality
-                )
+                else -> resolvePlatformSongWithMods(
+                    song, downloadAudioQuality.neteaseQuality,
+                    alternate = { resolveNeteaseReplacement(song, downloadAudioQuality.biliQuality) }
+                ) {
+                    AudioDownloadSourceResolver.resolveNetease(
+                        songId = song.id,
+                        preferredQuality = downloadAudioQuality.neteaseQuality
+                    )
+                }
             }
         }
     }
@@ -105,7 +121,7 @@ internal class AudioDownloadAttemptPreparation(
                 "下载来源长度提示: file=$fileName, sourceExpected=$sourceExpectedBytes"
             )
         }
-        val request = buildDownloadRequest(song, url)
+        val request = buildDownloadRequest(song, resolved).withContentId(resolved.contentId)
         val transportKind = AudioDownloadTransferPolicy.resolveDownloadTransportKind(
             streamType = resolved.streamType,
             request = request
@@ -144,6 +160,12 @@ internal class AudioDownloadAttemptPreparation(
             operationId = effectiveOperationId,
             attemptId = attemptId,
             batchSessionId = batchSessionId
+        )
+        NPLogger.d(
+            AUDIO_DOWNLOAD_TAG,
+            "下载来源已确定: song=${song.name}, songKey=$songKey, operationId=$effectiveOperationId, " +
+                "attempt=${state.attemptNumber}, transport=$transportKind, mime=$mime, file=$fileName, " +
+                "resumeBytes=${resolveWorkingFileBytes(workingFile)}, source=${playbackLogReference(url)}"
         )
         return PreparedDownloadAttempt(
             resolved = resolved,
@@ -197,24 +219,6 @@ internal class AudioDownloadAttemptPreparation(
         )
     }
 
-    private fun buildDownloadRequest(song: SongItem, url: String): Request {
-        return when {
-            AudioDownloadSourceResolver.isBiliSource(song) -> {
-                buildBiliAudioDownloadRequest(url, DownloadHosts.credentials.biliCookies())
-            }
-            isYouTubeMusicSong(song) -> {
-                val auth = DownloadHosts.credentials.youtubeAuth().normalized()
-                Request.Builder().url(url).apply {
-                    auth.buildYouTubeStreamRequestHeaders(
-                        refererOrigin = auth.origin.ifBlank { YOUTUBE_MUSIC_ORIGIN },
-                        streamUrl = url
-                    ).forEach { (name, value) -> header(name, value) }
-                }.build()
-            }
-            else -> Request.Builder().url(url).build()
-        }
-    }
-
     private fun prepareWorkingFile(
         context: Context,
         songKey: String,
@@ -265,5 +269,29 @@ internal class AudioDownloadAttemptPreparation(
             }
             currentWorkingFile
         }
+    }
+}
+
+/** 换成 B 站音源的网易云歌曲也要带 B 站的请求头，否则服务器会拒绝 */
+internal fun buildDownloadRequest(
+    song: SongItem,
+    source: ResolvedDownloadSource,
+    credentials: () -> DownloadCredentials = { DownloadHosts.credentials }
+): Request {
+    val url = source.url
+    return when {
+        source.fromBili || AudioDownloadSourceResolver.isBiliSource(song) -> {
+            buildBiliAudioDownloadRequest(url, credentials().biliCookies())
+        }
+        isYouTubeMusicSong(song) -> {
+            val auth = credentials().youtubeAuth().normalized()
+            Request.Builder().url(url).apply {
+                auth.buildYouTubeStreamRequestHeaders(
+                    refererOrigin = auth.origin.ifBlank { YOUTUBE_MUSIC_ORIGIN },
+                    streamUrl = url
+                ).forEach { (name, value) -> header(name, value) }
+            }.build()
+        }
+        else -> Request.Builder().url(url).build()
     }
 }

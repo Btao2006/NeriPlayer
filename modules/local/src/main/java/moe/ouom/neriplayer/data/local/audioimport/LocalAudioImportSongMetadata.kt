@@ -2,7 +2,9 @@ package moe.ouom.neriplayer.data.local.audioimport
 
 import moe.ouom.neriplayer.data.local.media.LocalMediaSupport
 import moe.ouom.neriplayer.data.local.media.inspection.inspectQuickImpl
+import moe.ouom.neriplayer.data.local.media.inspection.inspectTagLibMetadata
 import moe.ouom.neriplayer.data.local.media.sidecar.parseLocalMetadataSidecarImpl
+import moe.ouom.neriplayer.data.local.media.tags.ContainerMetadata
 import moe.ouom.neriplayer.data.local.media.tags.readTextContentImpl
 import moe.ouom.neriplayer.data.local.media.inspection.resolveDurationFastImpl
 import moe.ouom.neriplayer.data.local.media.inspection.toSongItemImpl
@@ -109,6 +111,38 @@ private fun SongItem.withEditedLyricsFrom(song: SongItem): SongItem {
         matchedSongId = song.matchedSongId
     )
 }
+
+/** 读取 [original] 的标签期间，用户在 [current] 上的修改不能被读取结果盖掉；读取结果自己改动的字段照常生效 */
+internal fun SongItem.withEditsSince(original: SongItem, current: SongItem): SongItem {
+    fun <T> latest(field: (SongItem) -> T): T = field(if (field(this) == field(original)) current else this)
+    val merged = copy(
+        customName = latest(SongItem::customName),
+        customArtist = latest(SongItem::customArtist),
+        customCoverUrl = latest(SongItem::customCoverUrl),
+        userLyricOffsetMs = latest(SongItem::userLyricOffsetMs)
+    )
+    // 恢复原歌词会清除编辑标记，所以只要歌词变过就整体沿用，不看标记
+    return if (current.hasSameLyricsAs(original)) merged else merged.withMatchedLyricsFrom(current)
+}
+
+private fun SongItem.hasSameLyricsAs(other: SongItem): Boolean = withMatchedLyricsFrom(other) == this
+
+/** 重新读取文件后，文件里没有歌词时保留 [entry] 在线匹配或手动编辑的歌词 */
+internal fun SongItem.withMatchedLyricsOf(entry: SongItem): SongItem {
+    val keepsOnlineMatch = entry.matchedLyricSource != null && matchedLyric == null
+    if (entry.lyricSyncEdited != true && !keepsOnlineMatch) return this
+    return withMatchedLyricsFrom(entry)
+}
+
+private fun SongItem.withMatchedLyricsFrom(entry: SongItem): SongItem = copy(
+    matchedLyric = entry.matchedLyric,
+    matchedTranslatedLyric = entry.matchedTranslatedLyric,
+    matchedRomanizedLyric = entry.matchedRomanizedLyric,
+    matchedLyricSource = entry.matchedLyricSource,
+    matchedSongId = entry.matchedSongId,
+    lyricSyncRevision = entry.lyricSyncRevision,
+    lyricSyncEdited = entry.lyricSyncEdited
+)
 
 internal fun hydrateLocalSongMetadata(
     context: Context,
@@ -426,8 +460,29 @@ internal fun toImportedSongItem(context: Context, details: LocalMediaDetails): S
     )
 }
 
-internal fun hydrateScannedSongRawIdentity(context: Context, song: SongItem): SongItem {
-    return hydrateLocalSongRawId3Identity(song, readRawId3Identity(context, song), originalSnapshot = song)
+/** 先核对 MP3 原始标签；身份仍然只是文件名猜测时再读一次容器标签，其他格式只能靠这一步 */
+internal fun hydrateScannedSongRawIdentity(
+    context: Context,
+    song: SongItem,
+    readTags: (Context, SongItem) -> ContainerMetadata? = ::readTagLibIdentity
+): SongItem {
+    val rawHydrated = hydrateLocalSongRawId3Identity(song, readRawId3Identity(context, song), originalSnapshot = song)
+    if (!isIdentityGuessedFromFileName(rawHydrated)) return rawHydrated
+    return hydrateLocalSongRawId3Identity(rawHydrated, readTags(context, rawHydrated), originalSnapshot = rawHydrated)
+}
+
+/** 只读歌名、歌手和专辑，不碰封面、歌词和音频参数，批量导入时也够快 */
+private fun readTagLibIdentity(context: Context, song: SongItem): ContainerMetadata? {
+    val uri = song.localMediaUri() ?: return null
+    val file = song.localFilePath?.takeUnless { it.startsWith("content://", ignoreCase = true) }?.let(::File)
+    val tags = inspectTagLibMetadata(
+        context = context,
+        uri = uri,
+        file = file,
+        includeEmbeddedAssets = false,
+        includeAudioProperties = false
+    ) ?: return null
+    return ContainerMetadata(title = tags.title, artist = tags.artist, album = tags.album)
 }
 
 internal fun hydrateLocalSongFromIndexedMetadataSidecar(

@@ -1,7 +1,14 @@
 package moe.ouom.neriplayer.data.sync.runtime
 
 import moe.ouom.neriplayer.data.sync.runtime.dataset.SyncDatasetMergeResult
+import moe.ouom.neriplayer.data.model.sync.SyncPlaylistBaseline
 import moe.ouom.neriplayer.data.model.sync.SyncUploadResolution
+
+/**
+ * [recorded] 为 false 表示同步配置已被替换；[applied] 为 false 表示本机没有收到合并结果；
+ * [caughtUp] 为 false 表示本机还有新变动，需要后续同步
+ */
+internal class SyncSessionCommit(val recorded: Boolean, val applied: Boolean, val caughtUp: Boolean)
 
 internal class SyncSessionCommitter(
     private val local: SyncLocalDataStore,
@@ -13,13 +20,16 @@ internal class SyncSessionCommitter(
         firstSync: Boolean,
         mutationVersion: Long,
         observedAt: Long
-    ): Boolean {
+    ): SyncSessionCommit {
         val applied = if (local.mutationVersion() == mutationVersion) {
-            local.apply(
-                resolution.merged.dataset,
+            val merged = resolution.merged
+            local.applyWithPlaylistCheckpoint(
+                merged.dataset,
                 firstSync || resolution.remoteChangedDuringSync,
                 mutationVersion
-            )
+            ) {
+                backend.savePlaylistCheckpoint(SyncPlaylistBaseline.capture(merged.dataset.data.playlists, merged.syncResult))
+            }
         } else {
             false
         }
@@ -28,10 +38,8 @@ internal class SyncSessionCommitter(
         if (localUnchanged) {
             backend.saveRemoteVersion(resolution.remoteVersion)
             backend.saveSyncTime(observedAt)
-        } else {
-            backend.scheduleFollowUp()
         }
         // 远端交换已完成，新产生的本地数据继续重试，合并检查点仍按应用结果推进
-        return backend.saveCompletedSyncTime(completedAt)
+        return SyncSessionCommit(backend.saveCompletedSyncTime(completedAt), applied, caughtUp = localUnchanged)
     }
 }

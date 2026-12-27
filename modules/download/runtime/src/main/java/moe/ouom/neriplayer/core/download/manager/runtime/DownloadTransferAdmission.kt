@@ -84,7 +84,8 @@ private suspend fun persistOperationNetworkWait(
             NPLogger.w(
                 TAG,
                 "写入 WIFI 下载等待状态失败: operationId=${request.operationId}, " +
-                    "error=${error.message}"
+                    "error=${error.message}",
+                error
             )
         }
     }
@@ -139,7 +140,7 @@ internal class DownloadTransferAdmission(
         if (!shouldDeferDownloadExecutionForNetwork(
                 requiresWifiNetwork = request.requiresWifiNetwork,
                 networkType = networkType,
-                mobileDataOverrideAllowed = networkPolicy.mobileDataOverrideAllowed
+                mobileDataOverrideAllowed = networkPolicy.mobileDataOverrideAllowed && !request.wifiOnly
             )
         ) {
             return false
@@ -175,7 +176,8 @@ internal class DownloadTransferAdmission(
                     expectedAttemptId = attemptId
                 )
             }
-            networkPolicy.revokeMobileDataOverride()
+            // 自动下载等 WIFI 时，不能连带收回用户给其他下载的流量许可
+            if (!request.wifiOnly) networkPolicy.revokeMobileDataOverride()
         }
         if (!waitingStateCommitted) {
             NPLogger.d(
@@ -198,7 +200,7 @@ internal class DownloadTransferAdmission(
             "下载执行宿主在非 WIFI 网络被阻止: operationId=${request.operationId}, " +
                 "song=${request.song.name}, networkType=$networkType"
         )
-        networkType?.let { confirmedNetworkType ->
+        networkType?.takeUnless { request.wifiOnly }?.let { confirmedNetworkType ->
             downloadNetworkPolicy.publishMobileDataDownloadInterruptionRequestIfNeeded(
                 context = context,
                 networkType = confirmedNetworkType,

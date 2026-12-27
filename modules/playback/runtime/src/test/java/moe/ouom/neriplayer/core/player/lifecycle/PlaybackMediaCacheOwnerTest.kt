@@ -3,9 +3,11 @@
 package moe.ouom.neriplayer.core.player.lifecycle
 
 import android.content.Context
+import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.database.VersionTable
+import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
@@ -14,6 +16,9 @@ import androidx.media3.datasource.cache.SimpleCache
 import androidx.test.core.app.ApplicationProvider
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -188,6 +193,121 @@ class PlaybackMediaCacheOwnerTest {
             assertEquals(3, opens.get())
         } finally {
             owner.close()
+        }
+    }
+
+    @Test
+    fun `a disabled or unknown limit keeps audio that a cleanup already picked`() = withStore { directory, provider ->
+        fillStore(directory, provider, "one", "two")
+        val owner = PlaybackMediaCacheOwner(lazyOf(directory), provider, null)
+        try {
+            val cache = owner.acquireCache()!!
+            assertFalse(owner.removeWhileEnabled(cache, "one"))
+            owner.updateMaxCacheSize(0L)
+            assertFalse(owner.removeWhileEnabled(cache, "one"))
+            assertEquals(setOf("one", "two"), cache.keys)
+
+            owner.updateMaxCacheSize(-1L)
+            assertTrue(owner.removeWhileEnabled(cache, "one"))
+            assertEquals(setOf("two"), cache.keys)
+        } finally {
+            owner.close()
+        }
+    }
+
+    @Test
+    fun `a cleanup never waits while the limit is being changed`() = withStore { directory, provider ->
+        fillStore(directory, provider, "one")
+        val changing = CountDownLatch(1)
+        val finishChange = CountDownLatch(1)
+        val owner = PlaybackMediaCacheOwner(lazyOf(directory), provider, null, onCacheWritable = {
+            changing.countDown()
+            finishChange.await(10, TimeUnit.SECONDS)
+        })
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val cache = owner.acquireCache()!!
+            val change = executor.submit { owner.updateMaxCacheSize(-1L) }
+            assertTrue(changing.await(10, TimeUnit.SECONDS))
+
+            assertFalse(owner.removeWhileEnabled(cache, "one"))
+            assertEquals(setOf("one"), cache.keys)
+
+            finishChange.countDown()
+            change.get(10, TimeUnit.SECONDS)
+            assertTrue(owner.removeWhileEnabled(cache, "one"))
+        } finally {
+            finishChange.countDown()
+            executor.shutdownNow()
+            owner.close()
+        }
+    }
+
+    @Test
+    fun `closing while the store is still opening returns without waiting for the open`() = withStore { directory, provider ->
+        val openStarted = CountDownLatch(1)
+        val finishOpen = CountDownLatch(1)
+        val owner = PlaybackMediaCacheOwner(
+            lazy {
+                openStarted.countDown()
+                finishOpen.await(5, TimeUnit.SECONDS)
+                directory
+            },
+            provider,
+            -1L
+        )
+        val opener = Executors.newSingleThreadExecutor()
+        try {
+            val opened = opener.submit<Any?> { owner.acquireCache() }
+            assertTrue(openStarted.await(5, TimeUnit.SECONDS))
+
+            val startedAt = System.nanoTime()
+            owner.close()
+            val waitedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
+            assertTrue("close waited ${waitedMs}ms for a slow open", waitedMs < 1_500L)
+            assertNull("a closed owner hands out no cache", owner.acquireCache())
+
+            finishOpen.countDown()
+            opened.get(5, TimeUnit.SECONDS)
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (SimpleCache.isCacheFolderLocked(directory) && System.nanoTime() < deadline) {
+                Thread.sleep(10)
+            }
+            assertFalse("the store is released once the open finishes", SimpleCache.isCacheFolderLocked(directory))
+        } finally {
+            finishOpen.countDown()
+            opener.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `a replacement owner waits for a deferred release instead of backing off`() = withStore { directory, provider ->
+        val firstOpened = CountDownLatch(1)
+        val finishFirstOpen = CountDownLatch(1)
+        val first = PlaybackMediaCacheOwner(lazyOf(directory), provider, -1L, onCacheOpened = {
+            firstOpened.countDown()
+            finishFirstOpen.await(5, TimeUnit.SECONDS)
+        })
+        // 时钟不前进：一旦把交接记成失败，退避永远不会到期
+        val second = PlaybackMediaCacheOwner(lazyOf(directory), provider, -1L, nowMs = { 0L })
+        val workers = Executors.newFixedThreadPool(2)
+        try {
+            workers.submit<Any?> { first.acquireCache() }
+            assertTrue(firstOpened.await(5, TimeUnit.SECONDS))
+            first.close()
+            val replacement = workers.submit<Any?> { second.acquireCache() }
+            Thread.sleep(100)
+            assertFalse("the replacement waits for the old store", replacement.isDone)
+
+            finishFirstOpen.countDown()
+
+            assertNotNull(replacement.get(5, TimeUnit.SECONDS))
+            read(second, "one")
+            assertNotNull(second.acquireCache()!!.keys.singleOrNull { it == "one" })
+        } finally {
+            finishFirstOpen.countDown()
+            second.close()
+            workers.shutdownNow()
         }
     }
 
@@ -395,6 +515,30 @@ class PlaybackMediaCacheOwnerTest {
             )
             owner.close()
         }
+    }
+
+    @Test
+    fun `a radio stream without an end is played but never fills the cache`() = withStore { directory, provider ->
+        val owner = PlaybackMediaCacheOwner(lazyOf(directory), provider, -1L)
+        val endless = object : BaseDataSource(true) {
+            private var uri: Uri? = null
+            override fun open(dataSpec: DataSpec): Long { uri = dataSpec.uri; return C.LENGTH_UNSET.toLong() }
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int = length
+            override fun getUri(): Uri? = uri
+            override fun close() = Unit
+        }
+        val source = owner.createDataSourceFactory({ endless }, FileDataSource.Factory()).createDataSource()
+        try {
+            // 播放器打开音频流时固定带这个标记
+            source.open(DataSpec.Builder().setUri("https://radio.test/live").setKey("subsonic:radio")
+                .setFlags(DataSpec.FLAG_DONT_CACHE_IF_LENGTH_UNKNOWN).build())
+            val buffer = ByteArray(1024)
+            repeat(100) { assertEquals(buffer.size, source.read(buffer, 0, buffer.size)) }
+        } finally {
+            source.close()
+        }
+        assertEquals(0L, owner.acquireCache()!!.cacheSpace)
+        owner.close()
     }
 
     private fun read(owner: PlaybackMediaCacheOwner, key: String, url: String = "https://example.com/$key") {

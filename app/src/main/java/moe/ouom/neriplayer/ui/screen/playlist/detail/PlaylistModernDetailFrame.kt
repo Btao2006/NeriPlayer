@@ -28,13 +28,11 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -48,6 +46,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import moe.ouom.neriplayer.ui.feedback.NeriSnackbarHost
@@ -71,20 +70,12 @@ import moe.ouom.neriplayer.ui.screen.playlist.PlaylistTwoPaneBody
 import moe.ouom.neriplayer.ui.screen.playlist.PlaylistTwoPaneListTopGap
 import moe.ouom.neriplayer.ui.screen.playlist.LocalPlaylistTwoPaneAllowed
 import moe.ouom.neriplayer.ui.screen.playlist.isPlaylistTwoPaneWindow
-import moe.ouom.neriplayer.ui.screen.playlist.interpolatePlaylistColor
 import moe.ouom.neriplayer.ui.screen.playlist.interpolatePlaylistDp
-import moe.ouom.neriplayer.ui.screen.playlist.playlistModernCollapsedTopBarContentColor
 import moe.ouom.neriplayer.ui.screen.playlist.playlistModernDockedSearchGlassColor
 import moe.ouom.neriplayer.ui.screen.playlist.playlistModernSearchVisibilityProgress
 import moe.ouom.neriplayer.ui.screen.playlist.rememberPlaylistModernHeroBackgroundColor
-import moe.ouom.neriplayer.ui.screen.playlist.rememberPlaylistChromeCollapseProgress
 import moe.ouom.neriplayer.ui.screen.playlist.rememberPlaylistDockedSearchRevealProgress
 import moe.ouom.neriplayer.ui.screen.playlist.resolvePlaylistDockedSearchSlotProgress
-import moe.ouom.neriplayer.ui.screen.playlist.resolvePlaylistHeaderSearchAlpha
-import moe.ouom.neriplayer.ui.screen.playlist.resolvePlaylistSelectionTopBarColor
-import moe.ouom.neriplayer.ui.screen.playlist.resolvePlaylistSelectionTopBarContentColor
-import moe.ouom.neriplayer.ui.screen.playlist.resolvePlaylistSolidTopBarContentColor
-import moe.ouom.neriplayer.ui.screen.playlist.resolvePlaylistTranslucentTopBarColor
 import moe.ouom.neriplayer.ui.screen.playlist.shouldComposePlaylistSearchSlot
 import moe.ouom.neriplayer.ui.screen.playlist.shouldRequestPlaylistSearchFocus
 import moe.ouom.neriplayer.ui.screen.playlist.shouldShowPlaylistSearch
@@ -92,6 +83,8 @@ import moe.ouom.neriplayer.ui.screen.playlist.shouldTransferPlaylistSearchFocus
 import kotlin.time.Duration.Companion.milliseconds
 import moe.ouom.neriplayer.common.R as CoreCommonR
 import moe.ouom.neriplayer.R as AppR
+import moe.ouom.neriplayer.mod.manifest.ModSubject
+import moe.ouom.neriplayer.ui.screen.mod.place.ModSubjectActions
 
 internal data class PlaylistModernDetailHeader(
     val key: Any,
@@ -101,7 +94,9 @@ internal data class PlaylistModernDetailHeader(
     val subtitle: String,
     val offlineMode: Boolean,
     val hasCustomBackground: Boolean,
-    val metaItems: List<PlaylistHeroMeta>? = null
+    val metaItems: List<PlaylistHeroMeta>? = null,
+    /** 这一页是哪个歌单或专辑，模组的按钮、菜单和卡片要用 */
+    val subject: ModSubject.Collection? = null
 )
 
 internal class PlaylistModernDetailSearch(
@@ -115,7 +110,9 @@ internal class PlaylistModernDetailSearch(
     val headerFocused: Boolean,
     val onHeaderFocusChanged: (Boolean) -> Unit,
     val dockedFocused: Boolean,
-    val onDockedFocusChanged: (Boolean) -> Unit
+    val onDockedFocusChanged: (Boolean) -> Unit,
+    /** 页面一出现搜索就已经开着（从下一级返回）时传 true，不去抢焦点、弹键盘 */
+    val holdFocus: Boolean = false
 )
 
 @Composable
@@ -149,14 +146,13 @@ internal fun PlaylistModernDetailFrame(
     val headerSearchFocused = search.headerFocused
     val dockedSearchFocused = search.dockedFocused
     val selectionMode = selectionCount != null
-    val searchPlaceholderText = searchPlaceholder
-        ?: stringResource(CoreCommonR.string.search_playlist)
+    val searchPlaceholderText = searchPlaceholder ?: stringResource(CoreCommonR.string.search_playlist)
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     // 按框架实际可用尺寸判断两栏, 分屏或嵌在小容器里时自动回到单列
     BoxWithConstraints(modifier) {
         val twoPane = LocalPlaylistTwoPaneAllowed.current &&
-            isPlaylistTwoPaneWindow(maxWidth.value.toInt(), maxHeight.value.toInt())
+            isPlaylistTwoPaneWindow(DpSize(maxWidth, maxHeight))
         PlaylistModernVisualColorsProvider(
             coverUrl = headerCover,
             offlineMode = offlineMode
@@ -202,38 +198,16 @@ internal fun PlaylistModernDetailFrame(
                 end = PlaylistModernHeroSearchHeight,
                 fraction = searchVisibilityEased
             )
-            val playlistChromeCollapseProgress = rememberPlaylistChromeCollapseProgress(
+            val collapse = rememberPlaylistChromeCollapse(
                 listState = listState,
                 heroHeight = playlistHeroHeight,
-                twoPane = twoPane
+                twoPane = twoPane,
+                playlistColor = playlistChromeColor
             )
-            val playlistChromeVisualProgress =
-                FastOutSlowInEasing.transform(playlistChromeCollapseProgress)
-            val headerSearchAlpha = resolvePlaylistHeaderSearchAlpha(
-                searchVisibilityProgress = searchSlotProgress,
-                chromeCollapseProgress = if (twoPane) 0f else playlistChromeCollapseProgress
-            )
+            val headerSearchAlpha = collapse.headerSearchAlpha(searchSlotProgress)
             val headerSearchVisible = shouldComposePlaylistSearchSlot(
                 searchVisible = searchVisible,
                 visibilityProgress = headerSearchAlpha
-            )
-            val playlistTopBarColor = resolvePlaylistTranslucentTopBarColor(
-                playlistColor = playlistChromeColor,
-                collapseProgress = playlistChromeVisualProgress
-            )
-            val playlistTopBarContentColor = interpolatePlaylistColor(
-                start = resolvePlaylistSolidTopBarContentColor(playlistChromeColor),
-                end = playlistModernCollapsedTopBarContentColor(),
-                fraction = playlistChromeVisualProgress
-            )
-            val playlistSelectionTopBarColor = resolvePlaylistSelectionTopBarColor(
-                playlistColor = playlistChromeColor,
-                collapseProgress = playlistChromeCollapseProgress
-            )
-            val playlistSelectionTopBarContentColor = resolvePlaylistSelectionTopBarContentColor(
-                playlistColor = playlistChromeColor,
-                collapsedContentColor = playlistModernCollapsedTopBarContentColor(),
-                collapseProgress = playlistChromeCollapseProgress
             )
             val dockedSearchGlassColor = playlistModernDockedSearchGlassColor(
                 playlistColor = playlistChromeColor
@@ -248,7 +222,7 @@ internal fun PlaylistModernDetailFrame(
                 searchFieldComposed,
                 searchFieldFocusInHeader
             ) {
-                if (!searchFieldComposed) return@LaunchedEffect
+                if (!searchFieldComposed || search.holdFocus) return@LaunchedEffect
                 val shouldAutoFocus = shouldRequestPlaylistSearchFocus(
                     showSearch,
                     selectionMode,
@@ -281,7 +255,7 @@ internal fun PlaylistModernDetailFrame(
                                     header.title,
                                     // 标题已在头部大字展示, 顶栏只在头部滚走后淡入, 避免同屏出现两遍
                                     modifier = Modifier.graphicsLayer {
-                                        alpha = if (twoPane) 0f else playlistChromeVisualProgress
+                                        alpha = if (twoPane) 0f else collapse.visualProgress
                                     },
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -311,19 +285,14 @@ internal fun PlaylistModernDetailFrame(
                                     )
                                 }
 
-                                normalActions(playlistTopBarContentColor)
+                                normalActions(collapse.topBarContentColor)
+                                ModSubjectActions(header.subject)
                             },
                             modifier = Modifier.scrollToTopOnTitleBarTap {
                                 listState.scrollToTopForReselect()
                             },
                             windowInsets = WindowInsets.statusBars,
-                            colors = TopAppBarDefaults.topAppBarColors(
-                                containerColor = playlistTopBarColor,
-                                scrolledContainerColor = playlistTopBarColor,
-                                titleContentColor = playlistTopBarContentColor,
-                                navigationIconContentColor = playlistTopBarContentColor,
-                                actionIconContentColor = playlistTopBarContentColor
-                            )
+                            colors = playlistDetailTopBarColors(collapse.topBarColor, collapse.topBarContentColor)
                         )
                     } else {
                         TopAppBar(
@@ -352,13 +321,7 @@ internal fun PlaylistModernDetailFrame(
                                 selectionActions()
                             },
                             windowInsets = WindowInsets.statusBars,
-                            colors = TopAppBarDefaults.topAppBarColors(
-                                containerColor = playlistSelectionTopBarColor,
-                                scrolledContainerColor = playlistSelectionTopBarColor,
-                                titleContentColor = playlistSelectionTopBarContentColor,
-                                navigationIconContentColor = playlistSelectionTopBarContentColor,
-                                actionIconContentColor = playlistSelectionTopBarContentColor
-                            )
+                            colors = playlistDetailTopBarColors(collapse.selectionTopBarColor, collapse.selectionTopBarContentColor)
                         )
                     }
                 }
@@ -369,7 +332,7 @@ internal fun PlaylistModernDetailFrame(
                         .padding(padding)
                         .fillMaxSize()
                 ) {
-                    beforeList(playlistTopBarColor)
+                    PlaylistChromeSlot(collapse, beforeList)
                     if (searchSlotVisible) {
                         PlaylistModernVisualColorsProvider(
                             coverUrl = headerCover,
@@ -452,7 +415,7 @@ internal fun PlaylistModernDetailFrame(
                                 val actionsBlock: @Composable () -> Unit = {
                                     PlaylistModernActionSheet(
                                         coverUrl = headerCover,
-                                        offlineMode = offlineMode,
+                                        offlineMode = offlineMode, subject = header.subject,
                                         hasCustomBackground = header.hasCustomBackground
                                     ) {
                                         playbackActions()
@@ -518,4 +481,13 @@ internal fun PlaylistModernDetailFrame(
             }
         }
     }
+}
+
+/** 顶栏颜色只在这个插槽内读取，折叠时下面的列表不必重组 */
+@Composable
+private fun ColumnScope.PlaylistChromeSlot(
+    collapse: PlaylistChromeCollapse,
+    content: @Composable ColumnScope.(Color) -> Unit
+) {
+    content(collapse.topBarColor)
 }

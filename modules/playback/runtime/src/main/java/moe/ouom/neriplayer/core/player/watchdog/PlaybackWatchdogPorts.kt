@@ -48,8 +48,9 @@ internal interface PlaybackStartupWatchdogPort : PlaybackWatchdogPort {
     fun usbAudioPathState(): UsbExclusiveAudioPathState
     fun currentMediaUrl(): String?
     fun requiresPcmAudioProcessing(): Boolean?
+    fun offloadedPlayback(): Boolean?
     fun isAudioOffloadStallFallbackActive(): Boolean
-    fun activateAudioOffloadStallFallback()
+    fun activateAudioOffloadStallFallback(confirmed: Boolean)
     fun updateAudioOffloadPreferences(reason: String)
     fun recoverUsbExclusivePlaybackIfUnhealthy(reason: String, forceRecovery: Boolean): Boolean
     fun advanceAfterPlaybackFailure(source: String)
@@ -62,7 +63,7 @@ internal interface PlaybackRuntimeWatchdogPort : PlaybackWatchdogPort {
     fun isPendingPauseActive(): Boolean
     fun applyAudioFocusPolicyOnMainThread()
     fun releaseTransitionWakeLock(requestToken: Long, reason: String)
-    fun holdPlaybackForNetworkIfOffline(reason: String): Boolean
+    fun holdPlaybackIfSourceLost(reason: String): Boolean
     fun postPlaybackFailedError(errorCode: String)
 
     /** 强制落盘、不淡出、清空输出的安全暂停 */

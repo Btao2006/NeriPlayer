@@ -2,10 +2,12 @@ package moe.ouom.neriplayer.ui.screen.playlist
 
 import moe.ouom.neriplayer.data.local.playlist.system.FavoritesPlaylist
 import moe.ouom.neriplayer.data.model.SongItem
+import moe.ouom.neriplayer.ui.playback.SongIdentityLookup
 import moe.ouom.neriplayer.data.model.music.MusicPlatform
 import moe.ouom.neriplayer.data.model.server.ServerSongRef
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -20,8 +22,8 @@ class FavoriteSongLookupTest {
         assertTrue(FavoriteSongLookup(listOf(local)).contains(local.copy(
             id = 101L, audioId = "101", mediaUri = "content://media/external/audio/media/101"
         )))
-        assertFalse(SongIdentityLookup(listOf(remote)).contains(local))
-        assertFalse(SongIdentityLookup(listOf(local)).contains(remote))
+        assertFalse(SongIdentityLookup.forSongs(listOf(remote)).contains(local))
+        assertFalse(SongIdentityLookup.forSongs(listOf(local)).contains(remote))
     }
 
     @Test
@@ -134,6 +136,23 @@ class FavoriteSongLookupTest {
             assertFalse(lookup.contains(localSong().copy(matchedSongId = "101")))
         }
         assertEquals(preparationReads, reads)
+    }
+
+    @Test
+    fun `pages share one index and follow every change of the favorites`() {
+        val songs = List(5) { remoteSong(it + 1L) }
+        val first = FavoriteSongLookup.shared(songs)
+        assertSame(first, FavoriteSongLookup.shared(ArrayList(songs)))
+
+        val added = FavoriteSongLookup.shared(listOf(remoteSong(9L)) + songs)
+        assertTrue(added.contains(remoteSong(9L)))
+        assertTrue(added.contains(remoteSong(5L)))
+
+        val removed = FavoriteSongLookup.shared(songs.drop(1))
+        assertFalse(removed.contains(remoteSong(1L)))
+        assertFalse(removed.contains(remoteSong(9L)))
+        assertTrue(removed.contains(remoteSong(2L)))
+        assertFalse(FavoriteSongLookup.shared(emptyList()).contains(remoteSong(2L)))
     }
 
     private fun mixedPlatformSongs(): List<SongItem> {

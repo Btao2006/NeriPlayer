@@ -10,6 +10,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import moe.ouom.neriplayer.data.history.PlayHistoryRepository
+import moe.ouom.neriplayer.data.heartbeat.DislikedSongRepository
+import moe.ouom.neriplayer.data.heartbeat.HeartbeatDislikeSyncSnapshot
 import moe.ouom.neriplayer.data.local.playlist.LocalPlaylistRepository
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.model.bilibili.skip.BiliVideoSkipRule
@@ -39,6 +41,7 @@ import moe.ouom.neriplayer.data.sync.runtime.SyncLocalDataApplier
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
+import moe.ouom.neriplayer.data.stats.insight.TrackMatches
 import org.mockito.ArgumentMatchers.*
 import org.mockito.Mockito.*
 
@@ -48,6 +51,8 @@ class SyncLocalHostTest {
     private val snapshotReaderMatcherFallback: () -> SyncData = { SyncData() }
     private fun anyPlaybackStore(): FileSyncPlaybackDatasetStore =
         any(FileSyncPlaybackDatasetStore::class.java) ?: playbackStoreMatcherFallback
+    private fun sameSource(source: SyncPlaybackSource): SyncPlaybackSource = same(source) ?: source
+    private fun anyMatches(): TrackMatches = any(TrackMatches::class.java) ?: TrackMatches.None
     private fun anySnapshotReader(): () -> SyncData = any<() -> SyncData>() ?: snapshotReaderMatcherFallback
     @After fun clearMapper() { CoverUrlMapper.installForTest(null); fixtures.forEach { it.directory.deleteRecursively() } }
 
@@ -323,6 +328,53 @@ class SyncLocalHostTest {
 
         verify(fixture.stats, times(2)).checkCapturedRevision(17L)
         verify(fixture.stats, never()).applySyncSnapshot(any(SyncPlaybackSource::class.java) ?: source, anyLong(), anyLong())
+        verify(fixture.stats, never()).learnMoods(sameSource(source), anyMatches())
+
+        `when`(fixture.stats.checkCapturedRevision(17L)).thenReturn(true)
+        val offering = SyncDataset(SyncData(), source, 17L, playbackMatchesCaptured = true, playbackOffersMoods = true)
+        assertTrue(fixture.store.apply(offering, false, 7L))
+        verify(fixture.stats).learnMoods(sameSource(source), anyMatches())
+    }
+
+    @Test
+    fun `a snapshot is out of date once the statistics move past its revision`() = runTest {
+        val fixture = Fixture()
+        fixture.configureReady()
+        fixture.configureSealedPlaybackCapture()
+        `when`(fixture.stats.checkCapturedRevision(3L)).thenReturn(true, false)
+
+        fixture.store.snapshot().use { dataset ->
+            assertTrue(fixture.store.isPlaybackCurrent(dataset))
+            assertFalse(fixture.store.isPlaybackCurrent(dataset))
+            assertFalse(fixture.store.isPlaybackCurrent(SyncDataset(dataset.data, dataset.playback, null)))
+        }
+
+        verify(fixture.stats, times(2)).checkCapturedRevision(3L)
+    }
+
+    @Test
+    fun `dislike DTOs survive snapshot and apply with display fields and tombstones`() = runTest {
+        val fixture = Fixture()
+        fixture.configureReady()
+        fixture.configureSealedPlaybackCapture()
+        val entries = listOf(SyncDislikeEntry(key = "netease:1", title = "Title", subtitle = "Artist"))
+        val deletions = listOf(SyncDislikeDeletion(key = "netease:2", deletedAt = 25L))
+        val version = 7L
+        `when`(fixture.dislikes.syncSnapshot()).thenReturn(HeartbeatDislikeSyncSnapshot(entries, deletions))
+        `when`(fixture.storage.setDeletionStateIfMutationVersion(version, emptyList(), emptyList())).thenReturn(true)
+        `when`(fixture.playlist.applySyncedPlaylistsIfUnchanged(emptyList(), version)).thenReturn(true)
+        `when`(fixture.favorites.replaceFavoritesFromSyncIfUnchanged(emptyList(), version)).thenReturn(true)
+        `when`(fixture.skip.replaceFromSyncIfUnchanged(emptyList(), version)).thenReturn(true)
+        `when`(fixture.stats.checkCapturedRevision(3L)).thenReturn(true)
+
+        fixture.store.snapshot().use { dataset ->
+            assertEquals(entries, dataset.data.dislikeEntries)
+            assertEquals(deletions, dataset.data.dislikeDeletions)
+            val merged = SyncDataset(dataset.data, dataset.playback, dataset.capturedPlaybackRevision, playbackMatchesCaptured = true)
+            assertTrue(fixture.store.apply(merged, false, version))
+        }
+
+        verify(fixture.dislikes).applySyncedEntries(entries, deletions)
     }
 
     @Test
@@ -447,6 +499,7 @@ class SyncLocalHostTest {
         val usage = mock(PlaylistUsageRepository::class.java)
         val localStats = mock(LocalPlaylistPlaybackStatsRepository::class.java)
         val skip = mock(BiliVideoSkipRepository::class.java)
+        val dislikes = mock(DislikedSongRepository::class.java)
         val playlists = MutableStateFlow<List<LocalPlaylist>>(emptyList())
         val history = MutableStateFlow<List<PlayedEntry>>(emptyList())
         init {
@@ -463,6 +516,7 @@ class SyncLocalHostTest {
             `when`(playHistory.syncSnapshot()).thenAnswer { history.value }
             `when`(playlist.playlists).thenReturn(playlists)
             `when`(playHistory.historyFlow).thenReturn(history)
+            `when`(playHistory.historyWithLatestPosition()).thenAnswer { history.value }
             `when`(storage.getOrCreateDeviceId()).thenReturn("device")
             `when`(storage.getDeletedPlaylistTimestamps()).thenReturn(emptyMap())
             `when`(storage.getRecentPlayDeletions()).thenReturn(emptyList())
@@ -477,7 +531,12 @@ class SyncLocalHostTest {
             `when`(localStats.syncSnapshot()).thenReturn(LocalPlaylistPlaybackSyncSnapshot(emptyList(), emptyList()))
             `when`(skip.snapshot()).thenReturn(emptyList())
         }
-        val store by lazy { AndroidSyncLocalDataStore(context, storage, playlist, favorites, playHistory, stats, usage, localStats, skip) { context } }
+        val store by lazy {
+            AndroidSyncLocalDataStore(
+                context, storage, playlist, favorites, playHistory, stats, usage, localStats, skip,
+                dislikes,
+            ) { context }
+        }
         suspend fun configureReady() {
             doAnswer { invocation -> invocation.getArgument<() -> SyncData>(0).invoke() }
                 .`when`(playlist).withCommittedSyncSnapshot(anySnapshotReader())

@@ -5,7 +5,7 @@ import android.content.res.Resources
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.CoroutineScope
@@ -29,10 +29,14 @@ import moe.ouom.neriplayer.ui.screen.host.ExploreHostScreen
 import moe.ouom.neriplayer.ui.screen.host.HomeHostRuntimeState
 import moe.ouom.neriplayer.ui.screen.host.HomeHostScreen
 import moe.ouom.neriplayer.ui.screen.host.LibraryHostScreen
+import moe.ouom.neriplayer.ui.screen.playlist.importer.LocalOpenPlaylistImport
+import moe.ouom.neriplayer.ui.screen.tab.library.lyrics.LocalPlayLyricHits
 import moe.ouom.neriplayer.ui.screen.tab.settings.page.SettingsPage
 import moe.ouom.neriplayer.ui.settings.route.AppSettingsHostEnvironment
 import moe.ouom.neriplayer.ui.settings.route.AppSettingsRoute
 import moe.ouom.neriplayer.ui.settings.route.isAppSettingsVisible
+import moe.ouom.neriplayer.ui.navigation.SettingsShortcut
+import moe.ouom.neriplayer.ui.navigation.settingsShortcutReturnRoute
 import moe.ouom.neriplayer.R as AppR
 
 /** 主标签页各自的页面入口；页面层按路由保留，这里只负责把主界面的能力接到各页面 */
@@ -50,7 +54,7 @@ internal fun AppMainTabRoute(
     navController: NavHostController,
     navigationSceneRenderer: AppNavigationSceneRenderer,
     homeHostRuntimeState: HomeHostRuntimeState,
-    homeSettingsPage: MutableState<SettingsPage?>,
+    settingsShortcut: SettingsShortcut,
     currentDefaultStartDestination: String,
     showHomeTab: Boolean,
     offlineMode: Boolean,
@@ -68,7 +72,7 @@ internal fun AppMainTabRoute(
     val homeContent: @Composable () -> Unit = {
         HomeHostScreen(
             onOpenHomeSettings = { page ->
-                homeSettingsPage.value = page
+                settingsShortcut.open(page, Destinations.Home.route)
                 navigateToMainTab(Destinations.Settings.route)
             },
             onYouTubeCreatorClick = detail::navigateToYouTubeMusicCreator,
@@ -79,7 +83,7 @@ internal fun AppMainTabRoute(
             showBilibiliCard = prefs.showHomeBilibiliCard,
             homeUsageEntries = home.usageSnapshot.entries,
             homeUsageLoaded = home.usageSnapshot.isLoaded,
-            offlineMode = offlineMode,
+            offlineMode = home.homeOffline(offlineMode),
             runtimeState = homeHostRuntimeState,
             reselectRequests = mainTabReselectDispatcher.requestsFor(Destinations.Home.route),
             onSongClick = playback::playSongsAndOpenNowPlaying,
@@ -98,10 +102,14 @@ internal fun AppMainTabRoute(
     }
     val exploreContent: @Composable () -> Unit = {
         ExploreHostScreen(
+            onOpenAccounts = {
+                settingsShortcut.open(SettingsPage.Accounts, Destinations.Explore.route)
+                navigateToMainTab(Destinations.Settings.route)
+            },
             onOpenYouTubePlaylist = detail::navigateToYouTubeMusicPlaylist,
             onOpenYouTubeCreator = detail::navigateToYouTubeMusicCreator,
             onBiliUploaderClick = detail::navigateToBiliUploader,
-            offlineMode = offlineMode,
+            offlineMode = home.exploreOffline(offlineMode),
             onSongClick = playback::playSongsAndOpenNowPlaying,
             onSongClickWithSourceRoute = playback::playSongsAndOpenNowPlaying,
             neteasePlaylistSourceRoute = ::neteasePlaylistSourceRoute,
@@ -118,28 +126,33 @@ internal fun AppMainTabRoute(
         )
     }
     val libraryContent: @Composable () -> Unit = {
-        LibraryHostScreen(
-            onSongClick = playback::playSongsAndOpenNowPlaying,
-            onSongClickWithSourceRoute = playback::playSongsAndOpenNowPlaying,
-            onPlayBiliAudioWithSourceRoute = playback::playBiliAudioAndOpenNowPlayingWithSource,
-            onPlayBiliPartsWithSourceRoute = playback::playBiliPartsAndOpenNowPlayingWithSource,
-            neteasePlaylistSourceRoute = ::neteasePlaylistSourceRoute,
-            neteaseAlbumSourceRoute = ::neteaseAlbumSourceRoute,
-            biliPlaylistSourceRoute = ::biliPlaylistSourceRoute,
-            localPlaylistSourceRoute = ::localPlaylistSourceRoute,
-            onOpenRecent = {
-                navController.navigate(Destinations.Recent.route)
-            },
-            onOpenStats = {
-                navController.navigate(Destinations.PlaybackStats.route)
-            },
-            reselectRequests = mainTabReselectDispatcher.requestsFor(Destinations.Library.route),
-            offlineMode = offlineMode,
-            coherentFeedbackEnabled = coherentFeedbackEnabled,
-            renderScene = { sceneMotion, sceneDepth, sceneContent ->
-                navigationSceneRenderer.RenderMainTabNavigationScene(sceneMotion, sceneDepth, sceneContent)
-            }
-        )
+        CompositionLocalProvider(
+            LocalOpenPlaylistImport provides { navController.navigate(Destinations.PlaylistImport.route) },
+            LocalPlayLyricHits provides playback::playSongsAndOpenNowPlaying
+        ) {
+            LibraryHostScreen(
+                onSongClick = playback::playSongsAndOpenNowPlaying,
+                onSongClickWithSourceRoute = playback::playSongsAndOpenNowPlaying,
+                onPlayBiliAudioWithSourceRoute = playback::playBiliAudioAndOpenNowPlayingWithSource,
+                onPlayBiliPartsWithSourceRoute = playback::playBiliPartsAndOpenNowPlayingWithSource,
+                neteasePlaylistSourceRoute = ::neteasePlaylistSourceRoute,
+                neteaseAlbumSourceRoute = ::neteaseAlbumSourceRoute,
+                biliPlaylistSourceRoute = ::biliPlaylistSourceRoute,
+                localPlaylistSourceRoute = ::localPlaylistSourceRoute,
+                onOpenRecent = {
+                    navController.navigate(Destinations.Recent.route)
+                },
+                onOpenStats = {
+                    navController.navigate(Destinations.PlaybackStats.route)
+                },
+                reselectRequests = mainTabReselectDispatcher.requestsFor(Destinations.Library.route),
+                offlineMode = offlineMode,
+                coherentFeedbackEnabled = coherentFeedbackEnabled,
+                renderScene = { sceneMotion, sceneDepth, sceneContent ->
+                    navigationSceneRenderer.RenderMainTabNavigationScene(sceneMotion, sceneDepth, sceneContent)
+                }
+            )
+        }
     }
     val settingsContent: @Composable () -> Unit = {
         AppSettingsRoute(
@@ -158,10 +171,10 @@ internal fun AppMainTabRoute(
                 onBeforeLanguageRestart = sceneTheme.themeReveal::clear,
                 onLanguageChanged = onLanguageChanged,
                 coherentFeedbackEnabled = coherentFeedbackEnabled,
-                requestedPage = homeSettingsPage.value,
-                onPageRequestConsumed = { homeSettingsPage.value = null },
-                onReturnFromHomeShortcut = { navigateToMainTab(if (showHomeTab) Destinations.Home.route else Destinations.Explore.route) },
-                settingsVisible = isAppSettingsVisible(mainTabs.selectedRoute, nowPlaying.show)
+                requestedPage = settingsShortcut.page,
+                onPageRequestConsumed = settingsShortcut::consume,
+                onReturnFromShortcut = { navigateToMainTab(settingsShortcutReturnRoute(settingsShortcut.origin, showHomeTab)) },
+                settingsVisible = { isAppSettingsVisible(mainTabs.selectedRoute, nowPlaying.show) }
             ),
             onBackgroundImageAlphaPreview = onBackgroundImageAlphaPreview,
             snackbarHostState = snackbarHostState,

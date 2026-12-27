@@ -60,6 +60,41 @@ class LyricCreditFilterTest {
     }
 
     @Test
+    fun `engineering credits are removed from the block and from the words`() {
+        val lrc = """
+            [00:00.00]作词：方文山
+            [00:01.00]录音工程：杨瑞代（Alfa Studio）
+            [00:02.00]混音工程：杨大纬（杨大纬录音工作室）
+            [00:10.00]第一句
+            [03:00.00]錄音工程：某某
+        """.trimIndent()
+        val yrc = """
+            [0,1000](0,500,0)录音工程(500,500,0)：杨瑞代
+            [1000,1000](1000,500,0)混音工程(1500,500,0)：杨大纬
+            [10000,1000](10000,500,0)第一(10500,500,0)句
+        """.trimIndent()
+
+        assertEquals(listOf("第一句"), parseNeteaseLyricsAuto(lrc).map { it.text })
+        assertEquals(listOf("第一句"), parseNeteaseLyricsAuto(yrc).map { it.text })
+    }
+
+    @Test
+    fun `a new name for a role is removed when it touches known credits`() {
+        val lyrics = listOf(
+            entry("作词：某某", 0L), entry("电吉他：某某", 1_000L), entry("和声设计：某某", 2_000L),
+            entry("正文", 10_000L),
+            entry("人声监修：某某", 200_000L), entry("编曲：某某", 201_000L)
+        )
+        assertEquals(listOf("正文"), lyrics.withoutLyricCredits().map { it.text })
+
+        // 旁边没有已知的制作信息时，可能就是一句歌词
+        val sung = listOf(entry("音乐响起：我们跳舞", 0L), entry("第二句", 1_000L), entry("吉他轻弹：晚安", 2_000L))
+        assertSame(sung, sung.withoutLyricCredits())
+        val afterCredits = listOf(entry("作词：某某", 0L), entry("他说：你好吗", 10_000L), entry("再见", 12_000L))
+        assertEquals(listOf("他说：你好吗", "再见"), afterCredits.withoutLyricCredits().map { it.text })
+    }
+
+    @Test
     fun `duet part markers after the credit block are kept`() {
         val lyrics = listOf(
             entry("作词：某某", 0L),
@@ -168,7 +203,7 @@ class LyricCreditFilterTest {
         assertEquals(LyricCreditLineKind.CREDIT, classifyLyricCreditLine("（作词：某某）"))
         assertEquals(LyricCreditLineKind.CREDIT, classifyLyricCreditLine("Mixed by Someone"))
         assertEquals(LyricCreditLineKind.WEAK_CREDIT, classifyLyricCreditLine("Written by the stars"))
-        assertEquals(LyricCreditLineKind.WEAK_CREDIT, classifyLyricCreditLine("人声监修：某某"))
+        assertEquals(LyricCreditLineKind.LIKELY_CREDIT, classifyLyricCreditLine("人声监修：某某"))
         assertEquals(LyricCreditLineKind.LYRIC, classifyLyricCreditLine("Stand by me"))
         assertEquals(LyricCreditLineKind.LYRIC, classifyLyricCreditLine("男：我爱你"))
         assertEquals(LyricCreditLineKind.LYRIC, classifyLyricCreditLine("作词："))
@@ -303,6 +338,20 @@ class LyricCreditFilterTest {
         val lyrics = listOf(entry("纯音乐，请欣赏", 0L))
 
         assertSame(lyrics, lyrics.withoutLyricCredits())
+    }
+
+    @Test
+    fun `titles, credits and notices alone leave nothing to sing`() {
+        fun sung(vararg texts: String) = texts.mapIndexed { index, text -> entry(text, index * 1_000L) }.hasSungLines()
+
+        assertFalse(sung())
+        assertFalse(sung("纯音乐，请欣赏"))
+        assertFalse(sung("作曲 : AniFace", "", "此歌曲为没有填词的纯音乐，请您欣赏"))
+        assertFalse(sung("海边 - 某某", "作曲：某某", "电吉他：某某", "编曲：某某"))
+        assertTrue(sung("作词 : 井迪", "我们啊 爱得沉重"))
+        assertTrue(sung("hello goodbye"))
+        // 整首都是角色对白时，制作名单不会写到这么后面
+        assertTrue(listOf(entry("作词：某某", 0L), entry("他说：你好吗", 30_000L), entry("她说：还不错", 75_000L)).hasSungLines())
     }
 
     @Test

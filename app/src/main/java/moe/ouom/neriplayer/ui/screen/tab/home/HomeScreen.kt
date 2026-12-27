@@ -23,13 +23,8 @@ package moe.ouom.neriplayer.ui.screen.tab.home
  * Created: 2025/8/8
  */
 
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.Spring
-import moe.ouom.neriplayer.ui.i18n.UiText
-import moe.ouom.neriplayer.ui.i18n.asString
-import moe.ouom.neriplayer.ui.theme.NeriDesign
-import moe.ouom.neriplayer.ui.screen.playlist.FavoriteSongLookup
 import android.app.Application
+import androidx.compose.animation.core.Spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,22 +34,23 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.Bolt
-import androidx.compose.material.icons.outlined.Radar
-import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Language
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.outlined.Radar
+import androidx.compose.material.icons.outlined.Star
+import moe.ouom.neriplayer.ui.component.control.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -68,15 +64,13 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalConfiguration
@@ -91,44 +85,55 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.ouom.neriplayer.common.R as CoreCommonR
-import moe.ouom.neriplayer.core.di.AppContainer
+import moe.ouom.neriplayer.core.di.downloadedLibrarySongsOrEmpty
 import moe.ouom.neriplayer.core.download.GlobalDownloadManager
-import moe.ouom.neriplayer.data.playlist.favorite.FavoritePlaylistRepository
 import moe.ouom.neriplayer.data.local.playlist.LocalPlaylistRepository
+import moe.ouom.neriplayer.data.local.playlist.system.FavoritesPlaylist
+import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.model.bilibili.music.BiliMusicRankType
 import moe.ouom.neriplayer.data.model.playlist.LocalPlaylist
-import moe.ouom.neriplayer.data.playlist.usage.PlaylistUsageRepository
-import moe.ouom.neriplayer.data.local.playlist.system.FavoritesPlaylist
-import moe.ouom.neriplayer.data.model.stats.UsageEntry
 import moe.ouom.neriplayer.data.model.settings.home.HomeMajorSectionIds
-import moe.ouom.neriplayer.data.playlist.usage.buildLocalPlaylistUsageLookup
-import moe.ouom.neriplayer.data.playlist.usage.resolveLocalPlaylistUsageId
+import moe.ouom.neriplayer.data.model.settings.home.InternationalHomeSectionIds
+import moe.ouom.neriplayer.data.model.stats.UsageEntry
+import moe.ouom.neriplayer.data.model.youtube.music.YouTubeMusicCreatorSummary
+import moe.ouom.neriplayer.data.model.youtube.music.YouTubeMusicHomeItem
+import moe.ouom.neriplayer.data.playlist.favorite.FavoritePlaylistRepository
+import moe.ouom.neriplayer.mod.page.ModBars
+import moe.ouom.neriplayer.platform.youtube.api.parser.YouTubeMusicParser
 import moe.ouom.neriplayer.platform.youtube.api.transport.buildYouTubeMusicMediaUri
-import moe.ouom.neriplayer.ui.util.shouldAllowCollapsingTopAppBar
+import moe.ouom.neriplayer.ui.screen.podcast.addHomePodcastBlock
+import moe.ouom.neriplayer.ui.theme.NeriMotion.spring
 import moe.ouom.neriplayer.platform.youtube.api.transport.stableYouTubeMusicId
+import moe.ouom.neriplayer.ui.feedback.NeriOverlaySnackbarHost
+import moe.ouom.neriplayer.ui.feedback.showNeriSnackbar
+import moe.ouom.neriplayer.ui.haptic.HapticIconButton
+import moe.ouom.neriplayer.ui.i18n.UiText
+import moe.ouom.neriplayer.ui.i18n.asString
 import moe.ouom.neriplayer.ui.navigation.LocalMiniPlayerHeight
 import moe.ouom.neriplayer.ui.navigation.scrollMainTabToTop
 import moe.ouom.neriplayer.ui.navigation.scrollToTopForReselect
 import moe.ouom.neriplayer.ui.navigation.scrollToTopOnTitleBarTap
+import moe.ouom.neriplayer.ui.screen.mod.list.rememberModHome
+import moe.ouom.neriplayer.ui.screen.mod.page.ModBarButtons
+import moe.ouom.neriplayer.ui.screen.mod.place.ModCardPlaces
+import moe.ouom.neriplayer.ui.screen.mod.place.homeGridTop
+import moe.ouom.neriplayer.ui.screen.mod.place.homeModCards
+import moe.ouom.neriplayer.ui.screen.mod.place.rememberHasModCards
+import moe.ouom.neriplayer.ui.screen.playlist.FavoriteSongLookup
+import moe.ouom.neriplayer.ui.theme.NeriDesign
+import moe.ouom.neriplayer.ui.util.currentWindowWidthDp
+import moe.ouom.neriplayer.ui.util.shouldAllowCollapsingTopAppBar
 import moe.ouom.neriplayer.ui.viewmodel.playlist.BiliVideoItem
-import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.ui.viewmodel.tab.HomeNeteasePlaylistSectionState
 import moe.ouom.neriplayer.ui.viewmodel.tab.HomeNeteaseSongSectionState
 import moe.ouom.neriplayer.ui.viewmodel.tab.HomeSectionState
 import moe.ouom.neriplayer.ui.viewmodel.tab.HomeViewModel
-import moe.ouom.neriplayer.ui.viewmodel.tab.NeteaseHomeSongSource
 import moe.ouom.neriplayer.ui.viewmodel.tab.NeteaseHomePlaylistSource
+import moe.ouom.neriplayer.ui.viewmodel.tab.NeteaseHomeSongSource
 import moe.ouom.neriplayer.ui.viewmodel.tab.PlaylistSummary
 import moe.ouom.neriplayer.ui.viewmodel.tab.YouTubeMusicPlaylist
-import moe.ouom.neriplayer.ui.util.currentWindowWidthDp
 import moe.ouom.neriplayer.util.platform.PHONE_SMALLEST_SCREEN_WIDTH_DP
-import moe.ouom.neriplayer.ui.feedback.NeriOverlaySnackbarHost
-import moe.ouom.neriplayer.ui.feedback.showNeriSnackbar
-import moe.ouom.neriplayer.data.model.settings.home.InternationalHomeSectionIds
-import moe.ouom.neriplayer.data.model.youtube.music.YouTubeMusicHomeItem
-import moe.ouom.neriplayer.platform.youtube.api.parser.YouTubeMusicParser
-import moe.ouom.neriplayer.ui.haptic.HapticIconButton
-import moe.ouom.neriplayer.data.model.youtube.music.YouTubeMusicCreatorSummary
+import moe.ouom.neriplayer.ui.util.rememberStorageSafeScope
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -160,7 +165,8 @@ fun HomeScreen(
     /** 点击网易云歌单小模块标题，进入该分类的更多歌单页。 */
     onNeteasePlaylistSectionMore: (NeteaseHomePlaylistSource) -> Unit = {},
     onOpenLanguageSettings: () -> Unit = {},
-    onOpenGeneralSettings: () -> Unit = {}
+    onOpenGeneralSettings: () -> Unit = {},
+    onOpenAccounts: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext }
@@ -172,7 +178,7 @@ fun HomeScreen(
             }
         }
     )
-    val ui by vm.uiState.collectAsStateWithLifecycle()
+    val ui = rememberModHome(vm.uiState.collectAsStateWithLifecycle().value)
     var localPlaylistRepo by remember { mutableStateOf<LocalPlaylistRepository?>(null) }
     var localPlaylists by remember {
         mutableStateOf<List<LocalPlaylist>>(
@@ -198,91 +204,27 @@ fun HomeScreen(
     }
     val favoriteRepo = remember(context) { FavoritePlaylistRepository.getInstance(context) }
     val favorites by favoriteRepo.favorites.collectAsStateWithLifecycle()
-    val downloadedSongs by GlobalDownloadManager.downloadedSongs.collectAsStateWithLifecycle()
-    val downloadedPlaybackCoverCandidates = remember(downloadedSongs) {
-        homeLocalFilesCoverCandidates(downloadedSongs)
-    }
+    val downloadedSongs by downloadedLibrarySongsOrEmpty().collectAsStateWithLifecycle()
+    val downloadedPlaybackCoverCandidates = remember(downloadedSongs) { homeLocalFilesCoverCandidates(downloadedSongs) }
     val downloadPresenceVersion by GlobalDownloadManager.downloadPresenceVersion.collectAsStateWithLifecycle()
     val favoriteKeys = remember(favorites) {
         favorites.mapTo(mutableSetOf()) { "${it.source}:${it.id}" }
     }
     val favoriteSongLookup = remember(localPlaylistSnapshotVersion, context) {
-        FavoriteSongLookup(
+        FavoriteSongLookup.shared(
             localPlaylists
                 .firstOrNull { FavoritesPlaylist.isSystemPlaylist(it, context) }
                 ?.songs
                 .orEmpty()
         )
     }
-    val localPlaylistCoverFallbackIds = remember(usageEntries, appContext) {
-        usageEntries.asSequence()
-            .take(HomeContinueEntryLimit)
-            .filter { entry ->
-                entry.source == PlaylistUsageRepository.SOURCE_LOCAL &&
-                    shouldValidateHomeContinueCoverReference(entry.picUrl)
-            }
-            .mapTo(linkedSetOf()) { entry -> resolveLocalPlaylistUsageId(entry, appContext) }
-    }
-    val localPlaylistUsageLookup by produceState(
-        initialValue = emptyMap(),
-        key1 = localPlaylistSnapshotVersion,
-        key2 = localPlaylistCoverFallbackIds,
-        key3 = appContext
-    ) {
-        value = if (localPlaylistCoverFallbackIds.isEmpty()) {
-            emptyMap()
-        } else {
-            withContext(Dispatchers.Default) {
-                buildLocalPlaylistUsageLookup(
-                    playlists = localPlaylists,
-                    context = appContext,
-                    requestedPlaylistIds = localPlaylistCoverFallbackIds,
-                    maxSongsPerPlaylist = HomeLocalPlaylistCoverCandidateLimit
-                )
-            }
-        }
+    val localPlaylistUsageLookup by rememberLocalPlaylistUsageLookup(usageEntries, localPlaylists, localPlaylistSnapshotVersion)
+
+    if (localPlaylistsReady) {
+        SyncLocalUsageCards(usageEntries, localPlaylists, localPlaylistSnapshotVersion, downloadedSongs, downloadedPlaybackCoverCandidates)
     }
 
-    val hasLocalPlaylistUsage = usageEntries.any { entry ->
-        entry.source == PlaylistUsageRepository.SOURCE_LOCAL
-    }
-    val hasLocalArtistUsage = usageEntries.any { entry ->
-        entry.source == PlaylistUsageRepository.SOURCE_LOCAL_ARTIST
-    }
-    LaunchedEffect(
-        hasLocalPlaylistUsage,
-        hasLocalArtistUsage,
-        localPlaylistsReady,
-        localPlaylistSnapshotVersion,
-        downloadedPlaybackCoverCandidates
-    ) {
-        if ((hasLocalPlaylistUsage || hasLocalArtistUsage) && localPlaylistsReady) {
-            withContext(Dispatchers.Default) {
-                if (hasLocalPlaylistUsage) {
-                    AppContainer.playlistUsageRepo.syncLocalEntries(
-                        playlists = localPlaylists,
-                        localFilesCoverCandidates = downloadedPlaybackCoverCandidates,
-                        resolveLocalMetadataFallback = false
-                    )
-                }
-                if (hasLocalArtistUsage) {
-                    AppContainer.playlistUsageRepo.syncLocalArtistEntries(
-                        playlists = localPlaylists,
-                        resolveLocalMetadataFallback = false
-                    )
-                }
-            }
-        }
-    }
-
-    val titleOptions = listOf(
-        stringResource(CoreCommonR.string.app_name),
-        stringResource(CoreCommonR.string.home_title_brand_loud),
-        stringResource(CoreCommonR.string.home_title_brand_wave),
-        stringResource(CoreCommonR.string.home_title_brand_call)
-    ).distinct()
-    val titleSeed = rememberSaveable { (0..Int.MAX_VALUE).random() }
-    val appBarTitle = titleOptions[titleSeed % titleOptions.size]
+    val appBarTitle = rememberHomeTitle()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(
         state = topAppBarState,
         // 松手吸附到完全展开或完全收起, 半折叠时大标题会被裁成一道残影; 临界阻尼不回弹
@@ -306,16 +248,15 @@ fun HomeScreen(
     val feed = remember(shelves, homeKind, internationalLayout.hiddenFeedKinds) {
         InternationalHomeFeed(shelves, internationalLayout, homeKind)
     }
-    val scope = rememberCoroutineScope()
+    val scope = rememberStorageSafeScope()
     val showContinue = shouldShowHomeContinueSection(
         showContinueCard = if (isInternational) InternationalHomeSectionIds.CONTINUE in internationalLayout.visibleSections else showContinueCard,
         usageLoaded = usageLoaded,
         hasUsage = usageEntries.isNotEmpty()
     )
     val showBiliMusic = showBilibiliCard && ui.biliMusicHomeEnabled
-    val showNeteaseTrending = showTrendingCard
-    val showNeteaseRadar = showRadarCard
     val showOnlineFeeds = !offlineMode
+    val showPodcasts = showOnlineFeeds && ui.podcastSections.isNotEmpty()
     val windowWidthDp = currentWindowWidthDp()
     val isTabletLayout = isHomeTabletLayout(windowWidthDp)
     val isTabletDevice =
@@ -349,7 +290,7 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(offlineMode) { vm.setOfflineMode(offlineMode) }
+    HomeFeeds(vm, offlineMode)
 
     if (!ui.homeSourceReady) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -377,10 +318,27 @@ fun HomeScreen(
             previousHomeMode = isInternational
         }
     }
-    val majorOrder = ui.layout.majorOrder
-    val hasVisibleSections = if (isInternational) internationalLayout.visibleSections.isNotEmpty() else
-        showContinue || hasVisibleBiliMusicSections ||
-            (showOnlineFeeds && (showNeteaseTrending || showNeteaseRadar || showRecommendedCard))
+    val homeMods = rememberHomeMods(offlineMode)
+    val arrangement = LocalHomeArrangement.current
+    val majorOrder = if (isInternational) {
+        arrangement.follow(gridState, homeMods.order(internationalLayout.order, internationalLayout.visibleSections::contains))
+    } else arrangement.follow(gridState, homeMods.order(ui.layout.majorOrder)) { id ->
+        when (id) {
+            HomeMajorSectionIds.CONTINUE -> showContinue
+            HomeMajorSectionIds.BILIBILI -> hasVisibleBiliMusicSections
+            HomeMajorSectionIds.TRENDING -> showOnlineFeeds && showTrendingCard
+            HomeMajorSectionIds.RADAR -> showOnlineFeeds && showRadarCard
+            HomeMajorSectionIds.RECOMMENDED -> showOnlineFeeds && showRecommendedCard
+            HomeMajorSectionIds.PODCAST -> showPodcasts
+            else -> true
+        }
+    }
+    val hasModCards = rememberHasModCards(ModCardPlaces.HOME)
+    val hasVisibleSections = hasModCards || !homeMods.isEmpty || if (isInternational) internationalLayout.visibleSections.isNotEmpty() else
+        showContinue || hasVisibleBiliMusicSections || showPodcasts || (showOnlineFeeds && (showTrendingCard || showRadarCard || showRecommendedCard))
+
+    val nativeRefresh = !offlineMode && (!isInternational || (ui.youtubeHomeEnabled && internationalLayout.hasOnlineSections))
+    val refreshHome = homeMods.refreshAfter { if (nativeRefresh) if (isInternational) vm.refreshYtMusicHome() else vm.refreshNeteaseHome() }
 
     Box(Modifier.fillMaxSize()) {
         Column(
@@ -391,20 +349,15 @@ fun HomeScreen(
                 .nestedScroll(scrollBehavior.nestedScrollConnection)
         ) {
             val homeActions: @Composable RowScope.() -> Unit = {
+                ModBarButtons(ModBars.HOME)
                 if (isInternational) {
                     HapticIconButton(onClick = onOpenLanguageSettings) {
                         Icon(Icons.Outlined.Language, stringResource(CoreCommonR.string.settings_page_language))
                     }
                 }
                 HapticIconButton(
-                    enabled = !offlineMode && (!isInternational || (ui.youtubeHomeEnabled && internationalLayout.hasOnlineSections)),
-                    onClick = {
-                        if (isInternational) {
-                            vm.refreshYtMusicHome()
-                        } else {
-                            vm.refreshNeteaseHome()
-                        }
-                    }
+                    enabled = nativeRefresh || homeMods.active,
+                    onClick = refreshHome
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Refresh,
@@ -422,7 +375,8 @@ fun HomeScreen(
                 }
             )
 
-            Box(
+            HomeRefreshBox(
+                homeMods, refreshHome, atTop = { topAppBarState.collapsedFraction <= 0.01f },
                 modifier = Modifier
                     // 底部不留外边距，网格要延伸到手势条下方，末尾留白由 contentPadding 承担
                     .padding(start = pageHorizontalPadding, end = pageHorizontalPadding, top = 4.dp)
@@ -449,7 +403,7 @@ fun HomeScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    return@Box
+                    return@HomeRefreshBox
                 }
 
                 val miniPlayerHeight = LocalMiniPlayerHeight.current
@@ -464,8 +418,8 @@ fun HomeScreen(
                 val majorEnv = HomeMajorSectionEnv(
                     ui = ui,
                     showContinue = showContinue,
-                    showTrending = showNeteaseTrending,
-                    showRadar = showNeteaseRadar,
+                    showTrending = showTrendingCard,
+                    showRadar = showRadarCard,
                     showRecommended = showRecommendedCard,
                     showBiliMusic = showBiliMusic,
                     showOnlineFeeds = showOnlineFeeds,
@@ -488,6 +442,7 @@ fun HomeScreen(
                     radarPlaylistListState = radarPlaylistListState,
                     loadingText = homeLoadingText,
                     registerKey = ::registerGridItemKey,
+                    arrangement = arrangement,
                     onBiliMusicRankMore = { onBiliMusicRankMore(ui.biliMusicRank.type) },
                     onBiliMusicHotMore = onBiliMusicHotMore,
                     onBiliMusicRankPlay = onBiliMusicRankPlay,
@@ -496,36 +451,44 @@ fun HomeScreen(
                     onRetryBiliMusicRank = { vm.loadBiliMusicRank(force = true) },
                     onRetryBiliMusicHot = { vm.loadBiliMusicHot(force = true) },
                     onSongSectionMore = onNeteaseSongSectionMore,
-                    onPlaylistSectionMore = onNeteasePlaylistSectionMore
+                    onPlaylistSectionMore = onNeteasePlaylistSectionMore,
+                    mods = homeMods
                 )
 
+                val rowSpacing = if (cleanStyle && !isTabletLayout) 10.dp else gridSpacing
                 LazyVerticalGrid(
                     state = gridState,
                     columns = gridColumns,
                     contentPadding = PaddingValues(
                         start = gridContentPadding,
                         end = gridContentPadding,
-                        top = gridContentPadding,
+                        top = homeGridTop(gridContentPadding, rowSpacing, hasModCards),
                         bottom = gridContentPadding + miniPlayerHeight + 4.dp
                     ),
-                    verticalArrangement = Arrangement.spacedBy(if (cleanStyle && !isTabletLayout) 10.dp else gridSpacing),
+                    verticalArrangement = Arrangement.spacedBy(rowSpacing),
                     horizontalArrangement = Arrangement.spacedBy(gridSpacing),
                     modifier = Modifier.fillMaxSize()
                 ) {
+                    homeModCards(hasModCards, ::registerGridItemKey, offlineMode)
                     if (isInternational) {
                         addInternationalHome(
                             env = majorEnv, shelves = shelves, recommendations = feed,
-                            onSelectKind = { homeKind = it }, onRetry = vm::refreshYtMusicHome,
-                            onRetryContinuation = vm::retryYouTubeHomeContinuation,
-                            onEnableYouTube = onOpenGeneralSettings
+                            onSelectKind = { homeKind = it },
+                            actions = InternationalHomeActions(
+                                onRetry = vm::refreshYtMusicHome,
+                                onRetryContinuation = vm::retryYouTubeHomeContinuation,
+                                onEnableYouTube = onOpenGeneralSettings,
+                                onSignIn = onOpenAccounts
+                            )
                         )
                     } else majorOrder.forEach { majorId ->
-                        when (majorId) {
+                        if (!homeMods.add(this, majorId, majorEnv)) when (majorId) {
                             HomeMajorSectionIds.CONTINUE -> addHomeContinueBlock(majorEnv)
                             HomeMajorSectionIds.BILIBILI -> addHomeBiliMusicBlock(majorEnv)
                             HomeMajorSectionIds.TRENDING -> addHomeTrendingBlock(majorEnv)
                             HomeMajorSectionIds.RADAR -> addHomeRadarBlock(majorEnv)
                             HomeMajorSectionIds.RECOMMENDED -> addHomeRecommendedBlock(majorEnv)
+                            HomeMajorSectionIds.PODCAST -> addHomePodcastBlock(majorEnv)
                         }
                     }
                 }
@@ -557,7 +520,7 @@ internal fun <T> LazyGridScope.sectionContent(
     when {
         section.items.isNotEmpty() -> content()
         section.loading -> {
-            item(
+            homeItem(
                 key = registerKey("$keyPrefix:loading"),
                 span = { GridItemSpan(maxLineSpan) },
                 contentType = HomeContentTypeLoading
@@ -567,7 +530,7 @@ internal fun <T> LazyGridScope.sectionContent(
         }
 
         errorDetail != null -> {
-            item(
+            homeItem(
                 key = registerKey("$keyPrefix:error"),
                 span = { GridItemSpan(maxLineSpan) },
                 contentType = HomeContentTypeError
@@ -592,7 +555,7 @@ internal fun LazyGridScope.addNeteaseSongSection(
     offlineMode: Boolean,
     onHeaderClick: (() -> Unit)? = null
 ) {
-    item(
+    homeItem(
         key = registerKey("$sectionKey:header"),
         span = { GridItemSpan(maxLineSpan) },
         contentType = HomeContentTypeHeader
@@ -610,7 +573,7 @@ internal fun LazyGridScope.addNeteaseSongSection(
         keyPrefix = sectionKey,
         registerKey = registerKey
     ) {
-        item(
+        homeItem(
             key = registerKey("$sectionKey:content"),
             span = { GridItemSpan(maxLineSpan) },
             contentType = HomeContentTypeSongPager
@@ -639,7 +602,7 @@ internal fun LazyGridScope.addNeteasePlaylistSection(
     offlineMode: Boolean,
     onHeaderClick: (() -> Unit)? = null
 ) {
-    item(
+    homeItem(
         key = registerKey("$sectionKey:header"),
         span = { GridItemSpan(maxLineSpan) },
         contentType = HomeContentTypeHeader
@@ -653,7 +616,7 @@ internal fun LazyGridScope.addNeteasePlaylistSection(
     when {
         sectionState.section.items.isNotEmpty() -> {
             sectionState.section.items.forEach { playlist ->
-                item(
+                homeItem(
                     key = registerKey(
                         homeNeteasePlaylistScrollKey(sectionKey, playlist.id)
                     ),
@@ -670,7 +633,7 @@ internal fun LazyGridScope.addNeteasePlaylistSection(
             }
         }
         sectionState.section.loading -> {
-            item(
+            homeItem(
                 key = registerKey("$sectionKey:loading"),
                 span = { GridItemSpan(maxLineSpan) },
                 contentType = HomeContentTypeLoading
@@ -679,7 +642,7 @@ internal fun LazyGridScope.addNeteasePlaylistSection(
             }
         }
         sectionState.section.error != null -> {
-            item(
+            homeItem(
                 key = registerKey("$sectionKey:error"),
                 span = { GridItemSpan(maxLineSpan) },
                 contentType = HomeContentTypeError

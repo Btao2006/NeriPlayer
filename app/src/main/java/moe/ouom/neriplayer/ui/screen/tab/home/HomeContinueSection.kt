@@ -51,8 +51,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import moe.ouom.neriplayer.common.R as CoreCommonR
 import moe.ouom.neriplayer.core.di.AppContainer
-import moe.ouom.neriplayer.data.model.download.DownloadedSong
-import moe.ouom.neriplayer.core.download.policy.toPlaybackSongItem
 import moe.ouom.neriplayer.data.model.playlist.LocalPlaylist
 import moe.ouom.neriplayer.data.local.playlist.system.LocalFilesPlaylist
 import moe.ouom.neriplayer.data.local.playlist.system.SystemLocalPlaylists
@@ -60,8 +58,12 @@ import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.playlist.usage.PlaylistUsageRepository
 import moe.ouom.neriplayer.data.playlist.usage.resolveLocalPlaylistUsageId
 import moe.ouom.neriplayer.data.model.stats.UsageEntry
+import moe.ouom.neriplayer.ui.screen.playlist.showingSongs
 import moe.ouom.neriplayer.ui.util.rememberPlaylistDisplayCoverUrl
 import moe.ouom.neriplayer.R as AppR
+import moe.ouom.neriplayer.mod.manifest.ModSubject
+import moe.ouom.neriplayer.ui.screen.mod.ModMenuItems
+import moe.ouom.neriplayer.ui.screen.mod.place.modSubject
 
 internal const val HomeContinueEntryLimit = 12
 internal const val HomeLocalPlaylistCoverCandidateLimit = 24
@@ -99,21 +101,12 @@ internal fun shouldValidateHomeContinueCoverReference(
             !normalized.startsWith("https://", ignoreCase = true))
 }
 
-internal fun homeLocalFilesCoverCandidates(
-    downloadedSongs: List<DownloadedSong>
-): List<SongItem> {
+internal fun homeLocalFilesCoverCandidates(downloadedSongs: List<SongItem>): List<SongItem> {
     return downloadedSongs.asSequence()
         .take(HomeDownloadedCoverSourceLimit)
-        .filter(DownloadedSong::hasHomeCover)
+        .filter { it.customCoverUrl.hasHomeCoverValue() || it.coverUrl.hasHomeCoverValue() }
         .take(HomeLocalPlaylistCoverCandidateLimit)
-        .map(DownloadedSong::toPlaybackSongItem)
         .toList()
-}
-
-private fun DownloadedSong.hasHomeCover(): Boolean {
-    if (customCoverUrl.hasHomeCoverValue()) return true
-    if (coverPath.hasHomeCoverValue()) return true
-    return coverUrl.hasHomeCoverValue()
 }
 
 private fun String?.hasHomeCoverValue(): Boolean = this?.trim()?.isNotEmpty() == true
@@ -272,7 +265,8 @@ private fun ContinueCard(
 ) {
     val displayName = rememberContinueDisplayName(entry)
     val coverUrl = rememberContinueCoverUrl(entry, localPlaylist, localFilesCoverCandidates)
-    ContinueCardSurface(entry, displayName, coverUrl, onClick, onRemove, offlineMode, modifier)
+    val subject = { localPlaylist?.modSubject(displayName) ?: entry.modSubject(displayName) }
+    ContinueCardSurface(entry, displayName, coverUrl, onClick, onRemove, offlineMode, modifier, subject)
 }
 
 @Composable
@@ -289,7 +283,7 @@ private fun resolveContinueDisplayName(entry: UsageEntry, context: Context): Str
 }
 
 private fun resolvedSystemPlaylistName(entry: UsageEntry, context: Context): String? {
-    return SystemLocalPlaylists.resolve(entry.id, entry.name, context)?.currentName
+    return SystemLocalPlaylists.displayName(entry.id, entry.name, context)
 }
 
 @Composable
@@ -319,17 +313,17 @@ private fun rememberContinueLocalCover(
 ): String? {
     if (!shouldValidateHomeContinueCoverReference(entry.picUrl)) return null
     return rememberPlaylistDisplayCoverUrl(
-        playlist = localPlaylist,
-        additionalCoverCandidates = coverCandidatesForPlaylist(localPlaylist, localFilesCoverCandidates),
+        playlist = continueCoverPlaylist(localPlaylist, localFilesCoverCandidates),
         preferredCoverUrl = entry.picUrl
     )
 }
 
-private fun coverCandidatesForPlaylist(
-    playlist: LocalPlaylist,
+internal fun continueCoverPlaylist(
+    localPlaylist: LocalPlaylist,
     localFilesCoverCandidates: List<SongItem>
-): List<SongItem> {
-    return if (playlist.id == LocalFilesPlaylist.SYSTEM_ID) localFilesCoverCandidates else emptyList()
+): LocalPlaylist {
+    if (localPlaylist.id != LocalFilesPlaylist.SYSTEM_ID) return localPlaylist
+    return localPlaylist.showingSongs(localFilesCoverCandidates)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -341,7 +335,8 @@ private fun ContinueCardSurface(
     onClick: () -> Unit,
     onRemove: () -> Unit,
     offlineMode: Boolean,
-    modifier: Modifier
+    modifier: Modifier,
+    subject: () -> ModSubject?
 ) {
     val view = LocalView.current
     var showMenu by remember(entry.id, entry.source, entry.subtype) { mutableStateOf(false) }
@@ -367,7 +362,8 @@ private fun ContinueCardSurface(
             onRemove = {
                 showMenu = false
                 onRemove()
-            }
+            },
+            subject = subject
         )
     }
 }
@@ -397,7 +393,8 @@ private fun ContinueCardDetails(displayName: String, trackCount: Int, modifier: 
 private fun ContinueRemoveMenu(
     expanded: Boolean,
     onDismiss: () -> Unit,
-    onRemove: () -> Unit
+    onRemove: () -> Unit,
+    subject: () -> ModSubject?
 ) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
         DropdownMenuItem(
@@ -407,5 +404,6 @@ private fun ContinueRemoveMenu(
             },
             onClick = onRemove
         )
+        ModMenuItems(subject(), onDismiss)
     }
 }

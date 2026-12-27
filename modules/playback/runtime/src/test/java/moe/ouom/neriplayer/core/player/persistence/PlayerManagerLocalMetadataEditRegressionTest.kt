@@ -18,22 +18,16 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import moe.ouom.neriplayer.core.player.PlayerManager
-import moe.ouom.neriplayer.core.player.metadata.SongMetadataApplyOptions
-import moe.ouom.neriplayer.core.player.metadata.SongMetadataApplyStage
 import moe.ouom.neriplayer.core.player.metadata.ExternalBluetoothLyricPayload
 import moe.ouom.neriplayer.core.player.service.notification.serviceNotificationTitle
 import moe.ouom.neriplayer.core.player.service.presentation.serviceMetadataText
@@ -59,24 +53,16 @@ import moe.ouom.neriplayer.data.local.media.source.LocalMediaDownloadAccess
 import moe.ouom.neriplayer.data.local.media.source.LocalMediaHostAccess
 import moe.ouom.neriplayer.data.local.playlist.LocalPlaylistRepository
 import moe.ouom.neriplayer.data.model.SongItem
-import moe.ouom.neriplayer.data.model.lyrics.matching.EditableLyricMatchCandidate
-import moe.ouom.neriplayer.data.model.lyrics.matching.EditableLyricMatchConfidence
-import moe.ouom.neriplayer.data.model.lyrics.matching.EditableLyricMatchSource
-import moe.ouom.neriplayer.data.model.lyrics.matching.RankedEditableLyricMatch
-import moe.ouom.neriplayer.data.model.music.MusicPlatform
-import moe.ouom.neriplayer.data.model.music.SongDetails
-import moe.ouom.neriplayer.data.model.music.SongSearchInfo
+import moe.ouom.neriplayer.data.model.extension.SongLabels
 import moe.ouom.neriplayer.data.model.playlist.LocalPlaylist
 import moe.ouom.neriplayer.data.playlist.usage.PlaylistUsageRepository
 import moe.ouom.neriplayer.data.stats.PlaybackStatsRepository
-import moe.ouom.neriplayer.platform.lyrics.repository.EditableLyricsMatcher
-import moe.ouom.neriplayer.platform.search.api.client.CloudMusicSearchApi
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -94,6 +80,7 @@ import org.mockito.Mockito.mock
 import org.mockito.Mockito.mockStatic
 import org.mockito.Mockito.mockingDetails
 import org.mockito.Mockito.spy
+import org.mockito.Mockito.verify
 import org.mockito.Mockito.`when`
 import org.mockito.stubbing.Answer
 import org.robolectric.RobolectricTestRunner
@@ -104,8 +91,6 @@ import java.io.FileDescriptor
 import java.net.URI
 import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import kotlin.coroutines.CoroutineContext
 
 @RunWith(RobolectricTestRunner::class)
@@ -233,6 +218,117 @@ class PlayerManagerLocalMetadataEditRegressionTest {
         assertEquals(document.toString(), sourceContext.reference)
         assertEquals(original, sourceContext.anchorFor(song, sourceContext.reference))
         assertNull(sourceContext.anchorFor(song.copy(id = 8L), sourceContext.reference))
+
+        val restored = manager.localAssets.resolveLocalSidecarWriteSong(song.copy(localFileName = null))
+        assertEquals(document.toString(), restored?.mediaUri)
+        assertNull(restored?.localFileName)
+    }
+
+    @Test
+    fun `sidecars use the verified local alias through the download gate when media store is readable`() = runTest {
+        val audio = temporaryFolder.newFile("same source.flac").apply { writeText("audio") }
+        val item = Uri.parse("content://media/external/audio/media/7")
+        val resolver = mock(ContentResolver::class.java)
+        doReturn(resolver).`when`(application).contentResolver
+        doReturn(mock(AssetFileDescriptor::class.java)).`when`(resolver).openAssetFileDescriptor(item, "r")
+        doAnswer {
+            MatrixCursor(arrayOf("_data")).apply { addRow(arrayOf(audio.path)) }
+        }.`when`(resolver).query(eq(item), any(), any(), any(), any())
+        val song = localSong(audio.path).copy(mediaUri = item.toString())
+        val writable = manager.localAssets.resolveLocalSidecarWriteSong(song)
+
+        assertEquals(audio.path, writable?.mediaUri)
+        assertEquals(item.toString(), editSourceContext?.anchorFor(song, audio.path))
+        denyLocalPlayback = true
+        assertNull(manager.localAssets.resolveLocalSidecarWriteSong(song))
+    }
+
+    @Test
+    fun `missing media store filenames use the display name rather than the row id`() = runTest {
+        val uri = Uri.parse("content://media/external/audio/media/7")
+        val resolver = mock(ContentResolver::class.java)
+        doReturn(resolver).`when`(application).contentResolver
+        doReturn(mock(AssetFileDescriptor::class.java)).`when`(resolver).openAssetFileDescriptor(uri, "r")
+        doAnswer {
+            MatrixCursor(arrayOf("_display_name")).apply { addRow(arrayOf("实际文件名.flac")) }
+        }.`when`(resolver).query(eq(uri), any(), any(), any(), any())
+        val song = localSong(uri.toString()).copy(localFileName = null)
+
+        assertEquals("实际文件名.flac", manager.localAssets.resolveLocalSidecarWriteSong(song)?.localFileName)
+    }
+
+    @Test
+    fun `single song edits publish verified sidecars even when embedding is unavailable`() = runTest {
+        val song = localSong(temporaryFolder.newFile("song.wav").path)
+        manager.publishCurrentQueue(listOf(song), 0)
+        val previousWrite = manager.localAssets.replaceWriteForTest { _, _, _, _, _ ->
+            LocalMediaMetadataWriteOutcome.SIDECAR_ONLY
+        }
+        try {
+            assertTrue(manager.updateSongCustomInfo(song, null, "Edited title", null, writeLocalMetadata = true))
+            assertEquals("Edited title", manager.currentPlaylist.single().customName)
+        } finally {
+            manager.localAssets.replaceWriteForTest(previousWrite)
+        }
+    }
+
+    @Test
+    fun `taking back the artist a mod changed keeps the mod's title out of what is saved`() = runTest {
+        val song = localSong(temporaryFolder.newFile("shown.wav").path).copy(
+            id = 71_001L, name = "Song (Official Video)", artist = "Artist - Topic", originalArtist = "Artist - Topic"
+        )
+        val shown = SongLabels.remember(song, song.copy(name = "Song", artist = "Artist"))
+        manager.publishCurrentQueue(listOf(shown), 0)
+        val previousWrite = manager.localAssets.replaceWriteForTest { _, _, _, _, _ -> LocalMediaMetadataWriteOutcome.SIDECAR_ONLY }
+        try {
+            assertTrue(manager.updateSongCustomInfo(shown, null, null, null, restoreBaseArtist = true, writeLocalMetadata = true))
+            val edited = manager.currentPlaylist.single()
+            assertEquals(listOf("Song", "Artist - Topic"), listOf(edited.name, edited.artist))
+            assertEquals(listOf(song.name, song.artist), SongLabels.original(edited).let { listOf(it.name, it.artist) })
+            assertEquals("files get the song's own title", song.name, manager.localAssets.resolveLocalSidecarWriteSong(edited)?.name)
+        } finally {
+            manager.localAssets.replaceWriteForTest(previousWrite)
+        }
+    }
+
+    @Test
+    fun `verified lyric sidecars reach the catalog even if the playback session has ended`() = runTest {
+        val song = localSong(temporaryFolder.newFile("song.wav").path)
+        manager.publishCurrentQueue(listOf(song), 0)
+        val previousIoScope = manager.ioScope
+        manager.runtimeSession.installForTest(ioScope = CoroutineScope(Job().apply { cancel() }))
+        val previousWrite = manager.localAssets.replaceWriteForTest { _, _, _, _, _ ->
+            LocalMediaMetadataWriteOutcome.SIDECAR_ONLY
+        }
+        try {
+            assertTrue(manager.updateSongLyricsAndTranslation(song, "New lyric", null, writeLocalMetadata = true))
+            val updated = manager.currentPlaylist.single()
+            assertEquals("New lyric", updated.matchedLyric)
+            val update = mockingDetails(repositoryField.get(null)).invocations
+                .single { it.method.name == "updateSongMetadata" }
+            assertEquals(listOf(song, updated), update.arguments.take(2))
+            verify(repositories.playHistoryRepo).updateSongMetadata(song, updated, triggerSync = true)
+        } finally {
+            manager.localAssets.replaceWriteForTest(previousWrite)
+            manager.runtimeSession.installForTest(ioScope = previousIoScope)
+        }
+    }
+
+    @Test
+    fun `failed single song writes never publish uncommitted edits`() = runTest {
+        val song = localSong(temporaryFolder.newFile("song.mp3").path)
+        manager.publishCurrentQueue(listOf(song), 0)
+        val previousWrite = manager.localAssets.replaceWriteForTest { _, _, _, _, _ ->
+            LocalMediaMetadataWriteOutcome.FAILED
+        }
+        try {
+            assertFalse(manager.updateSongCustomInfo(song, null, "Edited title", null, writeLocalMetadata = true))
+            assertFalse(manager.updateSongLyricsAndTranslation(song, "New lyric", null, writeLocalMetadata = true))
+            assertEquals(song, manager.currentPlaylist.single())
+            assertEquals(0, metadataRepositoryWrites())
+        } finally {
+            manager.localAssets.replaceWriteForTest(previousWrite)
+        }
     }
 
     @Test
@@ -482,8 +578,8 @@ class PlayerManagerLocalMetadataEditRegressionTest {
             assertTrue(manager.currentPlaylist.isEmpty())
             assertNull(manager.currentSongFlow.value)
             val update = mockingDetails(repositoryField.get(null)).invocations
-                .single { it.method.name == "updateSongMetadata" }
-            assertEquals(listOf(song, hydrated), update.arguments.take(2))
+                .single { it.method.name == "updateSongsMetadata" }
+            assertEquals(listOf(song to hydrated), update.arguments.first())
         }
     }
 
@@ -563,7 +659,7 @@ class PlayerManagerLocalMetadataEditRegressionTest {
     }
 
     private fun metadataRepositoryWrites(): Int = mockingDetails(repositoryField.get(null)).invocations
-        .count { it.method.name == "updateSongMetadata" }
+        .count { it.method.name == "updateSongMetadata" || it.method.name == "updateSongsMetadata" }
 
     @Test
     fun `unchanged app-only cover is included in a later explicit file write without replacing its baseline`() = runTest {
@@ -781,216 +877,6 @@ class PlayerManagerLocalMetadataEditRegressionTest {
 
         assertEquals("", manager.currentPlaylist.single().originalCoverUrl)
         assertEquals("", JSONObject(File(audio.path + ".npmeta.json").readText()).getString("originalCoverUrl"))
-    }
-
-    @Test
-    fun `manual acquisition writes selected lyrics and metadata in one file transaction`() = runTest {
-        val audio = temporaryFolder.newFile("manual-one-write.mp3").apply { writeText("audio") }
-        val song = localSong(audio.path).copy(
-            durationMs = 120_000L,
-            originalLyric = "", originalTranslatedLyric = "", originalRomanizedLyric = ""
-        )
-        val selected = configureManualSelection()
-        manager.publishCurrentQueue(listOf(song), 0)
-        val stages = mutableListOf<SongMetadataApplyStage>()
-        val lyricWrites = mutableListOf<Boolean>()
-
-        withSuccessfulAssetWrite(onWrite = { _, _, _, writeLyrics -> lyricWrites += writeLyrics }) { writes ->
-            assertTrue(manager.metadataSearch.applyManualMetadataSelection(
-                song, selected,
-                SongMetadataApplyOptions(
-                    lyricSources = setOf(EditableLyricMatchSource.KUGOU),
-                    romanizedLyrics = false, writeLocalMetadata = true
-                ),
-                isLatestRequest = { true }, onProgress = { stages += it }
-            ))
-
-            assertEquals(1, writes.size)
-            assertEquals(listOf(true), lyricWrites)
-            assertEquals("Selected", writes.single().customName)
-            assertEquals("[00:01.00]selected lyric", writes.single().matchedLyric)
-            assertEquals("[00:01.00]selected translation", writes.single().matchedTranslatedLyric)
-            assertEquals(SongMetadataApplyStage.entries.toList(), stages)
-            assertEquals(writes.single(), manager.currentPlaylist.single())
-        }
-    }
-
-    @Test
-    fun `manual acquisition failure does not publish any fetched metadata`() = runTest {
-        val audio = temporaryFolder.newFile("manual-failed-write.mp3").apply { writeText("audio") }
-        val song = localSong(audio.path)
-        val selected = configureManualSelection()
-        manager.publishCurrentQueue(listOf(song), 0)
-
-        withSuccessfulAssetWrite(writeOutcome = LocalMediaMetadataWriteOutcome.FAILED) { writes ->
-            val applied = manager.metadataSearch.applyManualMetadataSelection(
-                song, selected, SongMetadataApplyOptions(lyricSources = emptySet(), writeLocalMetadata = true),
-                isLatestRequest = { true }, onProgress = {}
-            )
-
-            assertEquals(false, applied)
-            assertEquals(1, writes.size)
-            assertEquals(song, manager.currentPlaylist.single())
-        }
-    }
-
-    @Test
-    fun `app-only manual acquisition survives reopening without changing the audio file`() = runTest {
-        val audio = temporaryFolder.newFile("manual-app-only.mp3").apply { writeText("audio") }
-        val song = localSong(audio.path).copy(
-            durationMs = 120_000L,
-            originalLyric = "", originalTranslatedLyric = "", originalRomanizedLyric = ""
-        )
-        val selected = configureManualSelection()
-        manager.publishCurrentQueue(listOf(song), 0)
-
-        withRegularFileDescriptors {
-            assertTrue(manager.metadataSearch.applyManualMetadataSelection(
-                song, selected,
-                SongMetadataApplyOptions(lyricSources = setOf(EditableLyricMatchSource.KUGOU), romanizedLyrics = false),
-                isLatestRequest = { true }, onProgress = {}
-            ))
-        }
-        val reopened = LocalAudioImportManager.hydrateLocalSongTextMetadata(
-            context = application,
-            song = song,
-            resolveCoverFallback = false,
-            includeEmbeddedFallback = false,
-            includeEmbeddedCoverFallback = false,
-            resolveDurationFallback = false
-        )
-
-        assertEquals("audio", audio.readText())
-        assertTrue(File(audio.path + ".npmeta.json").isFile)
-        assertEquals("Selected", reopened.customName)
-        assertEquals("Singer", reopened.customArtist)
-        assertEquals("[00:01.00]selected lyric", reopened.matchedLyric)
-        assertEquals("[00:01.00]selected translation", reopened.matchedTranslatedLyric)
-        assertEquals("", reopened.originalLyric)
-    }
-
-    @Test
-    fun `app-only manual acquisition saves the match when the audio tree is read only`() = runTest {
-        val tree = DocumentsContract.buildTreeDocumentUri("com.android.externalstorage.documents", "primary:Music")
-        val document = DocumentsContract.buildDocumentUriUsingTree(tree, "primary:Music/song.mp3")
-        val resolver = mock(ContentResolver::class.java)
-        val permission = mock(UriPermission::class.java)
-        doReturn(resolver).`when`(application).contentResolver
-        doReturn(listOf(permission)).`when`(resolver).persistedUriPermissions
-        doReturn(tree).`when`(permission).uri
-        doReturn(true).`when`(permission).isReadPermission
-        val song = localSong(document.toString()).copy(
-            durationMs = 120_000L,
-            originalLyric = "original lyrics", originalTranslatedLyric = "", originalRomanizedLyric = ""
-        )
-        val selected = configureManualSelection()
-        manager.publishCurrentQueue(listOf(song), 0)
-
-        assertTrue(manager.metadataSearch.applyManualMetadataSelection(
-            song, selected,
-            SongMetadataApplyOptions(lyricSources = setOf(EditableLyricMatchSource.KUGOU), romanizedLyrics = false),
-            isLatestRequest = { true }, onProgress = {}
-        ))
-
-        val applied = manager.currentPlaylist.single()
-        assertEquals(song.mediaUri, applied.mediaUri)
-        assertEquals("Selected", applied.customName)
-        assertEquals("Singer", applied.customArtist)
-        assertEquals("[00:01.00]selected lyric", applied.matchedLyric)
-        assertEquals("[00:01.00]selected translation", applied.matchedTranslatedLyric)
-        assertEquals("original lyrics", applied.originalLyric)
-        assertTrue(applied.lyricSyncEdited == true)
-    }
-
-    @Test
-    fun `superseded manual acquisition does not commit its prepared metadata`() = runTest {
-        val audio = temporaryFolder.newFile("manual-stale.mp3").apply { writeText("audio") }
-        val song = localSong(audio.path).copy(
-            originalLyric = "", originalTranslatedLyric = "", originalRomanizedLyric = ""
-        )
-        val selected = configureManualSelection()
-        manager.publishCurrentQueue(listOf(song), 0)
-        var latestRequest = true
-        val stages = mutableListOf<SongMetadataApplyStage>()
-
-        withSuccessfulAssetWrite { writes ->
-            val applied = manager.metadataSearch.applyManualMetadataSelection(
-                song, selected, SongMetadataApplyOptions(lyricSources = emptySet(), writeLocalMetadata = true),
-                isLatestRequest = { latestRequest },
-                onProgress = {
-                    stages += it
-                    if (it == SongMetadataApplyStage.PREPARING_METADATA) latestRequest = false
-                }
-            )
-
-            assertEquals(false, applied)
-            assertTrue(writes.isEmpty())
-            assertEquals(song, manager.currentPlaylist.single())
-            assertEquals(false, SongMetadataApplyStage.APPLYING in stages)
-        }
-    }
-
-    @Test
-    fun `manual acquisition cancellation at every preparation stage leaves the song and file unchanged`() = runTest {
-        val audio = temporaryFolder.newFile("manual-cancel.mp3").apply { writeText("audio") }
-        val song = localSong(audio.path).copy(durationMs = 120_000L)
-        val selected = configureManualSelection()
-        for (cancelAt in SongMetadataApplyStage.entries.filter { it != SongMetadataApplyStage.APPLYING }) {
-            manager.publishCurrentQueue(listOf(song), 0)
-            withSuccessfulAssetWrite { writes ->
-                val failure = runCatching {
-                    manager.metadataSearch.applyManualMetadataSelection(
-                        song, selected,
-                        SongMetadataApplyOptions(lyricSources = setOf(EditableLyricMatchSource.KUGOU), romanizedLyrics = false),
-                        isLatestRequest = { true },
-                        onProgress = { if (it == cancelAt) throw CancellationException("cancelled at $it") }
-                    )
-                }.exceptionOrNull()
-
-                assertTrue("$cancelAt", failure is CancellationException)
-                assertTrue(writes.isEmpty())
-                assertEquals(song, manager.currentPlaylist.single())
-                assertEquals("audio", audio.readText())
-                assertEquals(false, File(audio.path + ".npmeta.json").exists())
-            }
-        }
-    }
-
-    @Test
-    fun `manual acquisition finishes publication when cancelled after applying begins`() = runTest {
-        val audio = temporaryFolder.newFile("manual-commit-cancel.mp3").apply { writeText("audio") }
-        val song = localSong(audio.path)
-        val selected = configureManualSelection()
-        manager.publishCurrentQueue(listOf(song), 0)
-
-        withSuccessfulAssetWrite { writes ->
-            coroutineScope {
-                val writeFixtureThread = Thread.currentThread()
-                val applyingEntered = CountDownLatch(1)
-                // 静态替身绑定线程，提交协程必须沿用当前 IO 上下文立即开始
-                val request = async(start = CoroutineStart.UNDISPATCHED) {
-                    val requestJob = checkNotNull(currentCoroutineContext()[Job])
-                    manager.metadataSearch.applyManualMetadataSelection(
-                        song, selected, SongMetadataApplyOptions(lyricSources = emptySet(), writeLocalMetadata = true),
-                        isLatestRequest = { true },
-                        onProgress = {
-                            if (it == SongMetadataApplyStage.APPLYING) {
-                                applyingEntered.countDown()
-                                assertSame("the commit must retain its thread-bound static file-write fixture",
-                                    writeFixtureThread, Thread.currentThread())
-                                requestJob.cancel()
-                            }
-                        }
-                    )
-                }
-                assertTrue("the request must reach the commit boundary", applyingEntered.await(5, TimeUnit.SECONDS))
-                request.join()
-
-                assertTrue(request.isCancelled)
-                assertEquals(1, writes.size)
-                assertEquals("Selected", manager.currentPlaylist.single().customName)
-            }
-        }
     }
 
     @Test
@@ -1377,26 +1263,6 @@ class PlayerManagerLocalMetadataEditRegressionTest {
         romanizedLyrics = "replacement romanization"
     )
 
-    private suspend fun configureManualSelection(): SongSearchInfo {
-        val selected = SongSearchInfo("42", "Selected", "Singer", "02:00", MusicPlatform.CLOUD_MUSIC, null, null)
-        val api = mock(CloudMusicSearchApi::class.java)
-        `when`(repositories.cloudMusicSearchApi).thenReturn(api)
-        `when`(api.getSongMetadataOnly("42")).thenReturn(SongDetails("42", "Selected", "Singer", "Album", null, null))
-        val matches = listOf(RankedEditableLyricMatch(
-            candidate = EditableLyricMatchCandidate(
-                id = "kugou-42", source = EditableLyricMatchSource.KUGOU,
-                title = "Selected", artist = "Singer", durationMs = 120_000L,
-                lyrics = "[00:01.00]selected lyric", translatedLyrics = "[00:01.00]selected translation"
-            ),
-            score = 100, durationDeltaMs = 0L, confidence = EditableLyricMatchConfidence.HIGH
-        ))
-        val matcher = mock(EditableLyricsMatcher::class.java, Answer { invocation ->
-            if (invocation.method.name == "matchLyrics") matches else Answers.RETURNS_DEFAULTS.answer(invocation)
-        })
-        `when`(repositories.editableLyricsMatcher).thenReturn(matcher)
-        return selected
-    }
-
     private suspend fun withConfirmedCoverAbsence(confirmed: Boolean, block: suspend () -> Unit) =
         withRegularFileDescriptors {
             mockStatic(LocalCoverBaselineInspector::class.java, Answer { invocation ->
@@ -1432,15 +1298,14 @@ class PlayerManagerLocalMetadataEditRegressionTest {
     private suspend fun withSuccessfulAssetWrite(
         afterFirstWrite: ((SongItem) -> Unit)? = null,
         onWrite: ((SongItem, String?, Boolean, Boolean) -> Unit)? = null,
-        writeOutcome: LocalMediaMetadataWriteOutcome = LocalMediaMetadataWriteOutcome.SUCCESS,
         block: suspend (List<SongItem>) -> Unit
     ) = withContext(Dispatchers.IO) {
         val writes = mutableListOf<SongItem>()
-        val previousWrite = manager.localAssets.replaceWriteForTest { target, cover, writeCover, writeLyrics ->
+        val previousWrite = manager.localAssets.replaceWriteForTest { target, cover, writeCover, writeLyrics, _ ->
             writes += target
             onWrite?.invoke(target, cover, writeCover, writeLyrics)
             if (writes.size == 1) afterFirstWrite?.invoke(target)
-            writeOutcome
+            LocalMediaMetadataWriteOutcome.SUCCESS
         }
         try {
             block(writes)

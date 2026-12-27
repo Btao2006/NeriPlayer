@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Checkbox
+import moe.ouom.neriplayer.ui.component.control.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -31,6 +31,9 @@ import moe.ouom.neriplayer.data.local.media.displayArtist
 import moe.ouom.neriplayer.data.local.media.displayName
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.ui.component.download.SongDownloadSubtitle
+import moe.ouom.neriplayer.ui.component.song.SongTitle
+import moe.ouom.neriplayer.ui.component.song.dimmedWhenDisabled
+import moe.ouom.neriplayer.ui.component.song.disabledReason
 import moe.ouom.neriplayer.ui.haptic.performHapticFeedback
 import moe.ouom.neriplayer.ui.screen.playlist.LocalPlaylistSongArtwork
 import moe.ouom.neriplayer.ui.screen.playlist.PlayingIndicator
@@ -62,6 +65,7 @@ internal fun PlaylistModernSongRow(
     isDragging: Boolean = false,
     compact: Boolean = false,
     sortHint: String? = null,
+    caption: String? = null,
     trailing: @Composable RowScope.() -> Unit
 ) {
     val context = LocalContext.current
@@ -101,12 +105,9 @@ internal fun PlaylistModernSongRow(
                     downloaded = downloaded
                 )
                 Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        song.displayName(),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleMedium,
+                Column(Modifier.weight(1f).dimmedWhenDisabled(song)) {
+                    SongTitle(
+                        song.displayName(), song.modInfo?.badges, MaterialTheme.typography.titleMedium,
                         color = playlistModernListPrimaryContentColor()
                     )
                     if (compact) {
@@ -131,7 +132,7 @@ internal fun PlaylistModernSongRow(
                         }
                     } else {
                         SongDownloadSubtitle(
-                            text = song.displayArtist(), downloaded = downloaded,
+                            text = song.disabledReason ?: caption ?: song.displayArtist(), downloaded = downloaded,
                             color = playlistModernListSecondaryContentColor()
                         )
                     }

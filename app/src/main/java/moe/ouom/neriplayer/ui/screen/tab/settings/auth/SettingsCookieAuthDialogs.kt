@@ -40,11 +40,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.ui.component.overlay.DensityScaledModalBottomSheet as ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import moe.ouom.neriplayer.ui.component.overlay.DialogMessage
 import moe.ouom.neriplayer.ui.i18n.UiText
 import moe.ouom.neriplayer.ui.i18n.asString
 import androidx.compose.runtime.LaunchedEffect
@@ -124,6 +126,7 @@ internal fun SettingsBiliAuthDialogs(
             val webLoginLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.StartActivityForResult()
             ) { result ->
+                NPLogger.i("SettingsAuthDialogs", "Bilibili login page closed: resultCode=${result.resultCode}")
                 if (result.resultCode == android.app.Activity.RESULT_OK) {
                     val json = result.data?.getStringExtra(BiliQrLoginActivity.RESULT_COOKIE) ?: "{}"
                     vm.importCookiesFromMap(vm.parseJsonToMap(json))
@@ -217,6 +220,7 @@ internal fun SettingsYouTubeAuthDialogs(
                 contract = ActivityResultContracts.StartActivityForResult()
             ) { result ->
                 browserLogin.close()
+                NPLogger.i("SettingsAuthDialogs", "YouTube login page closed: resultCode=${result.resultCode}")
                 if (result.resultCode == android.app.Activity.RESULT_OK) {
                     val json = result.data?.getStringExtra(YouTubeWebLoginActivity.RESULT_AUTH_JSON) ?: "{}"
                     vm.importAuthFromJson(json)
@@ -457,7 +461,7 @@ internal fun SavedCookieActionDialog(
     MiuixSettingsDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
-        text = { Text(message) },
+        text = { DialogMessage(message) },
         confirmButton = {
             MiuixSettingsTextButton(onClick = onContinueLogin) {
                 Text(stringResource(CoreCommonR.string.settings_saved_cookie_continue))

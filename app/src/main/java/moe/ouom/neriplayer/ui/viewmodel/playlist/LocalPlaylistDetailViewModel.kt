@@ -23,37 +23,29 @@ package moe.ouom.neriplayer.ui.viewmodel.playlist
  * Updated: 2026/3/23
  */
 
+import moe.ouom.neriplayer.common.logging.logFailure
 import moe.ouom.neriplayer.data.identity.stableKey
 import android.app.Application
-import android.net.Uri
-import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.ouom.neriplayer.core.di.AppContainer
 import moe.ouom.neriplayer.data.model.download.DownloadedSong
 import moe.ouom.neriplayer.core.download.GlobalDownloadManager
-import moe.ouom.neriplayer.data.local.audioimport.LocalAudioImportManager
-import moe.ouom.neriplayer.data.model.local.LocalAudioImportResult
-import moe.ouom.neriplayer.data.model.local.LocalAudioScanPhase
-import moe.ouom.neriplayer.data.model.local.LocalAudioScanProgress
 import moe.ouom.neriplayer.data.local.playlist.system.LocalFilesPlaylist
 import moe.ouom.neriplayer.data.model.playlist.LocalPlaylist
 import moe.ouom.neriplayer.data.local.playlist.LocalPlaylistRepository
 import moe.ouom.neriplayer.data.model.playlist.LocalPlaylistDeleteResult
 import moe.ouom.neriplayer.data.model.playlist.LocalPlaylistSongDeleteResult
 import moe.ouom.neriplayer.data.local.playlist.runLocalPlaylistMutationSafely
+import moe.ouom.neriplayer.data.local.refresh.LocalLibraryAutoRefresh
 import moe.ouom.neriplayer.data.model.netease.playlist.NeteaseLikeSyncResult
 import moe.ouom.neriplayer.data.model.netease.playlist.NeteaseRemotePlaylist
 import moe.ouom.neriplayer.data.model.SongIdentity
@@ -66,13 +58,6 @@ data class LocalPlaylistDetailUiState(
     val isResolved: Boolean = false,
     val initializationFailed: Boolean = false,
     val requestedPlaylistId: Long? = null
-)
-
-data class LocalAudioImportUiResult(
-    val importedCount: Int,
-    val failedCount: Int,
-    val addedSongs: List<SongItem> = emptyList(),
-    val createdPlaylist: LocalPlaylist? = null
 )
 
 data class LocalFilesDownloadedSongDeleteUiResult(
@@ -104,25 +89,23 @@ data class LocalMetadataProcessingState(
 @Suppress("unused")
 class LocalPlaylistDetailViewModel @JvmOverloads constructor(
     application: Application,
+    private val libraryRefresh: () -> LocalLibraryAutoRefresh? = {
+        if (AppContainer.isInitialized()) AppContainer.localLibraryAutoRefresh else null
+    },
     playlistRepository: () -> LocalPlaylistRepository = { LocalPlaylistRepository.getInstance(application) }
 ) : AndroidViewModel(application) {
     private companion object {
-        const val TAG = "LocalPlaylistScanVM"
-        const val SCAN_PREVIEW_HYDRATION_BATCH_SIZE = 32
-        const val SCAN_PREVIEW_HYDRATION_PARALLELISM = 8
+        const val TAG = "LocalPlaylistDetailVM"
     }
 
     private val app = application
     private val repo = playlistRepository()
 
-    private val _uiState = MutableStateFlow(LocalPlaylistDetailUiState())
-    val uiState: StateFlow<LocalPlaylistDetailUiState> = _uiState
+    val uiState: StateFlow<LocalPlaylistDetailUiState>
+        field = MutableStateFlow(LocalPlaylistDetailUiState())
 
-    private val _scanPreviewState = MutableStateFlow(LocalScanPreviewState())
-    val scanPreviewState: StateFlow<LocalScanPreviewState> = _scanPreviewState
-
-    private val _metadataProcessingState = MutableStateFlow(LocalMetadataProcessingState())
-    val metadataProcessingState: StateFlow<LocalMetadataProcessingState> = _metadataProcessingState
+    val metadataProcessingState: StateFlow<LocalMetadataProcessingState>
+        field = MutableStateFlow(LocalMetadataProcessingState())
 
     val downloadedSongDeleteProgress = GlobalDownloadManager.downloadedSongDeleteProgress
     val downloadedSongDeleteFailureDismissed =
@@ -136,36 +119,36 @@ class LocalPlaylistDetailViewModel @JvmOverloads constructor(
 
     private var playlistId: Long = 0L
     private var playlistCollectJob: Job? = null
-    private var scanJob: Job? = null
-    private var scanPreviewHydrationJob: Job? = null
     private var localDurationRefreshJob: Job? = null
-    private var scanSessionId: Long = 0L
 
     fun start(id: Long) {
-        if (playlistId == id && _uiState.value.playlist?.id == id) return
+        // 再次进入同一歌单会复用这个 ViewModel 并提前返回，刷新请求要放在前面
+        if (id == LocalFilesPlaylist.SYSTEM_ID) libraryRefresh()?.requestRefresh()
+        if (playlistId == id && uiState.value.playlist?.id == id) return
         playlistId = id
         playlistCollectJob?.cancel()
         localDurationRefreshJob?.cancel()
         localDurationRefreshJob = null
-        _metadataProcessingState.value = LocalMetadataProcessingState()
-        _uiState.value = LocalPlaylistDetailUiState(requestedPlaylistId = id)
+        metadataProcessingState.value = LocalMetadataProcessingState()
+        uiState.value = LocalPlaylistDetailUiState(requestedPlaylistId = id)
         playlistCollectJob = viewModelScope.launch {
             launch {
                 val preview = runCatching { repo.readFastPlaylist(id) }
                     .onFailure { error ->
-                        NPLogger.w(TAG, "读取本地歌单首屏快照失败: ${error.message}")
+                        NPLogger.w(TAG, "读取本地歌单首屏快照失败: playlistId=$id", error)
                     }
                     .getOrNull()
                     ?: return@launch
-                if (playlistId != id || _uiState.value.isResolved || _uiState.value.playlist != null) return@launch
-                _uiState.value = _uiState.value.copy(
+                if (playlistId != id || uiState.value.isResolved || uiState.value.playlist != null) return@launch
+                uiState.value = uiState.value.copy(
                     playlist = preview,
                     requestedPlaylistId = id
                 )
             }
             if (!repo.awaitInitialized()) {
                 if (playlistId != id) return@launch
-                _uiState.value = _uiState.value.copy(
+                NPLogger.e(TAG, "本地歌单仓库初始化失败，无法打开歌单: playlistId=$id")
+                uiState.value = uiState.value.copy(
                     initializationFailed = true,
                     requestedPlaylistId = id
                 )
@@ -182,7 +165,7 @@ class LocalPlaylistDetailViewModel @JvmOverloads constructor(
                     initialLocalDurationRefreshScheduled = true
                     scheduleMissingLocalDurationRefresh(resolvedPlaylist.songs)
                 }
-                _uiState.value = LocalPlaylistDetailUiState(
+                uiState.value = LocalPlaylistDetailUiState(
                     playlist = resolvedPlaylist,
                     isResolved = true,
                     requestedPlaylistId = id
@@ -197,323 +180,6 @@ class LocalPlaylistDetailViewModel @JvmOverloads constructor(
         }
     }
 
-    fun scanDeviceSongs(onResult: (LocalAudioImportResult) -> Unit) {
-        startLocalAudioScan(onResult) { onProgress ->
-            LocalAudioImportManager.scanDeviceSongs(app, onProgress)
-        }
-    }
-
-    fun scanFolderSongs(folderUri: Uri, onResult: (LocalAudioImportResult) -> Unit) {
-        startLocalAudioScan(onResult) { onProgress ->
-            LocalAudioImportManager.scanFolderSongs(app, folderUri, onProgress)
-        }
-    }
-
-    private fun startLocalAudioScan(
-        onResult: (LocalAudioImportResult) -> Unit,
-        scanAction: suspend ((LocalAudioScanProgress) -> Unit) -> LocalAudioImportResult
-    ) {
-        if (_scanPreviewState.value.isScanning) {
-            _scanPreviewState.value = _scanPreviewState.value.copy(visible = true)
-            return
-        }
-
-        scanJob?.cancel()
-        scanPreviewHydrationJob?.cancel()
-        val sessionId = ++scanSessionId
-        val scanStartedAt = SystemClock.elapsedRealtime()
-        _scanPreviewState.value = LocalScanPreviewState(
-            visible = true,
-            isScanning = true,
-            scanProgress = LocalAudioScanProgress()
-        )
-        NPLogger.d(TAG, "start scan session=$sessionId")
-
-        lateinit var currentJob: Job
-        currentJob = viewModelScope.launch {
-            try {
-                val result = scanAction { progress ->
-                    if (scanSessionId == sessionId) {
-                        _scanPreviewState.value = _scanPreviewState.value.copy(
-                            visible = true,
-                            isScanning = true,
-                            scanProgress = progress
-                        )
-                    }
-                }
-                if (!isActiveScanSession(sessionId, currentJob)) return@launch
-                val scanElapsedMs = SystemClock.elapsedRealtime() - scanStartedAt
-                NPLogger.d(
-                    TAG,
-                    "scan action finished: session=$sessionId, songs=${result.songs.size}, failed=${result.failedCount}, completed=${result.completed}, elapsed=${scanElapsedMs}ms"
-                )
-                val finalizedResult = if (result.completed) {
-                    val scanOptions = _scanPreviewState.value
-                    val localPlaylists = repo.playlists.value.toList()
-                    val completedProgress = LocalAudioScanProgress(
-                        scanId = _scanPreviewState.value.scanProgress.scanId,
-                        phase = LocalAudioScanPhase.COMPLETED,
-                        processed = result.songs.size,
-                        total = result.songs.size,
-                        discoveredSongs = result.songs.size,
-                        elapsedMs = SystemClock.elapsedRealtime() - scanStartedAt
-                    )
-                    val metadataPendingKeys = if (result.metadataDeferred) {
-                        result.songs.mapTo(LinkedHashSet()) { it.stableKey() }
-                    } else {
-                        emptySet()
-                    }
-                    val preparedState = withContext(Dispatchers.Default) {
-                        buildLocalScanPreviewState(
-                            songs = result.songs,
-                            localPlaylists = localPlaylists,
-                            options = scanOptions,
-                            metadataPendingKeys = metadataPendingKeys,
-                            selectedKeys = null,
-                            progress = completedProgress,
-                            hasMeaningfulMetadata = ::hasMeaningfulScanMetadata
-                        )
-                    }
-                    // 歌词、翻译和罗马字在播放或编辑时按需读取, 不阻塞扫描结果
-                    _scanPreviewState.value = preparedState.copy(
-                        isScanning = false,
-                        scanProgress = completedProgress
-                    )
-                    if (result.metadataDeferred) {
-                        scheduleScanPreviewMetadataHydration(
-                            sessionId = sessionId,
-                            songs = preparedState.songs
-                        )
-                    }
-                    result.copy(
-                        songs = preparedState.songs
-                    )
-                } else {
-                    LocalScanPreviewState()
-                    result
-                }
-                onResult(finalizedResult)
-            } catch (_: CancellationException) {
-                // 用户主动返回时直接取消，不再回调已经离开的界面
-                NPLogger.d(TAG, "scan cancelled: session=$sessionId")
-            } finally {
-                if (scanJob === currentJob) {
-                    scanJob = null
-                }
-                if (scanSessionId == sessionId && _scanPreviewState.value.isScanning) {
-                    _scanPreviewState.value = _scanPreviewState.value.copy(isScanning = false)
-                }
-                NPLogger.d(
-                    TAG,
-                    "scan session finished: session=$sessionId, totalElapsed=${SystemClock.elapsedRealtime() - scanStartedAt}ms"
-                )
-            }
-        }
-        scanJob = currentJob
-    }
-
-    fun cancelDeviceSongScan() {
-        scanSessionId += 1
-        scanJob?.cancel()
-        scanPreviewHydrationJob?.cancel()
-        scanJob = null
-        scanPreviewHydrationJob = null
-        if (_scanPreviewState.value.isScanning) {
-            _scanPreviewState.value = _scanPreviewState.value.copy(isScanning = false)
-        }
-    }
-
-    fun updateScanPreviewQuery(query: String) {
-        _scanPreviewState.value = _scanPreviewState.value.copy(query = query)
-    }
-
-    fun updateScanPreviewSelection(selectedKeys: Set<String>) {
-        _scanPreviewState.value = _scanPreviewState.value.copy(selectedKeys = selectedKeys)
-    }
-
-    fun updateScanPreviewMetadataOnly(metadataOnly: Boolean) {
-        val current = _scanPreviewState.value
-        if (current.metadataOnly == metadataOnly) return
-        val selectedKeys = if (metadataOnly) {
-            val metadataKeys = current.songs
-                .asSequence()
-                .filter { song ->
-                    song.stableKey() in current.metadataPendingKeys ||
-                        hasMeaningfulScanMetadata(song)
-                }
-                .mapTo(LinkedHashSet()) { it.stableKey() }
-            current.selectedKeys.intersect(metadataKeys)
-        } else {
-            current.selectedKeys
-        }
-        _scanPreviewState.value = current.copy(
-            metadataOnly = metadataOnly,
-            selectedKeys = selectedKeys
-        )
-    }
-
-    fun updateScanPreviewHideExistingLocalPlaylistSongs(
-        hideExistingLocalPlaylistSongs: Boolean
-    ) {
-        val current = _scanPreviewState.value
-        if (current.hideExistingLocalPlaylistSongs == hideExistingLocalPlaylistSongs) return
-        _scanPreviewState.value = current.copy(
-            hideExistingLocalPlaylistSongs = hideExistingLocalPlaylistSongs,
-            selectedKeys = if (hideExistingLocalPlaylistSongs) {
-                current.selectedKeys - current.existingLocalPlaylistKeys
-            } else {
-                current.selectedKeys
-            }
-        )
-    }
-
-    fun updateScanPreviewHideDuplicateMetadataSongs(hideDuplicateMetadataSongs: Boolean) {
-        val current = _scanPreviewState.value
-        if (current.hideDuplicateMetadataSongs == hideDuplicateMetadataSongs) return
-        _scanPreviewState.value = current.copy(
-            hideDuplicateMetadataSongs = hideDuplicateMetadataSongs,
-            selectedKeys = if (hideDuplicateMetadataSongs) {
-                current.selectedKeys - current.duplicateMetadataKeys
-            } else {
-                current.selectedKeys
-            }
-        )
-    }
-
-    fun clearScanPreview(cancelScan: Boolean) {
-        if (cancelScan) {
-            cancelDeviceSongScan()
-        } else {
-            scanPreviewHydrationJob?.cancel()
-            scanPreviewHydrationJob = null
-        }
-        _scanPreviewState.value = LocalScanPreviewState()
-    }
-
-    private fun scheduleScanPreviewMetadataHydration(
-        sessionId: Long,
-        songs: List<SongItem>
-    ) {
-        scanPreviewHydrationJob?.cancel()
-        val candidates = songs.filter(::shouldHydrateScanPreviewMetadata)
-        if (candidates.isEmpty()) return
-
-        val hydrationDispatcher = Dispatchers.IO.limitedParallelism(
-            SCAN_PREVIEW_HYDRATION_PARALLELISM
-        )
-        scanPreviewHydrationJob = viewModelScope.launch {
-            try {
-                val batches = candidates.chunked(SCAN_PREVIEW_HYDRATION_BATCH_SIZE)
-                batches.forEach { batch ->
-                    val hydrated = coroutineScope {
-                        batch.map { song ->
-                            async(hydrationDispatcher) {
-                                try {
-                                    LocalAudioImportManager.hydrateLocalSongIdentityMetadata(
-                                        context = app,
-                                        song = song
-                                    )
-                                } catch (error: CancellationException) {
-                                    throw error
-                                } catch (error: Exception) {
-                                    NPLogger.w(
-                                        TAG,
-                                        "扫描预览补全本地歌曲失败: ${error.message}"
-                                    )
-                                    null
-                                }
-                            }
-                        }.awaitAll()
-                    }
-                    if (
-                        !isActive ||
-                        scanSessionId != sessionId ||
-                        !_scanPreviewState.value.visible
-                    ) {
-                        return@launch
-                    }
-                    _scanPreviewState.value = applyHydratedSongsToScanPreview(
-                        state = _scanPreviewState.value,
-                        hydratedSongs = hydrated,
-                        progress = _scanPreviewState.value.scanProgress,
-                        targetKeys = batch.map(SongItem::stableKey),
-                        hasMeaningfulMetadata = ::hasMeaningfulScanMetadata
-                    )
-                }
-            } finally {
-                if (scanPreviewHydrationJob === coroutineContext[Job]) {
-                    scanPreviewHydrationJob = null
-                }
-            }
-        }
-    }
-
-    fun applyScannedSongs(
-        songs: List<SongItem>,
-        onResult: (LocalAudioImportUiResult) -> Unit
-    ) {
-        viewModelScope.launch {
-            runLocalPlaylistMutationSafely("applyScannedSongs") {
-                repo.addScannedSongsToLocalFilesPlaylistWithResult(songs)
-            }.onSuccess { addResult ->
-                onResult(
-                    LocalAudioImportUiResult(
-                        importedCount = addResult.addedCount,
-                        failedCount = 0,
-                        addedSongs = addResult.addedSongs
-                    )
-                )
-            }.onFailure {
-                onResult(LocalAudioImportUiResult(importedCount = 0, failedCount = songs.size))
-            }
-        }
-    }
-
-    fun createPlaylistWithScannedSongs(
-        name: String,
-        songs: List<SongItem>,
-        onResult: (LocalAudioImportUiResult) -> Unit
-    ) {
-        viewModelScope.launch {
-            runLocalPlaylistMutationSafely("createPlaylistWithScannedSongs") {
-                repo.createPlaylistWithScannedSongs(name, songs)
-            }.onSuccess { playlist ->
-                onResult(
-                    LocalAudioImportUiResult(
-                        importedCount = playlist.songs.size,
-                        failedCount = 0,
-                        addedSongs = playlist.songs.toList(),
-                        createdPlaylist = playlist
-                    )
-                )
-            }.onFailure {
-                onResult(LocalAudioImportUiResult(importedCount = 0, failedCount = songs.size))
-            }
-        }
-    }
-
-    fun addScannedSongsToPlaylist(
-        targetPlaylistId: Long,
-        songs: List<SongItem>,
-        onResult: (LocalAudioImportUiResult) -> Unit
-    ) {
-        viewModelScope.launch {
-            runLocalPlaylistMutationSafely("addScannedSongsToPlaylist") {
-                repo.addScannedSongsToPlaylistWithResult(targetPlaylistId, songs)
-            }.onSuccess { addResult ->
-                onResult(
-                    LocalAudioImportUiResult(
-                        importedCount = addResult.addedCount,
-                        failedCount = 0,
-                        addedSongs = addResult.addedSongs
-                    )
-                )
-            }.onFailure {
-                onResult(LocalAudioImportUiResult(importedCount = 0, failedCount = songs.size))
-            }
-        }
-    }
-
     private fun scheduleMissingLocalDurationRefresh(songs: List<SongItem>) {
         val candidates = songs
             .distinctBy(SongItem::stableKey)
@@ -525,7 +191,7 @@ class LocalPlaylistDetailViewModel @JvmOverloads constructor(
                 repo.refreshMissingLocalSongDurations(candidates)
             }.onFailure { error ->
                 if (error !is CancellationException) {
-                    NPLogger.w(TAG, "后台补全本地歌曲时长失败: ${error.message}")
+                    NPLogger.w(TAG, "后台补全本地歌曲时长失败: songs=${candidates.size}", error)
                 }
             }
         }
@@ -558,7 +224,7 @@ class LocalPlaylistDetailViewModel @JvmOverloads constructor(
         }
         viewModelScope.launch {
             withContext(NonCancellable) {
-                val deletion = GlobalDownloadManager.deleteDownloadedSongsWithResult(
+                val deletion = deleteDownloadedSongsAndLibraryEntries(
                     context = app,
                     songs = songs
                 )
@@ -570,18 +236,6 @@ class LocalPlaylistDetailViewModel @JvmOverloads constructor(
                     )
                 )
             }
-        }
-    }
-
-    fun clearSongs(
-        onResult: (Result<List<LocalPlaylistSongDeleteResult>>) -> Unit = {}
-    ) {
-        viewModelScope.launch {
-            onResult(
-                runLocalPlaylistMutationSafely("clearSongs") {
-                    repo.clearPlaylistSongsWithResult(playlistId)
-                }
-            )
         }
     }
 
@@ -610,6 +264,7 @@ class LocalPlaylistDetailViewModel @JvmOverloads constructor(
     fun syncFavoritesToNeteaseLiked(onResult: (NeteaseLikeSyncResult) -> Unit) {
         viewModelScope.launch {
             val result = repo.syncFavoritesToNeteaseLiked(AppContainer.neteaseClient)
+            logNeteaseSync("favorites -> liked", result)
             onResult(result)
         }
     }
@@ -620,6 +275,7 @@ class LocalPlaylistDetailViewModel @JvmOverloads constructor(
     ) {
         viewModelScope.launch {
             val result = repo.syncSongsToNeteaseLiked(AppContainer.neteaseClient, songs)
+            logNeteaseSync("songs -> liked", result)
             onResult(result)
         }
     }
@@ -631,7 +287,7 @@ class LocalPlaylistDetailViewModel @JvmOverloads constructor(
             onResult(
                 runCatching {
                     repo.fetchNeteaseRemotePlaylists(AppContainer.neteaseClient)
-                }
+                }.logFailure(TAG) { "读取网易云歌单列表失败" }
             )
         }
     }
@@ -647,12 +303,15 @@ class LocalPlaylistDetailViewModel @JvmOverloads constructor(
                 targetPlaylistId = targetPlaylistId,
                 songs = songs
             )
+            logNeteaseSync("songs -> playlist $targetPlaylistId", result)
             onResult(result)
         }
     }
 
-    private fun isActiveScanSession(sessionId: Long, currentJob: Job): Boolean {
-        return scanJob === currentJob && scanSessionId == sessionId
+    private fun logNeteaseSync(operation: String, result: NeteaseLikeSyncResult) {
+        val summary = "网易云同步 $operation: total=${result.totalSongs}, added=${result.added}, existing=${result.skippedExisting}, " +
+            "unsupported=${result.skippedUnsupported}, failed=${result.failed}, message=${result.message}"
+        if (result.failed > 0) NPLogger.w(TAG, summary) else NPLogger.i(TAG, summary)
     }
 
     private fun launchPlaylistMutation(
@@ -662,21 +321,5 @@ class LocalPlaylistDetailViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             runLocalPlaylistMutationSafely(operation, mutation)
         }
-    }
-
-    private fun hasMeaningfulScanMetadata(song: SongItem): Boolean {
-        return hasMeaningfulLocalScanMetadata(
-            song = song,
-            unknownArtist = app.getString(moe.ouom.neriplayer.common.R.string.music_unknown_artist),
-            isLocalFilesAlbum = { album -> LocalFilesPlaylist.matches(album, app) }
-        )
-    }
-
-    private fun shouldHydrateScanPreviewMetadata(song: SongItem): Boolean {
-        return shouldHydrateLocalScanMetadata(
-            song = song,
-            unknownArtist = app.getString(moe.ouom.neriplayer.common.R.string.music_unknown_artist),
-            identityPending = song.stableKey() in _scanPreviewState.value.metadataPendingKeys
-        )
     }
 }

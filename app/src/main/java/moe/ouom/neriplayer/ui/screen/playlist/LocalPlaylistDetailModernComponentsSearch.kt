@@ -54,6 +54,8 @@ import kotlinx.coroutines.withContext
 import moe.ouom.neriplayer.ui.effect.glass.AdvancedGlassRole
 import moe.ouom.neriplayer.ui.effect.glass.AdvancedGlassSurface
 import moe.ouom.neriplayer.data.model.SongItem
+import moe.ouom.neriplayer.ui.playback.rememberFirstIndexIn
+import moe.ouom.neriplayer.ui.playback.rememberPlayingSongLookup
 import moe.ouom.neriplayer.common.search.SearchTextMatcher
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -303,14 +305,7 @@ internal fun shouldBuildPlaylistSearchIndex(
 
 @Composable
 internal fun rememberPlayingSongIndex(songs: List<SongItem>, currentSong: SongItem?): Int =
-    remember(songs, currentSong) { indexOfPlayingSong(songs, currentSong) }
-
-/** 与逐行 sameIdentityAs 等价；当前歌曲的身份和本地来源键只算一次，逐行只算行自身 */
-internal fun indexOfPlayingSong(songs: List<SongItem>, currentSong: SongItem?): Int {
-    if (currentSong == null) return -1
-    val currentSongLookup = SongIdentityLookup(listOf(currentSong))
-    return songs.indexOfFirst(currentSongLookup::contains)
-}
+    rememberPlayingSongLookup(currentSong).rememberFirstIndexIn(songs)
 
 @Composable
 private fun playlistSearchLocaleTags(): String {
@@ -347,12 +342,14 @@ internal fun <T> rememberPlaylistSearchResults(
     query: String,
     items: List<T>,
     tokens: (T) -> Iterable<Any?>,
-    buildIndex: Boolean = true
+    buildIndex: Boolean = true,
+    /** [tokens] 还读了 [items] 以外的东西时传进来，它变了索引也要重建 */
+    extra: Any? = null
 ): List<T> {
     if (!buildIndex) return items
 
     val localeTags = playlistSearchLocaleTags()
-    val indexOwner = remember(items, localeTags) { Any() }
+    val indexOwner = remember(items, localeTags, extra) { Any() }
     val preparedIndex by produceState<PlaylistSearchIndexState<T>?>(null, indexOwner) {
         value = withContext(Dispatchers.Default) {
             PlaylistSearchIndexState(indexOwner, SearchTextMatcher.index(items, tokens))

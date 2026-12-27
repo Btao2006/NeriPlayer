@@ -19,6 +19,53 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.BlendMode
 
 class AdvancedLyricsViewTest {
+    @Test
+    fun `initial placement starts on the first singing line or the next line in an interlude`() {
+        val lines = List(300) { index -> SyncedLine("line $index", null, index * 1000, index * 1000 + 750) }
+        assertEquals(0, initialAdvancedLyricIndex(emptyList(), 1_000, false))
+        assertEquals(0, initialAdvancedLyricIndex(lines, 0, false))
+        assertEquals(253, initialAdvancedLyricIndex(lines, 253_200, false))
+        assertEquals(254, initialAdvancedLyricIndex(lines, 253_750, false))
+        assertEquals(299, initialAdvancedLyricIndex(lines, Int.MAX_VALUE, false))
+        assertEquals(0, initialAdvancedLyricIndex(lines, 253_200, true))
+    }
+
+    @Test
+    fun `initial placement includes overlapping accompaniment and ends at its exclusive boundary`() {
+        val main = buildAdvancedSyncedLyrics(
+            null, null, listOf(LyricEntry("a", 1000, 1500, listOf(WordTiming(1000, 1500, 1)))), emptyList()
+        ).lines.single() as KaraokeLine.MainKaraokeLine
+        val backing = KaraokeLine.AccompanimentKaraokeLine(emptyList(), null, main.alignment, 1400, 2600)
+        val lines = listOf(
+            SyncedLine("first", null, 0, 500),
+            main.copy(accompanimentLines = listOf(backing)),
+            SyncedLine("next", null, 1800, 3000)
+        )
+        assertEquals(1, initialAdvancedLyricIndex(lines, 2400, false))
+        assertEquals(2, initialAdvancedLyricIndex(lines, 2600, false))
+    }
+
+    @Test
+    fun `timed text skips empty spans and clamps overflow without dropping the remaining characters`() {
+        val entry = LyricEntry(
+            text = "开场\uD834\uDD1E尾声",
+            startTimeMs = 0,
+            endTimeMs = 500,
+            words = listOf(
+                WordTiming(0, 100, 2),
+                WordTiming(100, 200, -1),
+                WordTiming(200, 300, 2),
+                WordTiming(300, 250, Int.MAX_VALUE),
+                WordTiming(400, 500, 1)
+            )
+        )
+        val lyrics = buildAdvancedSyncedLyrics(null, null, listOf(entry), emptyList())
+        val line = lyrics.lines.single() as KaraokeLine.MainKaraokeLine
+
+        assertEquals(listOf("开场", "\uD834\uDD1E", "尾声"), line.syllables.map { it.content })
+        assertEquals(listOf(0, 200, 300), line.syllables.map { it.start })
+        assertEquals(listOf(100, 300, 300), line.syllables.map { it.end })
+    }
 
     private val embeddedTranslationTtml = """
         <tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata">

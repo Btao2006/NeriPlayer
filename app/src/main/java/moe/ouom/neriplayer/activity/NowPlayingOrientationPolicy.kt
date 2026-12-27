@@ -1,7 +1,10 @@
 package moe.ouom.neriplayer.activity
 
 import android.content.pm.ActivityInfo
-import moe.ouom.neriplayer.util.platform.PHONE_SMALLEST_SCREEN_WIDTH_DP
+import android.content.res.Configuration
+import moe.ouom.neriplayer.util.platform.InterfaceChoice
+import moe.ouom.neriplayer.util.platform.supportsTabletNavigationBarHiding
+import moe.ouom.neriplayer.util.platform.usesPhonePortraitLock
 
 internal data class NowPlayingOrientationState(
     val playerOpen: Boolean = false,
@@ -14,9 +17,16 @@ internal data class NowPlayingOrientationState(
 
     fun returnToPortrait(): NowPlayingOrientationState = copy(portraitRequested = playerOpen)
 
-    fun requestedOrientation(smallestScreenWidthDp: Int): Int = when {
-        smallestScreenWidthDp >= PHONE_SMALLEST_SCREEN_WIDTH_DP ->
-            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    /** 手机上选了电视界面就横过来，那套界面是按横屏画的；车机界面横竖都有，跟着手机转，不管系统锁没锁方向 */
+    fun requestedOrientation(
+        smallestScreenWidthDp: Int,
+        uiMode: Int = Configuration.UI_MODE_TYPE_NORMAL,
+        landscapeDevice: Boolean = false,
+        choice: InterfaceChoice = InterfaceChoice.Auto
+    ): Int = when {
+        !usesPhonePortraitLock(smallestScreenWidthDp, uiMode, landscapeDevice) -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        choice == InterfaceChoice.Tv -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        choice == InterfaceChoice.Car -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
         playerOpen && !portraitRequested -> ActivityInfo.SCREEN_ORIENTATION_FULL_USER
         else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
     }
@@ -33,5 +43,9 @@ internal fun resolveActivityOrientation(policyOrientation: Int, temporaryOrienta
 internal fun shouldHideTabletNavigationBar(
     smallestScreenWidthDp: Int,
     isLandscape: Boolean,
-    safeModeActive: Boolean
-): Boolean = smallestScreenWidthDp >= PHONE_SMALLEST_SCREEN_WIDTH_DP && isLandscape && !safeModeActive
+    safeModeActive: Boolean,
+    hideRequested: Boolean,
+    uiMode: Int,
+    isAutomotive: Boolean
+): Boolean = hideRequested && isLandscape && !safeModeActive &&
+    supportsTabletNavigationBarHiding(smallestScreenWidthDp, uiMode, isAutomotive)

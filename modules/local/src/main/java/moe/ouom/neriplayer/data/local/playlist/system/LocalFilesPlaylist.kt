@@ -25,6 +25,7 @@ package moe.ouom.neriplayer.data.local.playlist.system
 
 import android.content.Context
 import moe.ouom.neriplayer.common.R as CoreCommonR
+import moe.ouom.neriplayer.common.locale.LocalizedPlaceholders
 import moe.ouom.neriplayer.data.model.playlist.DISPLAY_ORDER_SONG_ORDER_VERSION
 import moe.ouom.neriplayer.data.model.playlist.LocalPlaylist
 import moe.ouom.neriplayer.common.locale.LanguageManager
@@ -35,10 +36,14 @@ object LocalFilesPlaylist {
     private const val CANONICAL_ZH_NAME = "本地文件"
     private const val CANONICAL_EN_NAME = "Local Files"
 
-    fun currentName(context: Context): String {
-        val localizedContext = LanguageManager.localizedContext(context, LanguageManager.getCurrentLanguage(context))
-        return localizedContext.getString(CoreCommonR.string.local_files)
-    }
+    /** 存储、备份和同步用的名字，旧版本和其他设备靠它认出这个歌单，不能跟着界面改 */
+    fun currentName(context: Context): String = localizedString(context, CoreCommonR.string.local_files)
+
+    /** 界面上显示的名字：导入的歌曲都在「文件夹」里，这个歌单打开后只有已下载的 */
+    fun displayName(context: Context): String = localizedString(context, CoreCommonR.string.local_downloaded_songs)
+
+    private fun localizedString(context: Context, nameRes: Int): String =
+        LanguageManager.localizedContext(context, LanguageManager.getCurrentLanguage(context)).getString(nameRes)
 
     fun candidateNames(context: Context? = null): Set<String> {
         return buildSystemPlaylistCandidateNames(
@@ -46,7 +51,8 @@ object LocalFilesPlaylist {
             canonicalEnglishName = CANONICAL_EN_NAME,
             localizedName = runCatching {
                 context?.let(::currentName) ?: CANONICAL_ZH_NAME
-            }.getOrDefault(CANONICAL_ZH_NAME)
+            }.getOrDefault(CANONICAL_ZH_NAME),
+            translations = LocalizedPlaceholders.localFiles
         )
     }
 
@@ -54,6 +60,10 @@ object LocalFilesPlaylist {
         if (name.isNullOrBlank()) return false
         return candidateNames(context).any { it.equals(name, ignoreCase = true) }
     }
+
+    /** 用户新建、改名时不能用的名字；[matches] 还用来识别本地歌曲的占位专辑，所以不把显示名并进去 */
+    fun isReservedName(name: String, context: Context): Boolean =
+        matches(name, context) || displayName(context).equals(name, ignoreCase = true)
 
     fun firstOrNull(playlists: List<LocalPlaylist>, context: Context? = null): LocalPlaylist? {
         return playlists.firstOrNull { it.id == SYSTEM_ID || (it.id < 0 && matches(it.name, context)) }

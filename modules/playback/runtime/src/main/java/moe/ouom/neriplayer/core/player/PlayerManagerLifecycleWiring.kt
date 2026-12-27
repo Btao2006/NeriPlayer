@@ -5,6 +5,12 @@ import moe.ouom.neriplayer.core.player.audio.output.PlaybackAudioOffload
 import moe.ouom.neriplayer.core.player.audio.route.PlaybackAudioRouteControl
 import moe.ouom.neriplayer.core.player.dlna.playback.DlnaPlaybackBridge
 import moe.ouom.neriplayer.core.player.host.PlayerDependencies
+import moe.ouom.neriplayer.core.player.insight.AppLocalInsightPort
+import moe.ouom.neriplayer.core.player.insight.AppTrackInsightPort
+import moe.ouom.neriplayer.core.player.insight.DownloadedInsightWorker
+import moe.ouom.neriplayer.core.player.insight.PlayerManagerPlayingMediaPort
+import moe.ouom.neriplayer.core.player.insight.TrackInsightObserver
+import moe.ouom.neriplayer.core.player.insight.TrackInsightOwner
 import moe.ouom.neriplayer.core.player.lifecycle.NeteaseInputFormat
 import moe.ouom.neriplayer.core.player.lifecycle.PlaybackCacheClearing
 import moe.ouom.neriplayer.core.player.lifecycle.PlayerInitialization
@@ -13,6 +19,9 @@ import moe.ouom.neriplayer.core.player.lifecycle.PlayerRelease
 import moe.ouom.neriplayer.core.player.lifecycle.StorageCacheMaintenance
 import moe.ouom.neriplayer.core.player.lifecycle.engine.PlaybackEngineFactory
 import moe.ouom.neriplayer.core.player.lifecycle.engine.PlayerManagerPlaybackEngineFactoryPort
+import moe.ouom.neriplayer.core.player.lifecycle.quality.OtherQualityCacheCleanup
+import moe.ouom.neriplayer.core.player.lifecycle.quality.PreferencesQualityHoldStore
+import moe.ouom.neriplayer.core.player.lifecycle.quality.chosenQualitiesFlow
 import moe.ouom.neriplayer.core.player.lifecycle.runtime.PlayerEngineHandles
 import moe.ouom.neriplayer.core.player.lifecycle.runtime.PlayerRuntimeSession
 import moe.ouom.neriplayer.core.player.lifecycle.settings.CacheAndQualitySettingsObservers
@@ -50,6 +59,8 @@ import moe.ouom.neriplayer.core.player.url.refresh.CurrentPlaybackMediaOwner
 import moe.ouom.neriplayer.core.player.url.refresh.PlaybackUrlRefreshState
 import moe.ouom.neriplayer.core.player.watchdog.PlaybackRuntimeWatchdog
 import moe.ouom.neriplayer.core.player.watchdog.PlaybackStartupWatchdog
+import moe.ouom.neriplayer.data.stats.insight.TrackInsightRepository
+import moe.ouom.neriplayer.platform.netease.insight.NeteaseTrackInsightSource
 
 internal object PlayerManagerLifecycleWiring {
     fun createAudioOffload(
@@ -91,7 +102,9 @@ internal object PlayerManagerLifecycleWiring {
         stateWriter: PlaybackStateWriter,
         stateClock: PlaybackStatePersistClock,
         playbackProgress: PlaybackProgressOwner,
-        urlRefresh: PlaybackUrlRefreshState
+        urlRefresh: PlaybackUrlRefreshState,
+        status: PlaybackStatusOwner,
+        storageCache: StorageCacheMaintenance
     ): PlayerInitialization = PlayerInitialization(
         engine = engine,
         runtimeSession = session,
@@ -101,8 +114,10 @@ internal object PlayerManagerLifecycleWiring {
             { PlayerDependencies.repositories }, PlayerManagerPlaybackEngineFactoryPort
         ),
         settingsObservers = PlayerSettingsObservers(
-            engine, session, externalLyricOutput, lyricSettings, playHistory, cacheAndQualitySettings,
-            playbackBehaviorSettings, soundSettings, outputSettings, lyricPersistence
+            engine, session, externalLyricOutput, lyricSettings, playHistory,
+            createTrackInsightObserver(engine, nowPlaying), cacheAndQualitySettings,
+            playbackBehaviorSettings, soundSettings, outputSettings, lyricPersistence,
+            createOtherQualityCleanup(engine, status, storageCache), queue.playlistFlow, queueBindings.playlistStarts
         ),
         audioEffectsOwner = audioEffects,
         dlnaPlayback = dlnaPlayback,
@@ -117,6 +132,35 @@ internal object PlayerManagerLifecycleWiring {
         statePersistClock = stateClock,
         playbackProgressOwner = playbackProgress,
         urlRefresh = urlRefresh
+    )
+
+    private fun createOtherQualityCleanup(
+        engine: PlayerEngineHandles,
+        status: PlaybackStatusOwner,
+        storageCache: StorageCacheMaintenance
+    ): OtherQualityCacheCleanup = OtherQualityCacheCleanup(
+        chosenQualities = { PlayerDependencies.repositories.settingsRepo.chosenQualitiesFlow() },
+        holdStore = { PreferencesQualityHoldStore(engine.application) },
+        removeIdleAudio = storageCache::removeIdleAudio,
+        isPlaying = { status.isPlaying.value }
+    )
+
+    private fun createTrackInsightObserver(
+        engine: PlayerEngineHandles,
+        nowPlaying: NowPlayingStateOwner
+    ): TrackInsightObserver = TrackInsightObserver(
+        TrackInsightOwner(
+            AppTrackInsightPort(
+                { engine.application },
+                { TrackInsightRepository.getInstance(engine.application) },
+                { NeteaseTrackInsightSource(PlayerDependencies.repositories.neteaseClient) },
+                PlayerManagerPlayingMediaPort
+            ),
+            AppLocalInsightPort.analysisDispatcher
+        ),
+        nowPlaying,
+        { PlayerDependencies.repositories.settingsRepo },
+        { enabled -> DownloadedInsightWorker.schedule(engine.application, enabled) }
     )
 
     fun createRelease(

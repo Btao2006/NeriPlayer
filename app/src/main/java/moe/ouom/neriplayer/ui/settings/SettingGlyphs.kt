@@ -1,23 +1,23 @@
 package moe.ouom.neriplayer.ui.settings
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.TrendingDown
+import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.rounded.Animation
-import androidx.compose.material.icons.rounded.Deblur
-import androidx.compose.material.icons.rounded.Subtitles
-import androidx.compose.material.icons.rounded.TextFormat
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.Badge
+import androidx.compose.material.icons.rounded.Balance
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.BluetoothDisabled
 import androidx.compose.material.icons.rounded.BlurCircular
 import androidx.compose.material.icons.rounded.BlurLinear
 import androidx.compose.material.icons.rounded.BlurOn
-import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Cable
@@ -25,11 +25,16 @@ import androidx.compose.material.icons.rounded.CallToAction
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.Colorize
+import androidx.compose.material.icons.rounded.Compress
+import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DataObject
+import androidx.compose.material.icons.rounded.Deblur
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
@@ -37,38 +42,58 @@ import androidx.compose.material.icons.rounded.DynamicFeed
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Feedback
 import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FormatLineSpacing
 import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.GTranslate
+import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.Gradient
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.GroupAdd
+import androidx.compose.material.icons.rounded.Healing
+import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.LocalOffer
 import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Mood
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Opacity
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Recommend
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Reorder
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.RocketLaunch
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Sell
 import androidx.compose.material.icons.rounded.SettingsBackupRestore
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material.icons.rounded.Source
@@ -76,27 +101,24 @@ import androidx.compose.material.icons.rounded.SpaceDashboard
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Style
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.SwipeLeft
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tab
 import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.TextFormat
 import androidx.compose.material.icons.rounded.TextIncrease
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Translate
-import androidx.compose.material.icons.rounded.Upload
-import androidx.compose.material.icons.rounded.Vibration
-import androidx.compose.material.icons.rounded.Feedback
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.Update
-import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.Gavel
-import androidx.compose.material.icons.rounded.NewReleases
-import androidx.compose.material.icons.rounded.Code
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Fingerprint
-import androidx.compose.material.icons.rounded.Compress
-import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material.icons.rounded.Usb
+import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.VpnKeyOff
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material.icons.rounded.Warning
@@ -105,17 +127,14 @@ import androidx.compose.material.icons.rounded.Whatshot
 import androidx.compose.material.icons.rounded.ZoomOutMap
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.shape.RoundedCornerShape
 
 /** Per-setting symbol on its own hue; makes each row recognizable at a glance in clean style. */
 internal data class SettingGlyph(val icon: ImageVector, val tint: Color)
@@ -144,18 +163,24 @@ private fun g(icon: ImageVector, tint: Color) = SettingGlyph(icon, tint)
 internal fun settingGlyphFor(key: String): SettingGlyph? = when (key) {
     // general & interface
     "haptic_feedback_enabled" -> g(Icons.Rounded.Vibration, Indigo)
+    "local_library_auto_refresh_enabled" -> g(Icons.Rounded.LibraryMusic, Purple)
     "explore_search_history_enabled" -> g(Icons.Rounded.History, Blue)
     "usb_device_attach_handling_enabled" -> g(Icons.Rounded.Cable, Green)
     "ui_density_scale" -> g(Icons.Rounded.AspectRatio, Blue)
     "playback_service_idle_shutdown_minutes" -> g(Icons.Rounded.PowerSettingsNew, Red)
     "prefer_high_refresh_rate" -> g(Icons.Rounded.Speed, Orange)
+    "hide_tablet_navigation_bar" -> g(Icons.Rounded.Fullscreen, Indigo)
+    "tv_interface" -> g(Icons.Rounded.Tv, Teal)
     "always_record_logs_enabled" -> g(Icons.Rounded.BugReport, Graphite)
     // app updates
     "app_update_check_enabled" -> g(Icons.Rounded.SystemUpdate, Green)
     "app_update_channel" -> g(Icons.Rounded.Layers, Indigo)
     "app_update_delta_enabled" -> g(Icons.Rounded.Compress, Teal)
-    "internationalization_enabled", "internationalization" -> g(Icons.Rounded.Language, Teal)
+    "app_update_github_proxy_enabled" -> g(Icons.Rounded.Hub, Blue)
+    "app_update_github_proxy_address" -> g(Icons.Rounded.Link, Graphite)
+    "internationalization_enabled", "content_region" -> g(Icons.Rounded.Language, Teal)
     "language" -> g(Icons.Rounded.Translate, Blue)
+    "local_only_mode" -> g(Icons.Rounded.PhoneAndroid, Blue)
     "youtube_enabled" -> g(Icons.Rounded.SmartDisplay, Red)
     "bili_skip_segment_prompt_enabled" -> g(Icons.Rounded.FastForward, Pink)
     // theme
@@ -175,6 +200,31 @@ internal fun settingGlyphFor(key: String): SettingGlyph? = when (key) {
     "mobile_data_follow_default_audio_quality" -> g(Icons.Rounded.SignalCellularAlt, Green)
     "mobile_data_downgrade_quality" -> g(Icons.AutoMirrored.Rounded.TrendingDown, Orange)
     "mobile_data_high_risk_prompt_enabled" -> g(Icons.Rounded.Warning, Orange)
+    // playback
+    "keep_last_playback_progress" -> g(Icons.Rounded.Restore, Blue)
+    "remember_long_form_playback_progress" -> g(Icons.Rounded.Bookmark, Teal)
+    "keep_playback_mode_state" -> g(Icons.Rounded.Repeat, Indigo)
+    "playback_sleep_timer_finish_current_on_expiry" -> g(Icons.Rounded.Bedtime, Purple)
+    "playback_fade_in" -> g(Icons.AutoMirrored.Rounded.VolumeDown, Orange)
+    "playback_crossfade_next" -> g(Icons.Rounded.Shuffle, Pink)
+    "playback_high_resolution_output_enabled" -> g(Icons.Rounded.HighQuality, Orange)
+    "compatible_playback_enabled" -> g(Icons.Rounded.Healing, Teal)
+    "playback_volume_normalization_enabled" -> g(Icons.Rounded.Equalizer, Green)
+    "playback_loudness_max_boost_db", "playback_loudness_source_offsets" -> g(Icons.Rounded.Tune, Green)
+    "playback_volume_balance" -> g(Icons.Rounded.Balance, Blue)
+    "allow_mixed_playback" -> g(Icons.Rounded.Layers, Teal)
+    "preempt_audio_focus" -> g(Icons.Rounded.NotificationsActive, Red)
+    "stop_on_bluetooth_disconnect" -> g(Icons.Rounded.BluetoothDisabled, Blue)
+    "bili_sponsor_block_enabled" -> g(Icons.Rounded.ContentCut, Pink)
+    "usb_exclusive_playback" -> g(Icons.Rounded.Usb, Green)
+    "youtube_playback_source" -> g(Icons.Rounded.SmartDisplay, Red)
+    "netease_local_source_fallback" -> g(Icons.Rounded.LibraryMusic, Green)
+    "netease_auto_source_switch" -> g(Icons.Rounded.SwapHoriz, Orange)
+    // on-device models
+    "karaoke_settings" -> g(Icons.Rounded.Mic, Pink)
+    "track_chorus_enabled" -> g(Icons.Rounded.GraphicEq, Orange)
+    "track_mood_enabled" -> g(Icons.Rounded.Mood, Pink)
+    "track_insight_source" -> g(Icons.Rounded.Source, Teal)
     // home & startup
     "default_start_destination" -> g(Icons.Rounded.RocketLaunch, Blue)
     "auto_show_keyboard" -> g(Icons.Rounded.Keyboard, Graphite)
@@ -182,12 +232,14 @@ internal fun settingGlyphFor(key: String): SettingGlyph? = when (key) {
     "home_card_trending" -> g(Icons.Rounded.Whatshot, Orange)
     "home_card_radar" -> g(Icons.Rounded.Radar, Teal)
     "home_card_recommended" -> g(Icons.Rounded.Recommend, Pink)
+    "home_card_podcast" -> g(Icons.Rounded.Podcasts, Purple)
     "home_card_bilibili" -> g(Icons.Rounded.LiveTv, Pink)
     "always_use_new_tab_style" -> g(Icons.Rounded.Tab, Indigo)
     // now playing
     "show_cover_source_badge" -> g(Icons.Rounded.Sell, Teal)
     "nowplaying_song_title_marquee_enabled" -> g(Icons.Rounded.TextFields, Blue)
     "nowplaying_keep_screen_on" -> g(Icons.Rounded.LightMode, Orange)
+    "nowplaying_toolbar_items" -> g(Icons.Rounded.Reorder, Teal)
     "nowplaying_toolbar_dock_enabled" -> g(Icons.Rounded.CallToAction, Slate)
     "nowplaying_immersive_mode" -> g(Icons.Rounded.Fullscreen, Indigo)
     "nowplaying_cover_lyrics_enabled" -> g(Icons.Rounded.Lyrics, Violet)
@@ -198,16 +250,20 @@ internal fun settingGlyphFor(key: String): SettingGlyph? = when (key) {
     "nowplaying_control_size" -> g(Icons.Rounded.ZoomOutMap, Blue)
     // lyrics
     "lyric_font_scale", "lyrics_control_size" -> g(Icons.Rounded.FormatSize, Blue)
+    "lyric_line_spacing_scale" -> g(Icons.Rounded.FormatLineSpacing, Blue)
     "nowplaying_cover_lyric_font_scale" -> g(Icons.Rounded.TextIncrease, Violet)
     "nowplaying_cover_translation_font_scale" -> g(Icons.Rounded.Subtitles, Blue)
     "lyrics_page_lyric_font_scale" -> g(Icons.Rounded.TextFormat, Violet)
     "lyrics_page_translation_font_scale" -> g(Icons.Rounded.GTranslate, Blue)
     "show_lyric_translation" -> g(Icons.Rounded.Translate, Teal)
     "lyric_translation_use_phonetic" -> g(Icons.Rounded.RecordVoiceOver, Teal)
+    "lyric_chinese_conversion_enabled" -> g(Icons.Rounded.SwapHoriz, Teal)
     "advanced_lyrics_enabled" -> g(Icons.Rounded.AutoAwesome, Violet)
     "lyric_blur_enabled" -> g(Icons.Rounded.BlurOn, Violet)
     "lyric_blur_amount" -> g(Icons.Rounded.BlurLinear, Violet)
     "prefer_word_timed_lyrics" -> g(Icons.Rounded.Timer, Orange)
+    "lyric_word_alignment_enabled" -> g(Icons.Rounded.Hearing, Orange)
+    "lyric_word_alignment_always_calibrate" -> g(Icons.Rounded.Tune, Orange)
     "default_lyric_source" -> g(Icons.Rounded.Source, Teal)
     "cloud_music_lyric_default_offset_ms" -> g(Icons.Rounded.Cloud, Red)
     "qq_music_lyric_default_offset_ms" -> g(Icons.Rounded.MusicNote, Green)
@@ -246,7 +302,10 @@ internal fun settingGlyphFor(key: String): SettingGlyph? = when (key) {
     "nowplaying_cover_blur_darken" -> g(Icons.Rounded.Brightness6, Slate)
     // network, downloads & storage
     "bypass_proxy" -> g(Icons.Rounded.VpnKeyOff, Graphite)
+    "listening_mcp_mods" -> g(Icons.Rounded.Extension, Purple)
+    "listening_mcp_usb_only" -> g(Icons.Rounded.Usb, Graphite)
     "download_follow_playback_audio_quality" -> g(Icons.Rounded.Link, Green)
+    "auto_download_favorites_enabled" -> g(Icons.Rounded.Favorite, Red)
     "download_metadata_post_processing_enabled" -> g(Icons.Rounded.LocalOffer, Orange)
     "standardized_lyric_embedding_enabled" -> g(Icons.Rounded.Lyrics, Violet)
     "download_parallelism" -> g(Icons.Rounded.DynamicFeed, Blue)
@@ -258,8 +317,12 @@ internal fun settingGlyphFor(key: String): SettingGlyph? = when (key) {
     "netease_login" -> g(Icons.Rounded.MusicNote, Red)
     "bili_login" -> g(Icons.Rounded.LiveTv, Pink)
     "youtube_login" -> g(Icons.Rounded.SmartDisplay, Red)
+    "favorite_target" -> g(Icons.Rounded.Favorite, Red)
+    "netease_playlist_sync_enabled" -> g(SettingSymbols.PlaylistFavorite, Red)
     "netease_play_history_sync_enabled" -> g(Icons.Rounded.History, Red)
     "bili_play_history_sync_enabled" -> g(Icons.Rounded.History, Pink)
+    "server_play_history_sync_enabled" -> g(Icons.Rounded.History, Teal)
+    "server_favorite_sync_enabled" -> g(Icons.Rounded.Favorite, Teal)
     "playlist_export" -> g(Icons.Rounded.IosShare, Blue)
     "playlist_import" -> g(Icons.Rounded.FileDownload, Green)
     "config_export" -> g(Icons.Rounded.Upload, Blue)
@@ -273,6 +336,7 @@ internal fun settingGlyphFor(key: String): SettingGlyph? = when (key) {
     "listen_together_server" -> g(Icons.Rounded.Dns, Teal)
     "listen_together_nickname" -> g(Icons.Rounded.Badge, Orange)
     "about_debug" -> g(Icons.Rounded.BugReport, Graphite)
+    "about_app_icon" -> g(Icons.Rounded.Palette, Pink)
     "about_version" -> g(Icons.Rounded.Update, Graphite)
     "about_update" -> g(Icons.Rounded.SystemUpdate, Green)
     "about_build_uuid" -> g(Icons.Rounded.Fingerprint, Indigo)
@@ -289,30 +353,31 @@ internal fun settingGlyphFor(key: String): SettingGlyph? = when (key) {
 internal fun settingGlyphForTarget(targetId: String): SettingGlyph? =
     settingGlyphFor(targetId.substringAfter(':'))
 
-@Composable
-internal fun SettingGlyphTile(
-    glyph: SettingGlyph,
-    modifier: Modifier = Modifier,
-    size: Dp = 28.dp
-) {
-    Box(
-        modifier = modifier
-            .size(size)
-            .clip(RoundedCornerShape(size * 0.28f))
-            .background(glyph.tint),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = glyph.icon,
-            contentDescription = null,
-            tint = Color.White,
-            modifier = Modifier.size(size * 0.64f)
-        )
-    }
-}
-
 /** Hand-drawn symbols for concepts Material has no glyph for; 24-unit grid, even-odd cut-outs. */
 internal object SettingSymbols {
+    val PlaylistFavorite: ImageVector by lazy {
+        ImageVector.Builder("PlaylistFavorite", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round) {
+                moveTo(3f, 5f)
+                lineTo(19f, 5f)
+                moveTo(3f, 11f)
+                lineTo(8.5f, 11f)
+                moveTo(3f, 17f)
+                lineTo(8.5f, 17f)
+            }
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(16.5f, 20f)
+                curveTo(15f, 18.6f, 11f, 15.6f, 11f, 12.8f)
+                curveTo(11f, 11f, 12.3f, 9.7f, 14f, 9.7f)
+                curveTo(15f, 9.7f, 15.9f, 10.2f, 16.5f, 11f)
+                curveTo(17.1f, 10.2f, 18f, 9.7f, 19f, 9.7f)
+                curveTo(20.7f, 9.7f, 22f, 11f, 22f, 12.8f)
+                curveTo(22f, 15.6f, 18f, 18.6f, 16.5f, 20f)
+                close()
+            }
+        }.build()
+    }
+
     /** A lyric bubble floating over a screen, with two text lines cut out of it. */
     val FloatingLyrics: ImageVector by lazy {
         ImageVector.Builder("FloatingLyrics", 24.dp, 24.dp, 24f, 24f).apply {

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,12 +30,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
+import moe.ouom.neriplayer.ui.component.control.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import moe.ouom.neriplayer.ui.component.control.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import moe.ouom.neriplayer.ui.component.control.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -45,6 +46,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Density
@@ -80,6 +83,7 @@ import moe.ouom.neriplayer.data.model.settings.lyrics.resolveFloatingLyricsWidth
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
+import moe.ouom.neriplayer.ui.theme.NeriMotion.spring
 
 private val HandleTouchWidth = 28.dp
 private val CenterSnapDistance = 12.dp
@@ -150,7 +154,7 @@ internal fun FloatingLyricsPositionEditor(
                 // 悬浮窗按应用 resources 的密度换算尺寸，不受应用内 UI 缩放影响，画布要和它一致
                 CompositionLocalProvider(LocalDensity provides overlayDensity) {
                     PositionCanvas(
-                        preferences = draft,
+                        preferences = draft.copy(lineSpacingScale = preferences.lineSpacingScale),
                         landscape = landscape,
                         screenWidthPx = screenWidthPx,
                         screenHeightPx = screenHeightPx,
@@ -159,7 +163,7 @@ internal fun FloatingLyricsPositionEditor(
                 }
             }
             val blockInLowerHalf = resolveFloatingLyricsPositionY(draft, landscape) > 0.5f
-            val panelBias by animateFloatAsState(if (blockInLowerHalf) -1f else 1f, label = "editor_panel_bias")
+            val panelBias by animateFloatAsState(if (blockInLowerHalf) -1f else 1f, spring(), label = "editor_panel_bias")
             EditorPanel(
                 preferences = draft,
                 landscape = landscape,
@@ -378,8 +382,9 @@ private fun EditorPanel(
         color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
         tonalElevation = 6.dp
     ) {
+        // 只有“完成”会保存位置，矮窗口放不下时要能滚到它
         Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -420,18 +425,22 @@ private fun EditorPanel(
                 TextButton(onClick = onCancel) {
                     Text(stringResource(CoreCommonR.string.action_cancel))
                 }
-                Box(Modifier.weight(1f))
-                OutlinedButton(onClick = onCenter) {
-                    Text(
-                        stringResource(CoreCommonR.string.settings_floating_lyrics_editor_center),
-                        textAlign = TextAlign.Center
-                    )
-                }
-                OutlinedButton(onClick = onReset) {
-                    Text(stringResource(CoreCommonR.string.action_reset))
-                }
-                Button(onClick = onDone) {
-                    Text(stringResource(CoreCommonR.string.action_done))
+                FlowRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                ) {
+                    OutlinedButton(onClick = onCenter) {
+                        Text(
+                            stringResource(CoreCommonR.string.settings_floating_lyrics_editor_center),
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                    OutlinedButton(onClick = onReset) {
+                        Text(stringResource(CoreCommonR.string.action_reset))
+                    }
+                    Button(onClick = onDone) {
+                        Text(stringResource(CoreCommonR.string.action_done))
+                    }
                 }
             }
         }

@@ -12,7 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import moe.ouom.neriplayer.ui.screen.nowplaying.collectPlaybackPosition
 import kotlinx.coroutines.flow.StateFlow
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.model.stableKey
@@ -23,6 +23,10 @@ import moe.ouom.neriplayer.lyrics.parser.hasWordTimedEntries
 import moe.ouom.neriplayer.ui.component.lyrics.LyricVisualSpec
 import moe.ouom.neriplayer.ui.component.lyrics.SyncedLyricsView
 import moe.ouom.neriplayer.ui.component.lyrics.resolveLyricEdgeFadeHeight
+import moe.ouom.neriplayer.ui.playback.gesture.modGestures
+import moe.ouom.neriplayer.ui.playback.gesture.modLyricHold
+import moe.ouom.neriplayer.ui.playback.gesture.modLyricTap
+import moe.ouom.neriplayer.mod.manifest.GestureArea
 
 internal data class NowPlayingSyncedLyricContent(
     val lines: List<LyricEntry>,
@@ -39,10 +43,11 @@ internal fun buildNowPlayingSyncedLyricContent(
     showSecondary: Boolean,
     usePhonetic: Boolean,
     song: SongItem?,
-    offsetMs: Long
+    offsetMs: Long,
+    plainLines: List<LyricEntry> = lines.flattenWordTimedEntries()
 ): NowPlayingSyncedLyricContent = NowPlayingSyncedLyricContent(
     // 展平后无法辨认逐词来源，需要同时保留普通显示的双语处理开关
-    lines = lines.flattenWordTimedEntries(),
+    lines = plainLines,
     translatedLines = nowPlayingSecondaryLyrics(showSecondary, secondaryLines),
     showTranslatedLines = showSecondary && !usePhonetic,
     playbackSessionKey = song?.stableKey(),
@@ -154,12 +159,12 @@ internal fun NowPlayingLyricsPane(
     actions: NowPlayingSyncedLyricActions,
     modifier: Modifier
 ) {
-    val currentPosition by playback.positionFlow.collectAsStateWithLifecycle()
+    val currentPosition by playback.positionFlow.collectPlaybackPosition()
     SyncedLyricsView(
         lyrics = content.lines,
         bilingualDisplayEnabled = content.bilingualDisplayEnabled,
         currentTimeMs = resolveNowPlayingLyricsPosition(playback.previewPositionMs, currentPosition),
-        modifier = modifier,
+        modifier = modifier.modGestures(GestureArea.Lyrics),
         textColor = style.textColor,
         fontSize = style.fontSize,
         translationFontSize = style.translationFontSize,
@@ -167,8 +172,8 @@ internal fun NowPlayingLyricsPane(
         lyricOffsetMs = content.offsetMs,
         lyricBlurEnabled = style.blurEnabled,
         lyricBlurAmount = style.blurAmount,
-        onLyricClick = actions.onClick,
-        onLyricLongClick = actions.onLongClick,
+        onLyricClick = modLyricTap(actions.onClick),
+        onLyricLongClick = modLyricHold(actions.onLongClick),
         translatedLyrics = content.translatedLines,
         isPlaying = playback.isPlaying,
         playbackSpeed = playback.speed,

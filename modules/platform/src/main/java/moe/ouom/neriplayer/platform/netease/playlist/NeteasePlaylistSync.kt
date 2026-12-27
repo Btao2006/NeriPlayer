@@ -17,9 +17,10 @@ enum class NeteasePlaylistSyncMessage {
     ALL_SYNCED
 }
 
-/** [pause] 阻塞当前线程指定毫秒数, 用于网易云限流时退避 */
+/** [pause] 阻塞当前线程指定毫秒数, 用于网易云限流时退避。[once] 为 true 时写入的请求只发一次, 没有得到答复就停下 */
 class NeteasePlaylistSync(
     private val pause: (Long) -> Unit,
+    private val once: Boolean = false,
     private val message: (NeteasePlaylistSyncMessage) -> String?
 ) {
     fun filterNeteaseLikeSyncCandidates(songs: List<SongItem>): List<SongItem> {
@@ -36,7 +37,7 @@ class NeteasePlaylistSync(
                 throw IOException(message(NeteasePlaylistSyncMessage.LOGIN_REQUIRED))
             }
             runCatching { client.ensureWeapiSession() }.onFailure {
-                NPLogger.w("LocalPlaylistRepo", "ensureWeapiSession failed: ${it.message}")
+                NPLogger.w("LocalPlaylistRepo", "ensureWeapiSession failed: ${it.message}", it)
             }
             val uid = client.getCurrentUserId()
             parseNeteaseRemotePlaylists(
@@ -89,7 +90,7 @@ class NeteasePlaylistSync(
             }
 
             runCatching { client.ensureWeapiSession() }.onFailure {
-                NPLogger.w("LocalPlaylistRepo", "ensureWeapiSession failed: ${it.message}")
+                NPLogger.w("LocalPlaylistRepo", "ensureWeapiSession failed: ${it.message}", it)
             }
 
             val validatedSummary = validateNeteaseSyncCandidates(client, localSummary)
@@ -129,7 +130,8 @@ class NeteasePlaylistSync(
     suspend fun prepareNeteasePlaylistSyncPlan(
         client: NeteaseClient,
         targetPlaylistId: Long,
-        songs: List<SongItem>
+        songs: List<SongItem>,
+        exactIds: Boolean = false
     ): NeteaseLikeSyncPlan {
         return withContext(Dispatchers.IO) {
             if (targetPlaylistId <= 0L) {
@@ -181,7 +183,7 @@ class NeteasePlaylistSync(
             }
 
             runCatching { client.ensureWeapiSession() }.onFailure {
-                NPLogger.w("LocalPlaylistRepo", "ensureWeapiSession failed: ${it.message}")
+                NPLogger.w("LocalPlaylistRepo", "ensureWeapiSession failed: ${it.message}", it)
             }
 
             val validatedSummary = validateNeteaseSyncCandidates(client, localSummary)
@@ -202,6 +204,7 @@ class NeteasePlaylistSync(
                 targetPlaylistId = targetPlaylistId,
                 totalSongs = songs.size,
                 validatedSummary = validatedSummary,
+                exactIds = exactIds,
                 allSyncedMessage = { message(NeteasePlaylistSyncMessage.ALL_SYNCED) }
             ).toLikeSyncPlan()
         }
@@ -239,13 +242,17 @@ class NeteasePlaylistSync(
         }
     }
 
+    /** 用户指定要加入某一首时把 [exactIds] 设为 true，歌单里有同名的另一个版本也照样加入 */
     suspend fun syncSongsToNeteasePlaylist(
         client: NeteaseClient,
         targetPlaylistId: Long,
-        songs: List<SongItem>
+        songs: List<SongItem>,
+        exactIds: Boolean = false
     ): NeteaseLikeSyncResult {
         return withContext(Dispatchers.IO) {
-            val plan = prepareNeteasePlaylistSyncPlan(client, targetPlaylistId, songs)
+            // 比对以前就定下是哪个账号，比对的时候换了账号就写不进去
+            val session = if (once) client.openFavoriteSession(once = true) ?: throw IOException(message(NeteasePlaylistSyncMessage.LOGIN_REQUIRED)) else null
+            val plan = prepareNeteasePlaylistSyncPlan(client, targetPlaylistId, songs, exactIds)
             if (songs.isEmpty()) {
                 return@withContext plan.toLikeSyncResult(targetPlaylistId)
             }
@@ -260,11 +267,16 @@ class NeteasePlaylistSync(
                 return@withContext plan.toLikeSyncResult(targetPlaylistId)
             }
 
-            val addSession = NeteasePlaylistAddSession(client, targetPlaylistId, pause)
+            val addSession = if (session != null) {
+                NeteasePlaylistAddSession(client, targetPlaylistId, pause, once = true) { session.addToPlaylist(targetPlaylistId, it) }
+            } else {
+                NeteasePlaylistAddSession(client, targetPlaylistId, pause)
+            }
             val addResult = addNeteasePlaylistSongIdsInBatches(
                 songIds = candidates.map(NeteaseResolvedCandidate::neteaseId),
                 batchSize = NETEASE_PLAYLIST_ADD_BATCH_SIZE,
                 pause = pause,
+                maxRetries = if (once) 0 else NETEASE_PLAYLIST_ADD_MAX_TRANSIENT_RETRIES,
                 addBatch = addSession::add
             )
             val reconciled = reconcileNeteasePlaylistAddResult(client, targetPlaylistId, addResult)
@@ -279,6 +291,11 @@ class NeteasePlaylistSync(
                 )
             }
 
+            NPLogger.i(
+                "LocalPlaylistRepo",
+                "NetEase playlist sync finished: playlistId=$targetPlaylistId, pending=${candidates.size}, added=${reconciled.addedIds.size}, " +
+                    "failed=${failedSongResolution.unresolvedFailedIds.size}, unavailable=${failedSongResolution.skippedUnsupported}"
+            )
             plan.toLikeSyncResult(
                 targetPlaylistId = targetPlaylistId,
                 added = reconciled.addedIds.size,

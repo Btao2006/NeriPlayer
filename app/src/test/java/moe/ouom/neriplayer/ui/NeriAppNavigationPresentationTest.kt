@@ -3,6 +3,7 @@ package moe.ouom.neriplayer.ui
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavDestination
 import moe.ouom.neriplayer.navigation.Destinations
+import moe.ouom.neriplayer.ui.screen.tab.home.HomeUsageSnapshot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -51,16 +52,40 @@ class NeriAppNavigationPresentationTest {
         assertEquals(permanent + Destinations.Debug, appMainTabItems(false, true).map { it.first })
         assertEquals(listOf(Destinations.Home) + permanent + Destinations.Debug,
             appMainTabItems(true, true).map { it.first })
+        assertEquals(
+            listOf(Destinations.Library, Destinations.Settings),
+            appMainTabItems(showHomeTab = false, devModeEnabled = false, showExploreTab = false).map { it.first }
+        )
+    }
+
+    @Test
+    fun `a page whose tab is taken away is offline even with a connection`() {
+        val shown = AppHomeAvailability(HomeUsageSnapshot(), hasRecentUsage = false, available = true, showHomeTab = true)
+        val hidden = shown.copy(showHomeTab = false, showExploreTab = false)
+        for (offline in listOf(false, true)) {
+            assertEquals(offline, shown.homeOffline(offline))
+            assertEquals(offline, shown.exploreOffline(offline))
+            assertEquals(true, hidden.homeOffline(offline))
+            assertEquals(true, hidden.exploreOffline(offline))
+        }
     }
 
     @Test
     fun `cover blur takes priority and audio analysis follows the dynamic background`() {
-        assertEquals(NowPlayingBackgroundMode(false, false), resolveNowPlayingBackgroundMode(false, false, true))
-        assertEquals(NowPlayingBackgroundMode(false, false), resolveNowPlayingBackgroundMode(true, true, true))
-        assertEquals(NowPlayingBackgroundMode(false, false), resolveNowPlayingBackgroundMode(false, true, false))
-        assertEquals(NowPlayingBackgroundMode(true, false), resolveNowPlayingBackgroundMode(true, false, false))
-        assertEquals(NowPlayingBackgroundMode(true, true), resolveNowPlayingBackgroundMode(true, false, true))
+        assertEquals(NowPlayingBackgroundMode(false, false), backgroundMode(false, false, true))
+        assertEquals(NowPlayingBackgroundMode(false, false), backgroundMode(true, true, true))
+        assertEquals(NowPlayingBackgroundMode(false, false), backgroundMode(false, true, false))
+        assertEquals(NowPlayingBackgroundMode(true, false), backgroundMode(true, false, false))
+        assertEquals(NowPlayingBackgroundMode(true, true), backgroundMode(true, false, true))
     }
+
+    @Test
+    fun `systems without runtime shaders neither show the background nor analyse audio for it`() {
+        assertEquals(NowPlayingBackgroundMode(false, false), backgroundMode(true, false, true, shaders = false))
+    }
+
+    private fun backgroundMode(dynamic: Boolean, blur: Boolean, reactive: Boolean, shaders: Boolean = true) =
+        resolveNowPlayingBackgroundMode(dynamic, blur, reactive, shaders)
 
     private fun entry(route: String): NavBackStackEntry {
         val destination = mock(NavDestination::class.java)

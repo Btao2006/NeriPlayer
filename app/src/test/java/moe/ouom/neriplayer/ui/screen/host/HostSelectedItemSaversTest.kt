@@ -4,8 +4,11 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.SaverScope
 import moe.ouom.neriplayer.data.model.BiliUploaderSummary
 import moe.ouom.neriplayer.data.model.NeteaseArtistSummary
+import moe.ouom.neriplayer.data.model.netease.podcast.NeteasePodcastRadio
 import moe.ouom.neriplayer.data.model.stats.UsageEntry
+import moe.ouom.neriplayer.platform.subsonic.repository.ServerCollectionKind
 import moe.ouom.neriplayer.ui.util.toSaveMap
+import moe.ouom.neriplayer.ui.viewmodel.podcast.HomePodcastSource
 import moe.ouom.neriplayer.ui.viewmodel.tab.AlbumSummary
 import moe.ouom.neriplayer.ui.viewmodel.tab.BiliPlaylist
 import moe.ouom.neriplayer.ui.viewmodel.tab.BiliPlaylistKind
@@ -40,6 +43,7 @@ class HostSelectedItemSaversTest {
         trackCount = 5
     )
     private val artist = NeteaseArtistSummary(id = 42L, name = "Artist")
+    private val podcast = NeteasePodcastRadio(77L, "Podcast", "podcast-cover", "Host", programCount = 9)
 
     @Test
     fun `library saver round trips every selected item type`() {
@@ -47,6 +51,7 @@ class HostSelectedItemSaversTest {
             null,
             LibrarySelectedItem.Local(playlistId = 11L),
             LibrarySelectedItem.LocalArtist(artistName = "Local Artist"),
+            LibrarySelectedItem.LocalImport,
             LibrarySelectedItem.ServerAlbum("server-a", "album / 中文", "Album", "Artist", "opaque-cover", 12),
             LibrarySelectedItem.ServerArtist("server-a", "artist / 中文", "Artist", "opaque-cover", 3),
             LibrarySelectedItem.ServerArtist("server-a", "artist / 中文", "Artist", null, 3, "last-song-cover"),
@@ -54,6 +59,7 @@ class HostSelectedItemSaversTest {
             LibrarySelectedItem.Netease(playlist),
             LibrarySelectedItem.NeteaseAlbum(album),
             LibrarySelectedItem.NeteaseCloud,
+            LibrarySelectedItem.NeteasePodcast(podcast),
             LibrarySelectedItem.NeteaseArtist(artist),
             LibrarySelectedItem.NeteaseArtistAlbum(artist, album),
             LibrarySelectedItem.Bili(bili),
@@ -93,6 +99,10 @@ class HostSelectedItemSaversTest {
                 "name" to "Album", "artist" to "Artist", "coverUrl" to null, "songCount" to 12),
             LibrarySelectedItem.ServerAlbum("server-a", "album / 中文", "Album", "Artist", null, 12).saveState()
         )
+        val playlist = LibrarySelectedItem.ServerAlbum("server-a", "list / 中文", "List", "Owner", null, 12, kind = ServerCollectionKind.PLAYLIST)
+        assertEquals("PLAYLIST", playlist.saveState()["kind"])
+        assertEquals(playlist, restore(librarySelectedItemSaver, playlist.saveState()))
+        assertEquals(playlist, LibrarySelectedItem.ServerAlbum(playlist.summary()))
         assertEquals(
             mapOf("type" to "serverArtist", "profileId" to "server-a", "artistId" to "artist / 中文",
                 "name" to "Artist", "coverUrl" to null, "albumCount" to 3),
@@ -175,6 +185,9 @@ class HostSelectedItemSaversTest {
             HomeSelectedItem.YouTubeMusic(youtube),
             HomeSelectedItem.NeteaseSongSection(NeteaseHomeSongSource.TOP_SOARING),
             HomeSelectedItem.NeteasePlaylistSection(NeteaseHomePlaylistSource.PERSONALIZED),
+            HomeSelectedItem.PodcastSection(HomePodcastSource.HOT),
+            HomeSelectedItem.Podcast(podcast),
+            HomeSelectedItem.Podcast(podcast, HomePodcastSource.RECOMMENDED),
             HomeSelectedItem.NeteasePlaylistSectionDetail(
                 playlist = playlist,
                 parentSource = NeteaseHomePlaylistSource.HOT_PLAYLISTS
@@ -186,6 +199,8 @@ class HostSelectedItemSaversTest {
         assertNull(restore(homeSelectedItemSaver, mapOf("type" to "hot", "monthly" to true)))
         assertNull(restore(homeSelectedItemSaver, mapOf("type" to "localArtist", "artistName" to "")))
         assertNull(restore(homeSelectedItemSaver, mapOf("type" to "local")))
+        assertNull(restore(homeSelectedItemSaver, mapOf("type" to "podcastSection", "source" to "gone")))
+        assertNull(restore(homeSelectedItemSaver, mapOf("type" to "podcast")))
     }
 
     @Test

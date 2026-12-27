@@ -13,14 +13,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material3.CircularProgressIndicator
+import moe.ouom.neriplayer.ui.component.control.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import moe.ouom.neriplayer.ui.component.control.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
+import moe.ouom.neriplayer.ui.component.control.RadioButton
+import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.ui.component.common.NeriSwitch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,7 +30,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,6 +48,7 @@ import moe.ouom.neriplayer.data.model.bilibili.subtitle.BILI_SUBTITLE_LANGUAGE_A
 import moe.ouom.neriplayer.data.model.bilibili.subtitle.BiliSubtitleTrack
 import moe.ouom.neriplayer.platform.bilibili.api.client.BiliClient
 import moe.ouom.neriplayer.platform.bilibili.lyrics.BiliSubtitleLyricsLoader
+import moe.ouom.neriplayer.ui.util.rememberStorageSafeScope
 
 /** CC 字幕选择面板的加载结果 */
 internal sealed interface BiliCcSubtitleState {
@@ -74,7 +75,7 @@ internal fun BiliCcSubtitleContent(
     onDismiss: () -> Unit
 ) {
     val settingsRepo = AppContainer.settingsRepo
-    val scope = rememberCoroutineScope()
+    val scope = rememberStorageSafeScope()
     val selectedLanguage by settingsRepo.biliCcSubtitleLanguageFlow
         .collectAsStateWithLifecycle(initialValue = BILI_SUBTITLE_LANGUAGE_AUTO)
     val lyricsEnabled by settingsRepo.biliCcSubtitleLyricsEnabledFlow
@@ -95,7 +96,8 @@ internal fun BiliCcSubtitleContent(
             )
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            NPLogger.w("BiliCcSubtitle", "Load subtitle tracks failed: song=$songKey", error)
             BiliCcSubtitleState.Failed
         }
     }

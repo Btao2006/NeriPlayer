@@ -1,5 +1,6 @@
 package moe.ouom.neriplayer.core.player.download.lyrics
 
+import moe.ouom.neriplayer.common.logging.logFallback
 import moe.ouom.neriplayer.core.player.download.DownloadedSidecarReferences
 import moe.ouom.neriplayer.data.model.SongSourceTags
 import moe.ouom.neriplayer.core.download.host.DownloadHosts
@@ -12,6 +13,7 @@ import moe.ouom.neriplayer.common.R as CoreCommonR
 import moe.ouom.neriplayer.core.download.ManagedDownloadStorage
 import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.data.model.SongItem
+import moe.ouom.neriplayer.data.model.extension.isModSong
 import moe.ouom.neriplayer.data.model.server.isServerSong
 import moe.ouom.neriplayer.lyrics.parser.toEditableLyricsText
 import moe.ouom.neriplayer.platform.subsonic.api.SubsonicException
@@ -108,6 +110,12 @@ internal object AudioDownloadLyricsCoordinator {
                         lyricText = repository.lyrics(song).toEditableLyricsText().takeIf(String::isNotBlank)
                     }
                 }
+                song.isModSong() -> {
+                    val provided = DownloadHosts.sources.modAudio?.lyrics(song)
+                    if (shouldFetchPrimaryLyric) lyricText = lyricText ?: provided?.lyric
+                    if (shouldFetchTranslatedLyric) translatedText = translatedText ?: provided?.translated
+                    romanizedText = resolveLocalLyric(song.matchedRomanizedLyric) ?: provided?.romanized?.takeIf { shouldFetchRomanizedLyric }
+                }
                 isYouTubeMusic -> {
                     if (lyricText == null && shouldFetchPrimaryLyric) {
                         lyricText = downloadYouTubeMusicLyrics(song)
@@ -123,15 +131,9 @@ internal object AudioDownloadLyricsCoordinator {
                         shouldFetchRomanizedLyric =
                             shouldFetchRomanizedLyric && romanizedText == null
                     )
-                    if (lyricText == null && shouldFetchPrimaryLyric) {
-                        lyricText = downloaded.lyricText
-                    }
-                    if (translatedText == null && shouldFetchTranslatedLyric) {
-                        translatedText = downloaded.translatedText
-                    }
-                    if (romanizedText == null && shouldFetchRomanizedLyric) {
-                        romanizedText = downloaded.romanizedText
-                    }
+                    if (shouldFetchPrimaryLyric) lyricText = lyricText ?: downloaded.lyricText
+                    if (shouldFetchTranslatedLyric) translatedText = translatedText ?: downloaded.translatedText
+                    if (shouldFetchRomanizedLyric) romanizedText = romanizedText ?: downloaded.romanizedText
                 }
             }
             ensureNotCancelled(
@@ -358,7 +360,7 @@ internal object AudioDownloadLyricsCoordinator {
                     artistName = song.artist,
                     durationSeconds = durationSec
                 )
-            }.getOrNull()
+            }.logFallback(TAG) { "LRCLIB 歌词查询失败，改用 YouTube Music: ${song.name}" }.getOrNull()
             val syncedLyrics = lrcLibResult?.syncedLyrics?.takeIf(String::isNotBlank)
             val plainLyrics = lrcLibResult?.plainLyrics?.takeIf(String::isNotBlank)
             when {
@@ -379,7 +381,7 @@ internal object AudioDownloadLyricsCoordinator {
                 }
             }
         } catch (error: Exception) {
-            NPLogger.w(TAG, "YouTube Music 歌词下载失败: ${song.name} - ${error.message}")
+            NPLogger.w(TAG, "YouTube Music 歌词下载失败: ${song.name} - ${error.message}", error)
             null
         }
     }
@@ -427,7 +429,7 @@ internal object AudioDownloadLyricsCoordinator {
                 }
             )
         } catch (error: Exception) {
-            NPLogger.w(TAG, "网易云歌词下载失败: ${song.name} - ${error.message}")
+            NPLogger.w(TAG, "网易云歌词下载失败: ${song.name} - ${error.message}", error)
             DownloadedLyrics()
         }
     }

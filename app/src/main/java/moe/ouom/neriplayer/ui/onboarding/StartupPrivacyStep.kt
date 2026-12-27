@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,7 +28,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
@@ -68,16 +66,15 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import moe.ouom.neriplayer.R as AppR
 import moe.ouom.neriplayer.ui.haptic.HapticIconButton
-import moe.ouom.neriplayer.ui.theme.ContinuousRoundedCornerShape
 import moe.ouom.neriplayer.ui.theme.NeriDesign
 
-private data class StartupPrivacyPrinciple(
+internal data class StartupPrivacyPrinciple(
     val icon: ImageVector,
     val titleRes: Int,
     val bodyRes: Int
 )
 
-private val StartupPrivacyPrinciples = listOf(
+internal val StartupPrivacyPrinciples = listOf(
     StartupPrivacyPrinciple(Icons.Rounded.LibraryMusic, AppR.string.disclaimer_summary_content_title, AppR.string.disclaimer_summary_content_body),
     StartupPrivacyPrinciple(Icons.Rounded.PhonelinkLock, AppR.string.disclaimer_summary_data_title, AppR.string.disclaimer_summary_data_body),
     StartupPrivacyPrinciple(Icons.Rounded.CloudSync, AppR.string.disclaimer_summary_sync_title, AppR.string.disclaimer_summary_sync_body),
@@ -151,28 +148,13 @@ private fun StartupPrivacyPrincipleCard(
     OnboardingGlassSurface(
         modifier = modifier,
         shape = OnboardingCardShape,
-        color = colors.surfaceContainerHigh
+        color = onboardingCardColor()
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .background(
-                        if (clean) colors.primary.copy(alpha = 0.12f) else colors.primaryContainer,
-                        if (clean) ContinuousRoundedCornerShape(12.dp) else RoundedCornerShape(12.dp)
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    principle.icon,
-                    contentDescription = null,
-                    tint = if (clean) colors.primary else colors.onPrimaryContainer,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
+            StartupIconTile(principle.icon, size = 38.dp)
             Text(
                 text = stringResource(principle.titleRes),
                 style = MaterialTheme.typography.titleSmall,
@@ -227,7 +209,7 @@ private fun StartupPrivacyPolicyCard(onClick: () -> Unit, modifier: Modifier = M
             .clip(OnboardingCardShape)
             .clickable(role = Role.Button, onClick = onClick),
         shape = OnboardingCardShape,
-        color = colors.surfaceContainerHigh,
+        color = onboardingCardColor(),
         border = if (clean) BorderStroke(0.5.dp, colors.outlineVariant) else null
     ) {
         Row(
@@ -258,9 +240,9 @@ private fun StartupPrivacyPolicyCard(onClick: () -> Unit, modifier: Modifier = M
     }
 }
 
-private data class StartupPolicySection(val titleRes: Int, val lineRes: List<Int>)
+internal data class StartupPolicySection(val titleRes: Int, val lineRes: List<Int>)
 
-private val StartupPolicySections = listOf(
+internal val StartupPolicySections = listOf(
     StartupPolicySection(AppR.string.disclaimer_section1_title, listOf(AppR.string.disclaimer_section1_body)),
     StartupPolicySection(
         AppR.string.disclaimer_section2_title,

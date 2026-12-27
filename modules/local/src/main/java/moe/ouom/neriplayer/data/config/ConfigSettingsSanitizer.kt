@@ -1,5 +1,8 @@
 package moe.ouom.neriplayer.data.config
 
+import moe.ouom.neriplayer.common.device.isLandscapeDevice
+import moe.ouom.neriplayer.common.logging.NPLogger
+import moe.ouom.neriplayer.common.logging.logFallback
 import moe.ouom.neriplayer.data.model.config.TypedPreferenceSnapshot
 import moe.ouom.neriplayer.data.model.config.AppConfigImportWarning
 
@@ -45,13 +48,19 @@ import moe.ouom.neriplayer.data.model.settings.lyrics.normalizeFloatingLyricsLon
 import moe.ouom.neriplayer.data.model.settings.lyrics.normalizeFloatingLyricsLandscapeWidthDp
 import moe.ouom.neriplayer.lyrics.offset.normalizeLyricDefaultOffsetMs
 import moe.ouom.neriplayer.data.settings.lyrics.normalizeLyricFontScale
+import moe.ouom.neriplayer.data.model.settings.lyrics.normalizeLyricLineSpacingScale
 import java.util.Locale
+import moe.ouom.neriplayer.data.settings.playback.TrackInsightSourcePolicy
 
 internal class ConfigSettingsSanitizer(private val context: Context) {
+    private companion object {
+        const val TAG = "ConfigSettingsSanitizer"
+    }
+
     private val floatSettingNormalizers = FLOAT_SETTING_NORMALIZERS +
         (SettingsKeys.UI_DENSITY_SCALE.name to { scale: Float ->
             val configuration = context.resources.configuration
-            UiDensityScalePreference.forDevice(configuration.smallestScreenWidthDp, configuration.uiMode)
+            UiDensityScalePreference.forDevice(configuration.smallestScreenWidthDp, configuration.uiMode, context.isLandscapeDevice())
                 .normalize(scale)
         })
 
@@ -88,8 +97,19 @@ internal class ConfigSettingsSanitizer(private val context: Context) {
             ints = ints,
             longs = longs,
             strings = strings
-        )
+        ).also { logSanitizedSettings(snapshot, it) }
     }
+
+    // 只记键名，值里可能有代理地址和目录
+    private fun logSanitizedSettings(source: TypedPreferenceSnapshot, result: TypedPreferenceSnapshot) {
+        val before = source.allValues()
+        val after = result.allValues()
+        val dropped = before.keys - after.keys
+        val adjusted = after.keys.filter { before[it] != after[it] }
+        NPLogger.i(TAG, "Config settings checked: kept=${after.size}, dropped=$dropped, adjusted=$adjusted")
+    }
+
+    private fun TypedPreferenceSnapshot.allValues(): Map<String, Any> = booleans + floats + ints + longs + strings
 
     private fun sanitizeFloatSettings(
         source: Map<String, Float>,
@@ -209,6 +229,9 @@ internal class ConfigSettingsSanitizer(private val context: Context) {
         sanitizeStringValue(strings, SettingsKeys.DEFAULT_LYRIC_SOURCE.name, onAdjusted) {
             LyricSourcePreferencePolicy.normalize(it)
         }
+        sanitizeStringValue(strings, SettingsKeys.TRACK_INSIGHT_SOURCE.name, onAdjusted) {
+            TrackInsightSourcePolicy.normalize(it)
+        }
         sanitizeStringValue(strings, SettingsKeys.BILI_AUDIO_QUALITY.name, onAdjusted) {
             normalizeChoice(it, BILI_AUDIO_QUALITY_VALUES, DEFAULT_BILI_AUDIO_QUALITY)
         }
@@ -318,6 +341,7 @@ internal class ConfigSettingsSanitizer(private val context: Context) {
             return
         }
         val access = inspectPersistedTreeAccess(normalized)
+        NPLogger.i(TAG, "Imported download directory access: $access")
         when {
             shouldClearImportedDownloadDirectory(access) -> {
                 strings.removeDownloadDirectory()
@@ -353,7 +377,7 @@ internal class ConfigSettingsSanitizer(private val context: Context) {
         val uri = runCatching { uriString.toUri() }.getOrNull() ?: return false
         return runCatching {
             context.contentResolver.openInputStream(uri)?.use { true } ?: false
-        }.getOrDefault(false)
+        }.logFallback(TAG) { "Imported background image is not readable on this device" }.getOrDefault(false)
     }
 
     private fun inspectPersistedTreeAccess(uriString: String): PersistedTreeAccess {
@@ -440,6 +464,7 @@ private val FLOAT_SETTING_NORMALIZERS: Map<String, (Float) -> Float> = buildMap 
         SettingsKeys.LYRICS_PAGE_LYRIC_FONT_SCALE,
         SettingsKeys.LYRICS_PAGE_TRANSLATION_FONT_SCALE
     ).forEach { key -> put(key.name) { normalizeLyricFontScale(it) } }
+    put(SettingsKeys.LYRIC_LINE_SPACING_SCALE.name) { normalizeLyricLineSpacingScale(it) }
     listOf(
         SettingsKeys.FLOATING_LYRICS_POSITION_X,
         SettingsKeys.FLOATING_LYRICS_POSITION_Y,

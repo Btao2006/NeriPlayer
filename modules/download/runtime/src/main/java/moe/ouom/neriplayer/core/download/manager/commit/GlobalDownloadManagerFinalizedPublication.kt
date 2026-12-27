@@ -1,5 +1,6 @@
 package moe.ouom.neriplayer.core.download.manager.commit
 
+import moe.ouom.neriplayer.core.download.host.DownloadHosts
 import moe.ouom.neriplayer.core.download.manager.facade.DownloadTaskPresentationUpdates
 import android.content.Context
 import android.media.MediaExtractor
@@ -79,7 +80,8 @@ internal suspend fun inspectFinalizedDownloadedAudio(
             NPLogger.w(
                 TAG,
                 "最终音频平台解析失败，继续容器校验: " +
-                    "audio=${audio.logicalName}, error=${error.javaClass.simpleName}: ${error.message}"
+                    "audio=${audio.logicalName}, error=${error.javaClass.simpleName}: ${error.message}",
+                error
             )
             FinalizedDownloadedAudioProbe(readable = false, durationMs = null)
         } finally {
@@ -95,7 +97,8 @@ internal suspend fun inspectFinalizedDownloadedAudio(
             NPLogger.w(
                 TAG,
                 "最终音频 TagLib 解析失败，继续备用校验: " +
-                    "audio=${audio.logicalName}, error=${error.javaClass.simpleName}: ${error.message}"
+                    "audio=${audio.logicalName}, error=${error.javaClass.simpleName}: ${error.message}",
+                error
             )
             null
         }
@@ -114,7 +117,8 @@ internal suspend fun inspectFinalizedDownloadedAudio(
                 NPLogger.w(
                     TAG,
                     "最终音频 MP4 备用解析失败，继续平台元数据校验: " +
-                        "audio=${audio.logicalName}, error=${error.javaClass.simpleName}: ${error.message}"
+                        "audio=${audio.logicalName}, error=${error.javaClass.simpleName}: ${error.message}",
+                    error
                 )
                 null
             }
@@ -483,6 +487,12 @@ internal class DownloadFinalizedPublication(
             terminalTemporaryWriteTargets = terminalTemporaryWriteTargets,
             terminalTemporaryWriteCleanupRecorded = terminalTemporaryWriteCleanupRecorded
         )
+        NPLogger.i(
+            TAG,
+            "下载完成并已发布: song=${song.name}, songKey=$songKey, operationId=$operationId, " +
+                "file=${finalizedAudio.name}, size=${finalizedAudio.sizeBytes}"
+        )
+        DownloadHosts.sources.modGate?.downloaded(song)
         // publishCompletedDownloadOptimistically 已经写入内存和 Room delta；
         // 正常完成不再为每首歌曲触发一次完整目录扫描。真正需要对账的异常路径
         // 会显式请求 forceRefresh

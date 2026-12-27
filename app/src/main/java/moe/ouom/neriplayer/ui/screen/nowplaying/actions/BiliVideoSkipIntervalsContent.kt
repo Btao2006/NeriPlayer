@@ -20,26 +20,28 @@ import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SkipNext
+import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.ui.component.overlay.DensityScaledAlertDialog as AlertDialog
 import moe.ouom.neriplayer.ui.component.overlay.DialogActionTextButton
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
+import moe.ouom.neriplayer.ui.component.control.Button
+import moe.ouom.neriplayer.ui.component.control.CircularProgressIndicator
+import moe.ouom.neriplayer.ui.component.overlay.DialogMessage
 import moe.ouom.neriplayer.ui.component.overlay.DropdownMenu
 import moe.ouom.neriplayer.ui.component.overlay.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.DividerDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import moe.ouom.neriplayer.ui.component.control.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import moe.ouom.neriplayer.ui.component.control.OutlinedButton
+import moe.ouom.neriplayer.ui.component.control.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import moe.ouom.neriplayer.ui.component.control.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -47,7 +49,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,6 +71,7 @@ import moe.ouom.neriplayer.ui.theme.neriSearchFieldColors
 import moe.ouom.neriplayer.ui.theme.neriInputFieldShape
 import moe.ouom.neriplayer.R as AppR
 import moe.ouom.neriplayer.ui.theme.neriOutlinedButtonBorder
+import moe.ouom.neriplayer.ui.util.rememberStorageSafeScope
 
 private const val MAX_BILI_VIDEO_SKIP_TIMESTAMP_MS = 24L * 60L * 60L * 1_000L
 internal const val BILI_VIDEO_SKIP_SMALL_SEEK_STEP_MS = 1_000L
@@ -179,7 +181,7 @@ internal fun BiliVideoSkipIntervalsContent(
     onTogglePlayback: (() -> Unit)? = null,
     onSeekToPlaybackPosition: ((Long) -> Unit)? = null
 ) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberStorageSafeScope()
     val videoSkipRepository = AppContainer.biliVideoSkipRepository
     val rules by videoSkipRepository.rules.collectAsStateWithLifecycle()
     val inputDrafts by videoSkipRepository.drafts.collectAsStateWithLifecycle()
@@ -212,8 +214,8 @@ internal fun BiliVideoSkipIntervalsContent(
             loadTargetOptions()
         } catch (error: CancellationException) {
             throw error
-        } catch (_: Exception) {
-            emptyList()
+        } catch (error: Exception) {
+            NPLogger.w("BiliVideoSkip", "Load skip targets failed", error); emptyList()
         }
         targetOptions = options
         selectedTarget = options.firstOrNull { option -> option.target == initialTarget }
@@ -664,7 +666,7 @@ internal fun BiliVideoSkipIntervalsContent(
         AlertDialog(
             onDismissRequest = { intervalPendingDeletion = null },
             title = { Text(stringResource(AppR.string.dialog_confirm_delete)) },
-            text = { Text(deleteConfirmationText) },
+            text = { DialogMessage(deleteConfirmationText) },
             confirmButton = {
                 DialogActionTextButton(
                     onClick = {
@@ -689,7 +691,7 @@ internal fun BiliVideoSkipIntervalsContent(
         AlertDialog(
             onDismissRequest = { showClearConfirmation = false },
             title = { Text(stringResource(AppR.string.dialog_confirm_clear)) },
-            text = { Text(clearConfirmationText) },
+            text = { DialogMessage(clearConfirmationText) },
             confirmButton = {
                 DialogActionTextButton(
                     onClick = {

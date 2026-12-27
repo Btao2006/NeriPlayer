@@ -2,10 +2,12 @@ package moe.ouom.neriplayer.ui.settings.route
 
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import moe.ouom.neriplayer.data.model.settings.home.ContentRegion
 import moe.ouom.neriplayer.data.model.settings.appearance.AdvancedBlurQuality
 import moe.ouom.neriplayer.data.model.settings.home.InternationalHomeLayout
 import moe.ouom.neriplayer.data.settings.appearance.DEFAULT_ENHANCED_ADVANCED_BLUR_RADIUS_DP
 import moe.ouom.neriplayer.data.model.settings.lyrics.FloatingLyricsPreferences
+import moe.ouom.neriplayer.data.model.settings.lyrics.DEFAULT_LYRIC_LINE_SPACING_SCALE
 import moe.ouom.neriplayer.data.model.settings.lyrics.LyricFontScales
 import moe.ouom.neriplayer.data.model.settings.playback.PlaybackPreferenceSnapshot
 import moe.ouom.neriplayer.data.settings.SettingsRepository
@@ -39,7 +41,8 @@ internal data class AppLyricPresentationSettingsState(
     val lyricBlurEnabled: Boolean,
     val lyricBlurAmount: Float,
     val floatingLyricsPreferences: FloatingLyricsPreferences,
-    val lyricFontScales: LyricFontScales
+    val lyricFontScales: LyricFontScales,
+    val lyricLineSpacingScale: Float
 )
 
 internal data class AppLyricOffsetsSettingsState(
@@ -109,6 +112,7 @@ internal data class AppHomeCardsSettingsState(
     val showHomeRadarCard: Boolean,
     val showHomeRecommendedCard: Boolean,
     val showHomeBilibiliCard: Boolean,
+    val showHomePodcastCard: Boolean = true,
     val majorOrder: List<String> = moe.ouom.neriplayer.data.model.settings.home.HomeMajorSectionIds.DEFAULT_ORDER,
     val trendingOrder: List<String> = moe.ouom.neriplayer.data.model.settings.home.HomeTrendingSubSectionIds.DEFAULT_ORDER,
     val trendingHidden: Set<String> = emptySet(),
@@ -116,6 +120,8 @@ internal data class AppHomeCardsSettingsState(
     val radarHidden: Set<String> = emptySet(),
     val recommendedOrder: List<String> = moe.ouom.neriplayer.data.model.settings.home.HomeRecommendedSubSectionIds.DEFAULT_ORDER,
     val recommendedHidden: Set<String> = emptySet(),
+    val podcastOrder: List<String> = moe.ouom.neriplayer.data.model.settings.home.HomePodcastSubSectionIds.DEFAULT_ORDER,
+    val podcastHidden: Set<String> = emptySet(),
     val internationalLayout: InternationalHomeLayout = InternationalHomeLayout()
 )
 
@@ -151,7 +157,8 @@ internal data class AppPlaybackSettingsState(
 internal data class AppOtherSettingsState(
     val homeCards: AppHomeCardsSettingsState,
     val storage: AppStorageSettingsState,
-    val internationalizationEnabled: Boolean
+    val internationalizationEnabled: Boolean,
+    val contentRegion: ContentRegion = ContentRegion.AUTOMATIC
 )
 
 private data class AppPlaybackSettingsCore(
@@ -205,9 +212,10 @@ private fun lyricPresentationSettingsFlow(repo: SettingsRepository): Flow<AppLyr
         repo.lyricBlurEnabledFlow,
         repo.lyricBlurAmountFlow,
         repo.floatingLyricsPreferencesFlow,
-        repo.lyricFontScalesFlow
-    ) { v0, v1, v2, v3 ->
-        AppLyricPresentationSettingsState(v0, v1, v2, v3)
+        repo.lyricFontScalesFlow,
+        repo.lyricLineSpacingScaleFlow
+    ) { v0, v1, v2, v3, v4 ->
+        AppLyricPresentationSettingsState(v0, v1, v2, v3, v4)
     }
 
 private data class LyricOffsetValues(
@@ -333,8 +341,9 @@ private fun homeCardsSettingsFlow(repo: SettingsRepository): Flow<AppHomeCardsSe
     }
     val majorFlows = combine(
         baseFlows,
-        repo.homeMajorOrderFlow
-    ) { base, majorOrder -> base.copy(majorOrder = majorOrder) }
+        repo.homeMajorOrderFlow,
+        repo.homeCardPodcastFlow
+    ) { base, majorOrder, podcast -> base.copy(majorOrder = majorOrder, podcast = podcast) }
     val trendingFlows = combine(
         repo.homeTrendingOrderFlow,
         repo.homeTrendingHiddenFlow
@@ -347,18 +356,23 @@ private fun homeCardsSettingsFlow(repo: SettingsRepository): Flow<AppHomeCardsSe
         repo.homeRecommendedOrderFlow,
         repo.homeRecommendedHiddenFlow
     ) { order, hidden -> order to hidden }
+    val podcastFlows = combine(
+        repo.homePodcastOrderFlow,
+        repo.homePodcastHiddenFlow
+    ) { order, hidden -> order to hidden }
     return combine(
         majorFlows,
         trendingFlows,
         radarFlows,
-        recommendedFlows,
+        combine(recommendedFlows, podcastFlows, ::Pair),
         repo.internationalHomeLayoutFlow
-    ) { major, trending, radar, recommended, internationalLayout ->
+    ) { major, trending, radar, (recommended, podcast), internationalLayout ->
         AppHomeCardsSettingsState(
             showHomeContinueCard = major.continueEnabled,
             showHomeTrendingCard = major.trending,
             showHomeRadarCard = major.radar,
             showHomeRecommendedCard = major.recommended,
+            showHomePodcastCard = major.podcast,
             showHomeBilibiliCard = major.bilibili,
             majorOrder = major.majorOrder,
             trendingOrder = trending.first,
@@ -367,6 +381,8 @@ private fun homeCardsSettingsFlow(repo: SettingsRepository): Flow<AppHomeCardsSe
             radarHidden = radar.second,
             recommendedOrder = recommended.first,
             recommendedHidden = recommended.second,
+            podcastOrder = podcast.first,
+            podcastHidden = podcast.second,
             internationalLayout = internationalLayout
         )
     }
@@ -378,7 +394,8 @@ private data class HomeMajorVisibility(
     val radar: Boolean,
     val recommended: Boolean,
     val bilibili: Boolean,
-    val majorOrder: List<String>
+    val majorOrder: List<String>,
+    val podcast: Boolean = true
 )
 
 private val HomeMajorDefaultOrder: List<String> =
@@ -417,9 +434,10 @@ internal fun appSettingsRouteStateFlow(repo: SettingsRepository): Flow<AppSettin
         )
     }
     val other = combine(
-        homeCardsSettingsFlow(repo), storageSettingsFlow(repo), repo.internationalizationEnabledFlow
-    ) { homeCards, storage, internationalizationEnabled ->
-        AppOtherSettingsState(homeCards, storage, internationalizationEnabled)
+        homeCardsSettingsFlow(repo), storageSettingsFlow(repo),
+        repo.internationalizationEnabledFlow, repo.contentRegionFlow
+    ) { homeCards, storage, internationalizationEnabled, contentRegion ->
+        AppOtherSettingsState(homeCards, storage, internationalizationEnabled, contentRegion)
     }
     return combine(appearance, lyrics, playback, other) { appearance, lyrics, playback, other ->
         AppSettingsRouteState(appearance, lyrics, playback, other)
@@ -465,7 +483,8 @@ internal fun initialAppSettingsRouteState(
             lyricBlurEnabled = true,
             lyricBlurAmount = 1.5f,
             floatingLyricsPreferences = FloatingLyricsPreferences(),
-            lyricFontScales = initialLyricFontScales
+            lyricFontScales = initialLyricFontScales,
+            lyricLineSpacingScale = DEFAULT_LYRIC_LINE_SPACING_SCALE
         ),
         lyricOffsets = AppLyricOffsetsSettingsState(
             cloudMusicLyricDefaultOffsetMs = startupPlaybackPreferences.cloudMusicLyricDefaultOffsetMs,
@@ -524,6 +543,7 @@ internal fun initialAppSettingsRouteState(
             showHomeTrendingCard = true,
             showHomeRadarCard = true,
             showHomeRecommendedCard = true,
+            showHomePodcastCard = true,
             showHomeBilibiliCard = true
         ),
         storage = AppStorageSettingsState(

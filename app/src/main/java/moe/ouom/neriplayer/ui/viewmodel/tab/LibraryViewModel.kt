@@ -88,20 +88,19 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     private val biliClient = AppContainer.biliClient
     private val youtubeAuthRepo = AppContainer.youtubeAuthRepo
 
-
-    private val _uiState = MutableStateFlow(
-        LibraryUiState(
-            localPlaylists = localRepo.playlists.value,
-            neteaseLoggedIn = neteaseCookieRepo.getCookiesOnce()["MUSIC_U"]
-                ?.takeIf { it.isNotBlank() } != null,
-            biliAccountMid = biliLoginAccountMid(biliCookieRepo.getCookiesOnce())
+    val uiState: StateFlow<LibraryUiState>
+        field = MutableStateFlow(
+            LibraryUiState(
+                localPlaylists = localRepo.playlists.value,
+                neteaseLoggedIn = neteaseCookieRepo.getCookiesOnce()["MUSIC_U"]
+                    ?.takeIf { it.isNotBlank() } != null,
+                biliAccountMid = biliLoginAccountMid(biliCookieRepo.getCookiesOnce())
+            )
         )
-    )
-    val uiState: StateFlow<LibraryUiState> = _uiState
     private var youtubeEnabled = YouTubeFeatureGate.isEnabled()
     private val neteaseRefreshOwner = LibraryNeteaseRefreshOwner(
         scope = viewModelScope,
-        state = _uiState,
+        state = uiState,
         loadUserId = { withContext(Dispatchers.IO) { neteaseClient.getCurrentUserId() } },
         loadPlaylists = { userId ->
             withContext(Dispatchers.IO) {
@@ -116,13 +115,13 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     )
     private val biliRefreshOwner = LibraryBilibiliRefreshOwner(
         scope = viewModelScope,
-        state = _uiState,
+        state = uiState,
         currentCookies = biliCookieRepo::getCookiesOnce,
         load = ::loadBilibiliPlaylists
     )
     private val youtubeRefreshOwner = LibraryYouTubeRefreshOwner(
         scope = viewModelScope,
-        state = _uiState,
+        state = uiState,
         isEnabled = { youtubeEnabled },
         load = ::loadYouTubeMusicPlaylists
     )
@@ -130,9 +129,12 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     init {
         // 本地歌单
         viewModelScope.launch {
-            if (!localRepo.awaitInitialized()) return@launch
+            if (!localRepo.awaitInitialized()) {
+                NPLogger.e("LibraryViewModel", "Local playlists unavailable: repository failed to initialize")
+                return@launch
+            }
             localRepo.playlists.collect { list ->
-                _uiState.value = _uiState.value.copy(localPlaylists = list)
+                uiState.value = uiState.value.copy(localPlaylists = list)
             }
         }
 
@@ -142,8 +144,8 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             neteaseCookieRepo.cookieFlow.collect { cookies ->
                 val nextSession = cookies["MUSIC_U"]?.takeIf { it.isNotBlank() }
                 val loggedIn = nextSession != null
-                if (_uiState.value.neteaseLoggedIn != loggedIn) {
-                    _uiState.update { it.copy(neteaseLoggedIn = loggedIn) }
+                if (uiState.value.neteaseLoggedIn != loggedIn) {
+                    uiState.update { it.copy(neteaseLoggedIn = loggedIn) }
                 }
                 if (nextSession != observedSession || nextSession == null) {
                     neteaseRefreshOwner.cancel()
@@ -152,13 +154,22 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 if (nextSession != null) {
                     refreshNeteaseLibrary()
                 } else {
-                    _uiState.update {
+                    uiState.update {
                         it.copy(
                             neteasePlaylists = emptyList(),
                             neteaseAlbums = emptyList(),
                             neteaseError = null
                         )
                     }
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            AppContainer.neteasePlaylistFavoriteSync.subscriptionChanges.collect {
+                if (uiState.value.neteaseLoggedIn) {
+                    neteaseRefreshOwner.cancel()
+                    refreshNeteaseLibrary()
                 }
             }
         }
@@ -179,8 +190,8 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             biliCookieRepo.cookieFlow.collect { cookies ->
                 val accountMid = biliLoginAccountMid(cookies)
-                if (_uiState.value.biliAccountMid != accountMid) {
-                    _uiState.update { it.copy(biliAccountMid = accountMid) }
+                if (uiState.value.biliAccountMid != accountMid) {
+                    uiState.update { it.copy(biliAccountMid = accountMid) }
                 }
                 if (!cookies["SESSDATA"].isNullOrBlank()) {
                     refreshBilibili()
@@ -240,7 +251,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 .distinctBy { "${it.kind}:${it.mediaId}" }
         }
 
-        NPLogger.d("LibraryViewModel-Bili", mapped)
+        NPLogger.d("LibraryViewModel-Bili", "Bilibili library loaded: count=${mapped.size}, kinds=${mapped.groupingBy { it.kind }.eachCount()}")
         return LibraryBilibiliLoadResult.Loaded(mapped)
     }
 
@@ -275,7 +286,6 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             error
         )
     }
-
 
     fun refreshNeteaseLibrary() {
         neteaseRefreshOwner.refresh()
@@ -375,6 +385,8 @@ internal class LibraryNeteaseRefreshOwner(
                     val albums = async { loadResult { loadAlbums(userId) } }
                     val playlistResult = playlists.await()
                     val albumResult = albums.await()
+                    NPLogger.d("LibraryViewModel", "NetEase library loaded: playlists=${playlistResult.getOrNull()?.size}, " +
+                        "albums=${albumResult.getOrNull()?.size}")
                     state.update {
                         it.copy(
                             neteasePlaylists = playlistResult.getOrDefault(it.neteasePlaylists),
@@ -387,6 +399,7 @@ internal class LibraryNeteaseRefreshOwner(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
+                NPLogger.w("LibraryViewModel", "Refresh NetEase library failed: account unavailable", error)
                 state.update { it.copy(neteaseError = error.message) }
             } finally {
                 if (refreshJob === coroutineContext[Job]) {
@@ -411,6 +424,7 @@ internal class LibraryNeteaseRefreshOwner(
     } catch (error: CancellationException) {
         throw error
     } catch (error: Exception) {
+        NPLogger.w("LibraryViewModel", "Refresh NetEase library failed", error)
         Result.failure(error)
     }
 }

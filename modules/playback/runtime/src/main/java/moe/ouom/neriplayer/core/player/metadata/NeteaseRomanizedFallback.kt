@@ -4,7 +4,7 @@ import android.util.LruCache
 import kotlinx.coroutines.CancellationException
 import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.data.model.SongItem
-import moe.ouom.neriplayer.data.model.server.isServerSong
+import moe.ouom.neriplayer.data.model.extension.isExternalCatalogSong
 import moe.ouom.neriplayer.data.model.SongSourceTags
 import moe.ouom.neriplayer.data.model.lyrics.LyricEntry
 import moe.ouom.neriplayer.data.model.lyrics.matching.EditableLyricMatchRequest
@@ -43,7 +43,7 @@ internal suspend fun loadNeteaseRomanizedFallback(
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (error: Exception) {
-        NPLogger.d("NERI-PlayerManager", "网易云音译回退匹配失败: ${error.message}")
+        NPLogger.fallback("NERI-PlayerManager", "网易云音译回退匹配失败: id=${song.id}, song=${song.name}", error)
         return emptyList()
     }
     for (match in matches) {
@@ -68,7 +68,7 @@ fun resolveKnownNeteaseLyricSongId(song: SongItem): Long? {
     if (song.matchedLyricSource == MusicPlatform.CLOUD_MUSIC) {
         song.matchedSongId?.toLongOrNull()?.takeIf { it > 0L }?.let { return it }
     }
-    if (song.isServerSong()) return null
+    if (song.isExternalCatalogSong()) return null
     val directNetease = song.album.startsWith(SongSourceTags.NETEASE) ||
         song.channelId.equals("netease", ignoreCase = true) ||
         song.mediaUri?.startsWith("https://music.163.com/") == true

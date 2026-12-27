@@ -23,25 +23,19 @@ package moe.ouom.neriplayer.ui.screen.tab.explore
  * Created: 2025/8/8
  */
 
-import androidx.compose.foundation.background
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.semantics.Role
-import moe.ouom.neriplayer.ui.theme.neriSearchFieldShape
-import moe.ouom.neriplayer.ui.theme.neriSearchFieldColors
+import kotlinx.coroutines.flow.first
+import moe.ouom.neriplayer.ui.animation.LocalPageOnScreen
 import moe.ouom.neriplayer.ui.i18n.UiText
 import moe.ouom.neriplayer.ui.i18n.asString
-import moe.ouom.neriplayer.ui.component.common.NeriSearchFieldGlass
+import moe.ouom.neriplayer.ui.component.common.keepPagerOnTabAcrossReorder
+import moe.ouom.neriplayer.ui.component.common.NeriSearchField
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.shape.CircleShape
-import moe.ouom.neriplayer.ui.component.common.CleanSegmentedTabs
-import moe.ouom.neriplayer.ui.theme.NeriDesign
-import moe.ouom.neriplayer.ui.screen.playlist.FavoriteSongLookup
+import moe.ouom.neriplayer.ui.screen.playlist.rememberFavoriteSongLookup
 import moe.ouom.neriplayer.data.identity.stableKey
 import moe.ouom.neriplayer.data.sync.mapping.toSongItem
 import android.app.Application
@@ -88,8 +82,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.automirrored.outlined.QueueMusic
@@ -100,19 +92,16 @@ import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayCircle
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
+import moe.ouom.neriplayer.ui.component.control.Checkbox
+import moe.ouom.neriplayer.ui.component.control.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LargeTopAppBar
+import moe.ouom.neriplayer.ui.component.navigation.NeriLargeTopAppBar
 import androidx.compose.material3.MaterialTheme
 import moe.ouom.neriplayer.ui.component.overlay.DensityScaledModalBottomSheet as ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SnackbarHostState
@@ -128,7 +117,6 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -144,7 +132,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalFocusManager
@@ -152,7 +139,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -171,7 +157,6 @@ import moe.ouom.neriplayer.data.model.BiliUploaderSummary
 import moe.ouom.neriplayer.data.model.bilibili.video.VideoBasicInfo
 import moe.ouom.neriplayer.data.model.youtube.music.YouTubeMusicCreatorSummary
 import moe.ouom.neriplayer.core.di.AppContainer
-import moe.ouom.neriplayer.core.download.GlobalDownloadManager
 import moe.ouom.neriplayer.platform.youtube.config.YouTubeFeatureGate
 import moe.ouom.neriplayer.platform.youtube.settings.YouTubeContentSettings
 import moe.ouom.neriplayer.platform.youtube.auth.buildRefreshObserverFingerprint
@@ -180,14 +165,14 @@ import moe.ouom.neriplayer.data.search.exploreSearchHistoryRecordKeyword
 import moe.ouom.neriplayer.data.search.exploreSearchHistoryForDisplay
 import moe.ouom.neriplayer.data.search.resolveExploreSearchKeyword
 import moe.ouom.neriplayer.core.player.PlayerManager
-import moe.ouom.neriplayer.data.local.playlist.system.FavoritesPlaylist
 import moe.ouom.neriplayer.data.local.playlist.system.LocalFilesPlaylist
 import moe.ouom.neriplayer.data.local.playlist.LocalPlaylistRepository
 import moe.ouom.neriplayer.data.local.playlist.launchLocalPlaylistMutation
-import moe.ouom.neriplayer.data.local.media.displayName
 import moe.ouom.neriplayer.data.model.stableKey
 import moe.ouom.neriplayer.data.model.NeteaseArtistSummary
 import moe.ouom.neriplayer.data.playlist.favorite.FavoritePlaylistRepository
+import moe.ouom.neriplayer.platform.subsonic.repository.ServerAlbum
+import moe.ouom.neriplayer.platform.subsonic.repository.ServerArtist
 import moe.ouom.neriplayer.ui.navigation.LocalMiniPlayerHeight
 import moe.ouom.neriplayer.ui.navigation.MainTabReselectEffect
 import moe.ouom.neriplayer.ui.navigation.MainTabReselectRequests
@@ -208,41 +193,32 @@ import moe.ouom.neriplayer.ui.viewmodel.tab.BilibiliExploreSearchType
 import moe.ouom.neriplayer.ui.viewmodel.tab.NeteaseExploreSearchType
 import moe.ouom.neriplayer.ui.viewmodel.tab.PlaylistSummary
 import moe.ouom.neriplayer.ui.viewmodel.tab.SearchSource
+import moe.ouom.neriplayer.ui.screen.mod.page.ModBarButtons
+import moe.ouom.neriplayer.ui.screen.mod.source.ModExploreTab
+import moe.ouom.neriplayer.ui.screen.mod.source.ModSearchHeader
+import moe.ouom.neriplayer.ui.screen.mod.source.ModSearchInput
+import moe.ouom.neriplayer.ui.screen.mod.source.ModSongRows
+import moe.ouom.neriplayer.ui.screen.mod.source.rememberModTabStates
+import moe.ouom.neriplayer.ui.screen.mod.source.rememberModTargetOpener
+import moe.ouom.neriplayer.ui.screen.mod.source.saved.ModTargetRow
 import moe.ouom.neriplayer.ui.viewmodel.tab.YouTubeExploreSearchType
 import moe.ouom.neriplayer.ui.viewmodel.tab.YouTubeMusicPlaylist
 import moe.ouom.neriplayer.ui.viewmodel.tab.shouldLoadExploreSearchMore
 import moe.ouom.neriplayer.ui.util.currentWindowWidthDp
-import moe.ouom.neriplayer.ui.util.copyPlainTextSafely
 import moe.ouom.neriplayer.ui.haptic.HapticIconButton
 import moe.ouom.neriplayer.ui.haptic.HapticTextButton
 import moe.ouom.neriplayer.common.logging.NPLogger
 import kotlin.time.Duration.Companion.milliseconds
 import moe.ouom.neriplayer.R as AppR
+import moe.ouom.neriplayer.mod.page.ModBars
+import moe.ouom.neriplayer.ui.component.song.playOrExplain
+import moe.ouom.neriplayer.ui.screen.mod.place.ModCardPlaces
+import moe.ouom.neriplayer.ui.screen.mod.place.ModCards
+import moe.ouom.neriplayer.ui.screen.mod.place.modSubject
+import moe.ouom.neriplayer.ui.util.rememberStorageSafeScope
+import moe.ouom.neriplayer.ui.util.saveSafely
 
 private const val SEARCH_INPUT_DEBOUNCE_MS = 300L
-
-internal fun exploreSearchSourceDisplayOrder(
-    isInternational: Boolean,
-    youtubeEnabled: Boolean
-): List<SearchSource> {
-    return if (!youtubeEnabled) {
-        listOf(SearchSource.NETEASE, SearchSource.BILIBILI, SearchSource.LINK_RECOGNITION)
-    } else if (isInternational) {
-        listOf(
-            SearchSource.YOUTUBE_MUSIC,
-            SearchSource.NETEASE,
-            SearchSource.BILIBILI,
-            SearchSource.LINK_RECOGNITION
-        )
-    } else {
-        listOf(
-            SearchSource.NETEASE,
-            SearchSource.BILIBILI,
-            SearchSource.YOUTUBE_MUSIC,
-            SearchSource.LINK_RECOGNITION
-        )
-    }
-}
 
 internal fun shouldClearExploreSearchQuery(
     previous: SearchSource,
@@ -253,6 +229,16 @@ internal fun shouldClearExploreSearchQuery(
             current == SearchSource.LINK_RECOGNITION
         )
 }
+
+/**
+ * 最后一台服务器被停用或移除后，选中的来源已没有标签。
+ * 设置读出前的首帧按国内顺序排列，要等默认来源确定后再回退，否则国际化模式会落到网易云。
+ */
+internal fun exploreSearchSourceFallback(
+    selected: SearchSource,
+    sources: List<SearchSource>,
+    browseReady: Boolean
+): SearchSource? = if (browseReady && selected !in sources) sources.firstOrNull() else null
 
 @Composable
 internal fun ExploreSearchPagerEffect(
@@ -273,6 +259,34 @@ internal fun ExploreSearchPagerEffect(
     }
 }
 
+/** 预热时页面已经搭好但还没有人看，等真正显示出来才联网取浏览内容 */
+@Composable
+internal fun ExploreBrowseEffect(
+    ready: Boolean,
+    source: SearchSource,
+    catalogKey: String,
+    accountKey: String,
+    browse: () -> Unit
+) {
+    val onScreen = rememberUpdatedState(LocalPageOnScreen.current)
+    val latestBrowse by rememberUpdatedState(browse)
+    LaunchedEffect(ready, source, catalogKey, accountKey) {
+        if (!ready) return@LaunchedEffect
+        snapshotFlow { onScreen.value }.first { it }
+        latestBrowse()
+    }
+}
+
+private fun ExploreViewModel.browseSelectedSource(catalogKey: String, accountKey: String) {
+    updateYouTubeBrowseContext(catalogKey, accountKey)
+    val state = uiState.value
+    when (state.selectedSearchSource) {
+        SearchSource.YOUTUBE_MUSIC -> if (state.ytMusicPlaylists.isEmpty() && !state.ytMusicPlaylistsLoading) loadYtMusicPlaylists()
+        SearchSource.NETEASE -> if (state.playlists.isEmpty() && !state.loading) loadHighQuality()
+        else -> Unit
+    }
+}
+
 internal fun exploreSearchScrollContextKey(
     keyword: String,
     source: SearchSource,
@@ -288,7 +302,7 @@ internal fun exploreSearchScrollContextKey(
         SearchSource.YOUTUBE_MUSIC -> youtubeSearchType.name
         else -> "-"
     }
-    return "${source.name}|$sourceType|$normalizedKeyword"
+    return "${source.storageKey}|$sourceType|$normalizedKeyword"
 }
 
 internal fun shouldResetExploreSearchScroll(
@@ -358,16 +372,6 @@ internal fun ExploreSearchResultsList(
 internal fun shouldShowBiliPartsPicker(song: SongItem): Boolean {
     return song.album == PlayerManager.BILI_SOURCE_TAG ||
         song.album.startsWith("${PlayerManager.BILI_SOURCE_TAG}|")
-}
-
-@Composable
-private fun searchSourceLabel(source: SearchSource): String {
-    return when (source) {
-        SearchSource.YOUTUBE_MUSIC -> stringResource(CoreCommonR.string.explore_tab_youtube)
-        SearchSource.NETEASE -> stringResource(AppR.string.platform_netease_short)
-        SearchSource.BILIBILI -> stringResource(AppR.string.platform_bilibili)
-        SearchSource.LINK_RECOGNITION -> stringResource(CoreCommonR.string.explore_tab_links)
-    }
 }
 
 @Composable
@@ -443,17 +447,23 @@ fun ExploreScreen(
     onBiliUploaderClick: (BiliUploaderSummary) -> Unit = {},
     onYouTubeMusicPlaylistClick: (YouTubeMusicPlaylist) -> Unit = {},
     onYouTubeCreatorClick: (YouTubeMusicCreatorSummary) -> Unit = {},
+    onOpenAccounts: () -> Unit = {},
     onNeteaseArtistClick: (NeteaseArtistSummary) -> Unit = {},
     onSongClick: (List<SongItem>, Int) -> Unit = { _, _ -> },
     onSongPlayPreservingQueue: (SongItem) -> Unit = {},
     onSongPlayNext: (SongItem) -> Unit = {},
     onSongAddToQueueEnd: (SongItem) -> Unit = {},
     onPlayParts: (VideoBasicInfo, Int, String) -> Unit = { _, _, _ -> },
+    onServerAlbumClick: (ServerAlbum) -> Unit = {},
+    onServerArtistClick: (ServerArtist) -> Unit = {},
+    serverListState: LazyListState = rememberLazyListState(),
+    serverScrollContextKey: String? = null,
+    onServerScrollContextKeyChange: (String?) -> Unit = {},
     reselectRequests: MainTabReselectRequests? = null
 ) {
     val context = LocalContext.current
+    val openModTarget = rememberModTargetOpener()
     val composeResources = LocalResources.current
-    val clipboard = LocalClipboard.current
     if (offlineMode) {
         ExploreOfflineContent(topAppBarState)
         return
@@ -466,7 +476,7 @@ fun ExploreScreen(
     )
     val ui by vm.uiState.collectAsStateWithLifecycle()
     val focusManager = LocalFocusManager.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberStorageSafeScope()
     val searchHistoryRepository = remember(context) {
         ExploreSearchHistoryRepository(context)
     }
@@ -501,9 +511,7 @@ fun ExploreScreen(
     val localPlaylistsReady by repo.initializationReadyFlow.collectAsStateWithLifecycle(
         initialValue = false
     )
-    val favoriteSongLookup = remember(allLocalPlaylists, context) {
-        FavoriteSongLookup(FavoritesPlaylist.firstOrNull(allLocalPlaylists, context)?.songs.orEmpty())
-    }
+    val favoriteSongLookup = rememberFavoriteSongLookup(allLocalPlaylists, context)
     val favoriteRepo = remember(context) { FavoritePlaylistRepository.getInstance(context) }
     val favorites by favoriteRepo.favorites.collectAsStateWithLifecycle()
     val favoriteKeys = remember(favorites) {
@@ -526,9 +534,11 @@ fun ExploreScreen(
     val isInternational = internationalSetting == true
     val youtubeEnabled by AppContainer.settingsRepo.youtubeEnabledFlow
         .collectAsStateWithLifecycle(initialValue = YouTubeFeatureGate.isEnabled())
-    val orderedSearchSources = remember(isInternational, youtubeEnabled) {
-        exploreSearchSourceDisplayOrder(isInternational, youtubeEnabled)
-    }
+    val sourceOrder = rememberExploreSourceOrder(isInternational)
+    val orderedSearchSources = sourceOrder.sources
+    val modTabs = rememberModTabStates()
+    val modTab = (ui.selectedSearchSource as? SearchSource.Mod)?.tab
+    val modListState = modTab?.let { modTabs.of(it).list }
     val initialSearchPage = remember(orderedSearchSources, ui.selectedSearchSource) {
         orderedSearchSources.indexOf(ui.selectedSearchSource).takeIf { it >= 0 } ?: 0
     }
@@ -536,8 +546,10 @@ fun ExploreScreen(
         initialPage = initialSearchPage,
         pageCount = { orderedSearchSources.size }
     )
+    val shownSource = keepPagerOnTabAcrossReorder(pagerState, orderedSearchSources, holdTab = ui.browseSourceSettled)
     val miniPlayerHeight = LocalMiniPlayerHeight.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val songActionHandlers = rememberExploreSongActionHandlers(repo, snackbarHostState, localPlaylistsReady)
     val windowWidthDp = currentWindowWidthDp()
     val isTabletLayout = windowWidthDp >= 720.dp
     val searchPanelHorizontalPadding = if (isTabletLayout) 28.dp else 16.dp
@@ -593,10 +605,15 @@ fun ExploreScreen(
 
     ExploreSearchPagerEffect(pagerState, orderedSearchSources, ui.selectedSearchSource, vm::setSearchSource)
     var browseReady by remember(internationalSetting, youtubeEnabled) { mutableStateOf(false) }
-    LaunchedEffect(internationalSetting, youtubeEnabled) {
-        if (internationalSetting == null) return@LaunchedEffect
+    // 音乐服务器的账号读得慢，读出来后默认来源可能要换成它。
+    // 用集合做键：来源增减时重新取默认来源，用户自己拖动排序不会把当前页切走
+    LaunchedEffect(internationalSetting, youtubeEnabled, sourceOrder.loaded, orderedSearchSources.toSet()) {
+        if (internationalSetting == null || !sourceOrder.loaded) return@LaunchedEffect
         vm.applyBrowseDefault(orderedSearchSources.first(), searchQuery)
         browseReady = true
+    }
+    LaunchedEffect(browseReady, orderedSearchSources, ui.selectedSearchSource) {
+        exploreSearchSourceFallback(ui.selectedSearchSource, orderedSearchSources, browseReady)?.let(vm::setSearchSource)
     }
     val contentPreferences by YouTubeContentSettings.preferences.collectAsStateWithLifecycle()
     val catalogKey = contentPreferences.catalogKey(YouTubeContentSettings.systemLocale())
@@ -604,16 +621,7 @@ fun ExploreScreen(
         initialValue = remember { AppContainer.youtubeAuthRepo.getAuthOnce() }
     )
     val accountKey = remember(auth) { auth.buildRefreshObserverFingerprint() }
-    LaunchedEffect(browseReady, ui.selectedSearchSource, catalogKey, accountKey) {
-        if (!browseReady) return@LaunchedEffect
-        vm.updateYouTubeBrowseContext(catalogKey, accountKey)
-        val state = vm.uiState.value
-        when (state.selectedSearchSource) {
-            SearchSource.YOUTUBE_MUSIC -> if (state.ytMusicPlaylists.isEmpty() && !state.ytMusicPlaylistsLoading) vm.loadYtMusicPlaylists()
-            SearchSource.NETEASE -> if (state.playlists.isEmpty() && !state.loading) vm.loadHighQuality()
-            else -> Unit
-        }
-    }
+    ExploreBrowseEffect(browseReady, ui.selectedSearchSource, catalogKey, accountKey) { vm.browseSelectedSource(catalogKey, accountKey) }
 
     // Tag keys for API calls
     val tagKeys = listOf(
@@ -648,7 +656,8 @@ fun ExploreScreen(
 
     LaunchedEffect(pendingSearchHistoryRecord) {
         val keyword = pendingSearchHistoryRecord ?: return@LaunchedEffect
-        searchHistoryRepository.record(keyword)
+        // 没存下来时，同一个词下次搜索还要能再记
+        if (!saveSafely { searchHistoryRepository.record(keyword) }) lastRecordedSearchKeyword = null
         if (pendingSearchHistoryRecord == keyword) {
             pendingSearchHistoryRecord = null
         }
@@ -764,6 +773,12 @@ fun ExploreScreen(
         snapAnimationSpec = null,
         canScroll = {
             when {
+                ui.selectedSearchSource == SearchSource.MUSIC_SERVER -> shouldAllowCollapsingTopAppBar(
+                    serverListState.canScrollForward, serverListState.canScrollBackward, topAppBarState.collapsedFraction
+                )
+                modListState != null -> shouldAllowCollapsingTopAppBar(
+                    modListState.canScrollForward, modListState.canScrollBackward, topAppBarState.collapsedFraction
+                )
                 searchQuery.isNotEmpty() -> shouldAllowCollapsingTopAppBar(
                     canScrollForward = searchListState.canScrollForward,
                     canScrollBackward = searchListState.canScrollBackward,
@@ -794,6 +809,8 @@ fun ExploreScreen(
     val scrollExploreToTop: suspend () -> Unit = {
         scrollMainTabToTop(topAppBarState) {
             when {
+                ui.selectedSearchSource == SearchSource.MUSIC_SERVER -> serverListState.scrollToTopForReselect()
+                modListState != null -> modListState.scrollToTopForReselect()
                 searchQuery.isNotEmpty() -> searchListState.scrollToTopForReselect()
                 ui.selectedSearchSource == SearchSource.NETEASE -> gridState.scrollToTopForReselect()
                 ui.selectedSearchSource == SearchSource.YOUTUBE_MUSIC ->
@@ -820,14 +837,11 @@ fun ExploreScreen(
             )
         },
         topBar = {
-            LargeTopAppBar(
+            NeriLargeTopAppBar(
                 title = { Text(stringResource(AppR.string.nav_explore)) },
                 modifier = Modifier.scrollToTopOnTitleBarTap(scrollExploreToTop),
-                scrollBehavior = scrollBehavior,
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Transparent,
-                    scrolledContainerColor = Color.Transparent
-                )
+                actions = { ModBarButtons(ModBars.EXPLORE) },
+                scrollBehavior = scrollBehavior
             )
         }
     ) { innerPadding ->
@@ -851,69 +865,36 @@ fun ExploreScreen(
                             CoreCommonR.string.search_keyword
                         }
                     )
-                    // 两种风格都用无浮动标签的搜索胶囊, 与媒体库, 设置的搜索框同源
-                    NeriSearchFieldGlass(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = neriSearchFieldShape()
-                    ) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = {
-                            onSearchQueryChange(it)
+                    NeriSearchField(
+                        query = searchQuery,
+                        onQueryChange = { onSearchQueryChange(it) },
+                        placeholder = when {
+                            ui.selectedSearchSource == SearchSource.LINK_RECOGNITION ->
+                                stringResource(CoreCommonR.string.explore_link_input_placeholder)
+                            ui.selectedSearchSource == SearchSource.NETEASE && !ui.isNeteaseLoggedIn ->
+                                stringResource(CoreCommonR.string.netease_login_required_search_placeholder)
+                            else -> searchFieldLabel
                         },
-                        placeholder = {
-                            when {
-                                ui.selectedSearchSource == SearchSource.LINK_RECOGNITION -> {
-                                    Text(stringResource(CoreCommonR.string.explore_link_input_placeholder))
-                                }
-                                ui.selectedSearchSource == SearchSource.NETEASE && !ui.isNeteaseLoggedIn -> {
-                                    Text(stringResource(CoreCommonR.string.netease_login_required_search_placeholder))
-                                }
-                                else -> Text(searchFieldLabel)
-                            }
-                        },
-                        colors = neriSearchFieldColors(),
-                        leadingIcon = { Icon(Icons.Default.Search, stringResource(CoreCommonR.string.action_search)) },
-                        trailingIcon = {
-                            if (searchQuery.isNotEmpty()) {
-                                HapticIconButton(onClick = {
-                                    onSearchQueryChange("")
-                                    vm.search("")
-                                }) { Icon(Icons.Default.Clear, stringResource(CoreCommonR.string.cd_clear)) }
-                            }
-                        },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = {
-                            submitExploreSearch()
-                        }),
-                        singleLine = true,
-                        shape = neriSearchFieldShape(),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onFocusChanged { searchFieldFocused = it.isFocused }
+                            .onFocusChanged { searchFieldFocused = it.hasFocus },
+                        onClear = {
+                            onSearchQueryChange("")
+                            vm.search("")
+                        },
+                        onSearch = { submitExploreSearch() }
                     )
-                    }
                     // only the search field stays pinned; everything below scrolls with the list
-                    Column(Modifier.fillMaxWidth().exploreCollapsingHeader(collapsingHeader)) {
+                    Column(Modifier.fillMaxWidth().exploreCollapsingHeader(collapsingHeader, miniPlayerHeight)) {
                     Spacer(Modifier.height(10.dp))
-                    if (NeriDesign.isClean) {
-                        val sourceLabels = orderedSearchSources.map { searchSourceLabel(it) }
-                        CleanSegmentedTabs(
-                            labels = sourceLabels,
-                            selectedIndex = pagerState.currentPage,
-                            onSelected = { index ->
-                                scope.launch { pagerState.animateScrollToPage(index) }
-                            }
-                        )
-                    } else {
-                        ExploreMaterialSourceSwitcher(
-                            labels = orderedSearchSources.map { searchSourceLabel(it) },
-                            selectedIndex = pagerState.currentPage,
-                            onSelected = { index ->
-                                scope.launch { pagerState.animateScrollToPage(index) }
-                            }
-                        )
-                    }
+                    ExploreSourceTabs(
+                        sources = orderedSearchSources,
+                        selected = shownSource,
+                        onSelected = { source ->
+                            scope.launch { pagerState.animateScrollToPage(orderedSearchSources.indexOf(source)) }
+                        },
+                        onReorder = sourceOrder.save
+                    )
                     ExploreHeaderSourceNotice(
                         selectedSearchSource = ui.selectedSearchSource,
                         isNeteaseLoggedIn = ui.isNeteaseLoggedIn,
@@ -947,6 +928,8 @@ fun ExploreScreen(
                         unselectedAlpha = tagChipUnselectedAlpha,
                         borderAlpha = tagChipBorderAlpha
                     )
+                    ModSearchHeader(modTab, modTabs, ModSearchInput(searchQuery, searchFieldFocused), onWord = { submitExploreSearch(it) })
+                    if (searchQuery.isBlank()) ModCards(ModCardPlaces.EXPLORE, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), offlineMode = offlineMode)
                     }
                 }
 
@@ -957,34 +940,51 @@ fun ExploreScreen(
                     .fillMaxWidth()
             ) { page ->
                 val currentSource = orderedSearchSources[page]
-                if (searchQuery.isNotEmpty()) {
+                if (currentSource == SearchSource.MUSIC_SERVER) {
+                    ServerExploreTab(
+                        query = if (searchQuery.isBlank()) "" else effectiveSearchKeyword,
+                        active = page == pagerState.currentPage,
+                        repo = repo,
+                        favoriteSongLookup = favoriteSongLookup,
+                        localPlaylistsReady = localPlaylistsReady,
+                        songActionHandlers = songActionHandlers,
+                        offlineMode = offlineMode,
+                        listState = serverListState,
+                        scrollContextKey = serverScrollContextKey,
+                        onScrollContextKeyChange = onServerScrollContextKeyChange,
+                        onSongClick = onSongClick,
+                        onSongPlayPreservingQueue = onSongPlayPreservingQueue,
+                        onSongPlayNext = onSongPlayNext,
+                        onSongAddToQueueEnd = onSongAddToQueueEnd,
+                        onAlbumClick = onServerAlbumClick,
+                        onArtistClick = onServerArtistClick
+                    )
+                } else if (currentSource is SearchSource.Mod) {
+                    ModExploreTab(
+                        tab = currentSource.tab,
+                        query = if (searchQuery.isBlank()) "" else effectiveSearchKeyword,
+                        active = page == pagerState.currentPage,
+                        state = remember(modTabs, currentSource) { modTabs.of(currentSource.tab) },
+                        headerPadding = searchPanelHorizontalPadding,
+                        rows = ModSongRows(favoriteSongLookup::contains, localPlaylistsReady, offlineMode) { song, songs, index ->
+                            songActionHandlers.rowActions(
+                                song, { playOrExplain(songs, index, play = onSongClick) }, onSongPlayPreservingQueue, onSongPlayNext, onSongAddToQueueEnd
+                            )
+                        }
+                    )
+                } else if (searchQuery.isNotEmpty()) {
                     if (shouldRenderExploreSearchResults(page, pagerState.currentPage)) {
                         when {
                             ui.searching -> {
-                                Box(
-                                    Modifier
-                                        .fillMaxSize()
-                                        .padding(bottom = miniPlayerHeight),
-                                    Alignment.Center
-                                ) { CircularProgressIndicator() }
+                                Box(Modifier.fillMaxSize().padding(bottom = miniPlayerHeight), Alignment.Center) { CircularProgressIndicator() }
                             }
                             ui.searchError != null -> {
-                                Box(
-                                    Modifier
-                                        .fillMaxSize()
-                                        .padding(bottom = miniPlayerHeight),
-                                    Alignment.Center
-                                ) {
+                                Box(Modifier.fillMaxSize().padding(bottom = miniPlayerHeight), Alignment.Center) {
                                     Text(ui.searchError!!.asString(), color = MaterialTheme.colorScheme.error)
                                 }
                             }
                             ui.searchItems.isEmpty() -> {
-                                Box(
-                                    Modifier
-                                        .fillMaxSize()
-                                        .padding(bottom = miniPlayerHeight),
-                                    Alignment.Center
-                                ) {
+                                Box(Modifier.fillMaxSize().padding(bottom = miniPlayerHeight), Alignment.Center) {
                                     val loadError = ui.searchLoadMoreError
                                     when {
                                         ui.searchLoadingMore -> SearchLoadingMoreRow()
@@ -1021,7 +1021,8 @@ fun ExploreScreen(
                                             val songListIndex =
                                                 searchSongIndexByKey[song.stableKey()] ?: index
                                             val isFavoriteSong = favoriteSongLookup.contains(song)
-                                            SongRow(
+                                            ExploreSearchSongRow(
+                                                biliMeta = item.biliMeta,
                                                 state = ExploreSongRowState(
                                                     index = index + 1,
                                                     song = song,
@@ -1071,61 +1072,9 @@ fun ExploreScreen(
                                                     },
                                                     onPlayNext = { onSongPlayNext(song) },
                                                     onAddToQueueEnd = { onSongAddToQueueEnd(song) },
-                                                    onDownload = {
-                                                        GlobalDownloadManager.startDownload(
-                                                            context,
-                                                            song
-                                                        )
-                                                        scope.launch {
-                                                            snackbarHostState.showNeriSnackbar(
-                                                                composeResources.getString(
-                                                                    CoreCommonR.string.download_starting,
-                                                                    song.displayName()
-                                                                )
-                                                            )
-                                                        }
-                                                    },
-                                                    onToggleFavorite = {
-                                                        if (localPlaylistsReady) {
-                                                            scope.launchLocalPlaylistMutation(
-                                                                "toggleFavoriteFromExplore"
-                                                            ) {
-                                                                val isFavoriteAtAction =
-                                                                    FavoritesPlaylist
-                                                                        .firstOrNull(
-                                                                            repo.playlists.value,
-                                                                            context
-                                                                        )
-                                                                        ?.songs
-                                                                        ?.any {
-                                                                            FavoritesPlaylist.matchesSong(it, song)
-                                                                        } == true
-                                                                if (isFavoriteAtAction) {
-                                                                    repo.removeFromFavorites(song)
-                                                                } else {
-                                                                    repo.addToFavorites(song)
-                                                                }
-                                                            }
-                                                        }
-                                                    },
-                                                    onCopyInfo = {
-                                                        scope.launch {
-                                                            val result =
-                                                                clipboard.copyPlainTextSafely(
-                                                                    label = "text",
-                                                                    text = buildExploreSongInfo(
-                                                                        song
-                                                                    )
-                                                                )
-                                                            snackbarHostState.showNeriSnackbar(
-                                                                composeResources.getString(
-                                                                    exploreClipboardMessageRes(
-                                                                        result
-                                                                    )
-                                                                )
-                                                            )
-                                                        }
-                                                    }
+                                                    onDownload = { songActionHandlers.download(song) },
+                                                    onToggleFavorite = { songActionHandlers.toggleFavorite(song) },
+                                                    onCopyInfo = { songActionHandlers.copyInfo(song) }
                                                 )
                                             )
                                         }
@@ -1161,10 +1110,10 @@ fun ExploreScreen(
                                             CreatorSearchRow(
                                                 title = item.creator.title,
                                                 subtitle = item.creator.subtitle.ifBlank {
-                                                    stringResource(CoreCommonR.string.explore_search_type_creator)
+                                                    stringResource(CoreCommonR.string.explore_creator_result_subtitle_fallback)
                                                 },
                                                 coverUrl = item.creator.coverUrl,
-                                                offlineMode = offlineMode,
+                                                offlineMode = offlineMode, subject = { item.creator.modSubject() },
                                                 onClick = { onYouTubeCreatorClick(item.creator) }
                                             )
                                         }
@@ -1173,10 +1122,12 @@ fun ExploreScreen(
                                                 title = item.creator.name,
                                                 subtitle = stringResource(CoreCommonR.string.bili_uploader_mid, item.creator.mid),
                                                 coverUrl = item.creator.avatarUrl,
-                                                offlineMode = offlineMode,
+                                                offlineMode = offlineMode, subject = { item.creator.modSubject() },
                                                 onClick = { onBiliUploaderClick(item.creator) }
                                             )
                                         }
+                                        is ExploreSearchResult.ModCollection ->
+                                            ModTargetRow(item.target, offlineMode) { openModTarget(item.target) }
                                         is ExploreSearchResult.Notice -> {
                                             ExploreSearchNoticeRow(
                                                 item
@@ -1213,17 +1164,15 @@ fun ExploreScreen(
                         SearchSource.NETEASE -> {
                             NeteaseDefaultContent(
                                 gridState = gridState,
-                                browse = NeteaseBrowseState(
-                                    selectedTag = ui.selectedTag,
-                                    playlists = ui.playlists,
-                                    loading = ui.loading,
-                                    error = ui.error?.asString()
-                                ),
+                                browse = ui.neteaseBrowseState(),
                                 tagKeys = tagKeys,
                                 tagLabels = tagLabels,
                                 favoriteKeys = favoriteKeys,
                                 onTagSelected = vm::loadHighQuality,
                                 onPlay = onPlay,
+                                onShowSnackbar = { message ->
+                                    scope.launch { snackbarHostState.showNeriSnackbar(message) }
+                                },
                                 tagChipSelectedAlpha = tagChipSelectedAlpha,
                                 tagChipUnselectedAlpha = tagChipUnselectedAlpha,
                                 tagChipBorderAlpha = tagChipBorderAlpha,
@@ -1240,8 +1189,10 @@ fun ExploreScreen(
                                 browse = YouTubeBrowseState(
                                     playlists = ui.ytMusicPlaylists,
                                     loading = ui.ytMusicPlaylistsLoading,
-                                    error = ui.ytMusicPlaylistsError?.asString()
+                                    error = ui.ytMusicPlaylistsError?.asString(),
+                                    signInHelps = ui.ytMusicSignInHelps
                                 ),
+                                onSignIn = onOpenAccounts,
                                 onRetry = vm::loadYtMusicPlaylists,
                                 onClick = onYouTubeMusicPlaylistClick,
                                 offlineMode = offlineMode,
@@ -1249,6 +1200,7 @@ fun ExploreScreen(
                                 gridState = youtubeGridState
                             )
                         }
+                        SearchSource.MUSIC_SERVER, is SearchSource.Mod -> Unit
                         SearchSource.LINK_RECOGNITION -> ExploreLinkRecognitionPlaceholder(
                             horizontalPadding = searchPanelHorizontalPadding,
                             bottomPadding = miniPlayerHeight
@@ -1453,51 +1405,6 @@ fun ExploreScreen(
 internal fun isExploreSearchActive(query: String, focused: Boolean): Boolean =
     query.isNotEmpty() || focused
 
-/** Material 的来源切换: 一排可横滑的胶囊, 选中项用强调色调, 比细下划线更容易一眼看清 */
-@Composable
-private fun ExploreMaterialSourceSwitcher(
-    labels: List<String>,
-    selectedIndex: Int,
-    onSelected: (Int) -> Unit
-) {
-    val colors = MaterialTheme.colorScheme
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        labels.forEachIndexed { index, label ->
-            val selected = index == selectedIndex
-            val container by animateColorAsState(
-                if (selected) colors.secondaryContainer else colors.surfaceContainerHigh,
-                label = "explore_source_container"
-            )
-            val content by animateColorAsState(
-                if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant,
-                label = "explore_source_content"
-            )
-            Box(
-                modifier = Modifier
-                    .height(40.dp)
-                    .clip(CircleShape)
-                    .background(container)
-                    .selectable(selected = selected, role = Role.Tab) { onSelected(index) }
-                    .padding(horizontal = 18.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = content,
-                    maxLines = 1,
-                    softWrap = false
-                )
-            }
-        }
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ExploreOfflineContent(topAppBarState: TopAppBarState) {
@@ -1524,13 +1431,10 @@ private fun ExploreOfflineContent(topAppBarState: TopAppBarState) {
             WindowInsetsSides.Top + WindowInsetsSides.Horizontal
         ),
         topBar = {
-            LargeTopAppBar(
+            NeriLargeTopAppBar(
                 title = { Text(stringResource(AppR.string.nav_explore)) },
-                scrollBehavior = scrollBehavior,
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Transparent,
-                    scrolledContainerColor = Color.Transparent
-                )
+                actions = { ModBarButtons(ModBars.EXPLORE) },
+                scrollBehavior = scrollBehavior
             )
         }
     ) { innerPadding ->

@@ -6,8 +6,11 @@ import moe.ouom.neriplayer.core.player.engine.datasource.ConditionalHttpDataSour
 import moe.ouom.neriplayer.core.player.LocalPlaylistPlaybackSource
 import moe.ouom.neriplayer.core.player.PlayerManager
 import moe.ouom.neriplayer.core.player.runtime.progress.PlaybackStatusWriter
+import moe.ouom.neriplayer.core.player.runtime.refresh.RefreshResolverSideEffects
+import moe.ouom.neriplayer.core.player.runtime.refresh.RefreshSideEffectGate
 import moe.ouom.neriplayer.core.player.runtime.refresh.YouTubePlaybackRecoveryStrategy
 import moe.ouom.neriplayer.data.model.SongItem
+import moe.ouom.neriplayer.data.model.lyrics.LyricEntry
 import moe.ouom.neriplayer.data.model.playback.PlaybackAudioInfo
 import moe.ouom.neriplayer.data.model.playback.PlaybackCommandSource
 import moe.ouom.neriplayer.data.model.playback.queue.PlayerQueueSessionSnapshot
@@ -92,7 +95,8 @@ internal object PlayerManagerLanHostPort : LanPlayerHost {
     override fun syncLyriconSong(song: SongItem?) = PlayerManager.externalLyricOutput.syncLyriconSong(song)
     override suspend fun loadUnsharedLyrics(song: SongItem) = PlayerManager.lyricsLoader.getLyrics(song, useLanPresentation = false)
     override suspend fun loadUnsharedTranslatedLyrics(song: SongItem) = PlayerManager.lyricsLoader.getTranslatedLyrics(song, useLanPresentation = false)
-    override suspend fun loadUnsharedRomanizedLyrics(song: SongItem) = PlayerManager.lyricsLoader.getRomanizedLyrics(song, useLanPresentation = false)
+    override suspend fun loadUnsharedRomanizedLyrics(song: SongItem, original: List<LyricEntry>) =
+        PlayerManager.lyricsLoader.getRomanizedLyrics(song, useLanPresentation = false) { original }
 
     override fun currentShareableStreamUrls() = PlayerManager.currentListenTogetherShareableStreamUrls()
     override fun currentPlaybackCacheKeyForRecovery() = PlayerManager.currentPlaybackCacheKeyForRecovery()
@@ -104,6 +108,9 @@ internal object PlayerManagerLanHostPort : LanPlayerHost {
     override fun isPlaybackCacheKeyUnsafe(key: String) = PlayerManager.playbackCacheDescriptors.isPlaybackCacheKeyUnsafe(key)
     override suspend fun readVerifiedCacheForRoom(key: String, song: SongItem) =
         PlayerManager.tryReadVerifiedOfflineCacheResult(key, song, shouldApplyCacheMutation = { false })
+
+    override suspend fun resolveModStream(song: SongItem, forceRefresh: Boolean) =
+        PlayerManager.resolveSongUrl(song, forceRefresh, sideEffects = RefreshResolverSideEffects(RefreshSideEffectGate { false }))
 
     override suspend fun resolveRoomStreamUrls(
         song: SongItem,

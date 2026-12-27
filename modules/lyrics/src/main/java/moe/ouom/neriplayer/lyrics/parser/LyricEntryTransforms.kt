@@ -3,6 +3,7 @@ package moe.ouom.neriplayer.lyrics.parser
 import moe.ouom.neriplayer.data.model.lyrics.LyricEntry
 import moe.ouom.neriplayer.data.model.lyrics.LyricsEditorSeed
 import moe.ouom.neriplayer.data.model.lyrics.LyricsEditorSource
+import moe.ouom.neriplayer.data.model.lyrics.WordTiming
 
 import moe.ouom.neriplayer.data.model.SongItem
 
@@ -89,14 +90,16 @@ fun List<LyricEntry>.toEditableLyricsText(): String {
     if (isEmpty()) {
         return ""
     }
-    return joinToString("\n") { entry ->
-        if (entry.words.isNullOrEmpty()) {
-            entry.toLrcText()
-        } else {
-            entry.toYrcText()
-        }
-    }
+    // 有一行带逐字时间，读回来时整份都按逐字格式解析，普通行也要写成这种格式才不会丢
+    val wordTimed = any { !it.words.isNullOrEmpty() }
+    return joinToString("\n") { entry -> entry.onOneLine().let { if (wordTimed) it.toYrcText() else it.toLrcText() } }
 }
+
+/** 用来存下来再读，写法和给用户编辑的一样，读回来不会少行 */
+fun List<LyricEntry>.toStoredLyricsText(): String = toEditableLyricsText()
+
+/** 没有时间的续行读回来时会被丢掉，换成空格留在同一行；字数不变，逐字时间才对得上 */
+private fun LyricEntry.onOneLine(): LyricEntry = copy(text = text.replace('\r', ' ').replace('\n', ' '))
 
 fun resolvePreferredLyricContent(
     matchedLyric: String?,
@@ -181,36 +184,31 @@ private fun LyricEntry.toYrcText(): String {
         append(",")
         append(durationMs)
         append("]")
-        words.orEmpty().forEachIndexed { index, word ->
+        if (words.isNullOrEmpty()) append(text)
+        forEachTimedWord { word, start, end ->
             append("(")
             append(word.startTimeMs)
             append(",")
             append((word.endTimeMs - word.startTimeMs).coerceAtLeast(0L))
             append(",0)")
-            append(extractWordContent(index))
+            append(text, start, end)
         }
     }
 }
 
-private fun LyricEntry.extractWordContent(index: Int): String {
-    val safeWords = words.orEmpty()
-    if (safeWords.isEmpty()) {
-        return text
-    }
+fun interface TimedWordAction {
+    fun accept(word: WordTiming, start: Int, endExclusive: Int)
+}
 
+// 保留空词的时间标记，最后一个词接收未分配的文本，渲染和导出共用相同的 UTF-16 边界
+fun LyricEntry.forEachTimedWord(action: TimedWordAction) {
+    val timings = words.orEmpty()
     var cursor = 0
-    safeWords.forEachIndexed { currentIndex, word ->
-        val requestedLength = word.charCount.coerceAtLeast(0)
-        val isLast = currentIndex == safeWords.lastIndex
-        val endExclusive = when {
-            isLast -> text.length
-            requestedLength == 0 -> cursor
-            else -> (cursor + requestedLength).coerceAtMost(text.length)
-        }
-        if (currentIndex == index) {
-            return text.substring(cursor.coerceAtMost(text.length), endExclusive)
-        }
+    timings.forEachIndexed { index, word ->
+        val remaining = text.length - cursor
+        val length = if (index == timings.lastIndex) remaining else word.charCount.coerceIn(0, remaining)
+        val endExclusive = cursor + length
+        action.accept(word, cursor, endExclusive)
         cursor = endExclusive
     }
-    return ""
 }

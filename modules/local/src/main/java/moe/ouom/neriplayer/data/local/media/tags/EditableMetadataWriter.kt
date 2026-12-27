@@ -72,16 +72,18 @@ internal class EditableMetadataWriter(
         persistCompanionSidecars: Boolean = true,
         embeddedPropertyPlanFactory: ((PropertyMap) -> EmbeddedMetadataPropertyPlan)? = null,
         candidates: List<Uri>,
-        mediaStoreFile: File? = null
+        mediaStoreFile: File? = null,
+        writeSongInfo: Boolean = true
     ): LocalMediaMetadataWriteOutcome = withContext(Dispatchers.IO) {
         val startedAtMs = SystemClock.elapsedRealtime()
         if (candidates.isEmpty()) {
+            NPLogger.w(LOCAL_MEDIA_TAG, "local metadata not written, the song has no writable location: song=${song.id}")
             return@withContext LocalMediaMetadataWriteOutcome.NOT_WRITABLE
         }
 
         val options = EditableWriteOptions(
             coverReference, writeCover, writeLyrics, embeddedPropertyMapOverride,
-            requiredEmbeddedPropertyKeys, persistCompanionSidecars, embeddedPropertyPlanFactory
+            requiredEmbeddedPropertyKeys, persistCompanionSidecars, embeddedPropertyPlanFactory, writeSongInfo
         )
         var fallbackOutcome = LocalMediaMetadataWriteOutcome.NOT_WRITABLE
         candidates.forEach { sourceUri ->
@@ -129,20 +131,17 @@ internal class EditableMetadataWriter(
                 }
                 if (sidecarsWritten && (finalOutcome == LocalMediaMetadataWriteOutcome.SUCCESS ||
                         finalOutcome == LocalMediaMetadataWriteOutcome.SIDECAR_ONLY)) {
-                    val committed = runCatching {
-                        companionTransaction?.commit() ?: writeTransaction.commit?.invoke()
-                    }.onFailure { error ->
+                    val transaction = requireNotNull(companionTransaction)
+                    val commit = runCatching { transaction.commit() }.onFailure { error ->
                         logEditableMetadataFailure("commit_recovery_record", sourceUri, error)
-                    }.isSuccess
-                    if (!committed) {
-                        rollbackSucceeded = companionTransaction?.rollback() ?: run {
-                            writeTransaction.rollback?.invoke()
-                            true
-                        }
+                    }
+                    if (commit.isFailure) {
+                        rollbackSucceeded = transaction.rollback()
                         finalOutcome = LocalMediaMetadataWriteOutcome.FAILED
                     }
                     embeddedTransactionSettled = true
                     companionTransactionSettled = true
+                    if (commit.getOrNull() == false) return@withContext LocalMediaMetadataWriteOutcome.FAILED
                 }
                 logEditableMetadataWriteTiming(
                     sourceUri = sourceUri,
@@ -158,10 +157,7 @@ internal class EditableMetadataWriter(
                 if (finalOutcome == LocalMediaMetadataWriteOutcome.SUCCESS) {
                     return@withContext finalOutcome
                 }
-                fallbackOutcome = selectEditableMetadataWriteFallback(
-                    current = fallbackOutcome,
-                    candidate = finalOutcome
-                )
+                fallbackOutcome = selectEditableMetadataWriteFallback(fallbackOutcome, finalOutcome)
             } finally {
                 if (!companionTransactionSettled) {
                     companionTransaction?.rollback()
@@ -192,7 +188,8 @@ internal class EditableMetadataWriter(
         embeddedPropertyMapOverride: PropertyMap? = null,
         requiredEmbeddedPropertyKeys: Set<String> = emptySet(),
         persistCompanionSidecars: Boolean = true,
-        embeddedPropertyPlanFactory: ((PropertyMap) -> EmbeddedMetadataPropertyPlan)? = null
+        embeddedPropertyPlanFactory: ((PropertyMap) -> EmbeddedMetadataPropertyPlan)? = null,
+        writeSongInfo: Boolean = true
     ): LocalMediaMetadataWriteOutcome {
         return try {
             val (candidates, recoveryReferences, mediaStoreFile) = withContext(Dispatchers.IO) {
@@ -215,7 +212,8 @@ internal class EditableMetadataWriter(
                     persistCompanionSidecars = persistCompanionSidecars,
                     embeddedPropertyPlanFactory = embeddedPropertyPlanFactory,
                     candidates = candidates,
-                    mediaStoreFile = mediaStoreFile
+                    mediaStoreFile = mediaStoreFile,
+                    writeSongInfo = writeSongInfo
                 )
             }
         } catch (error: CancellationException) {
@@ -239,7 +237,8 @@ internal class EditableMetadataWriter(
         val embeddedPropertyMapOverride: PropertyMap?,
         val requiredEmbeddedPropertyKeys: Set<String>,
         val persistCompanionSidecars: Boolean,
-        val embeddedPropertyPlanFactory: ((PropertyMap) -> EmbeddedMetadataPropertyPlan)?
+        val embeddedPropertyPlanFactory: ((PropertyMap) -> EmbeddedMetadataPropertyPlan)?,
+        val writeSongInfo: Boolean
     )
 
     private data class CandidateTransaction(
@@ -267,7 +266,7 @@ internal class EditableMetadataWriter(
         options: EditableWriteOptions
     ): CandidateTransaction {
         val (coverReference, writeCover, writeLyrics, embeddedPropertyMapOverride,
-            requiredEmbeddedPropertyKeys, persistCompanionSidecars, embeddedPropertyPlanFactory) = options
+            requiredEmbeddedPropertyKeys, persistCompanionSidecars, embeddedPropertyPlanFactory, writeSongInfo) = options
         val directSidecarFile = mediaStoreFile?.takeIf {
             persistCompanionSidecars && sourceUri == candidates.first() && canCreateSidecarTemporaryFile(it)
         }
@@ -295,7 +294,8 @@ internal class EditableMetadataWriter(
                 embeddedPropertyMapOverride = embeddedPropertyMapOverride,
                 requiredEmbeddedPropertyKeys = requiredEmbeddedPropertyKeys,
                 companionTransaction = companionTransaction,
-                embeddedPropertyPlanFactory = embeddedPropertyPlanFactory
+                embeddedPropertyPlanFactory = embeddedPropertyPlanFactory,
+                writeSongInfo = writeSongInfo
             )
         } else {
             embeddedTags.writeEditableMetadataDirectTransaction(
@@ -306,7 +306,8 @@ internal class EditableMetadataWriter(
                 writeCover = writeCover,
                 writeLyrics = writeLyrics,
                 embeddedPropertyMapOverride = embeddedPropertyMapOverride,
-                requiredEmbeddedPropertyKeys = requiredEmbeddedPropertyKeys
+                requiredEmbeddedPropertyKeys = requiredEmbeddedPropertyKeys,
+                writeSongInfo = writeSongInfo
             )
         }
         return CandidateTransaction(
@@ -440,7 +441,8 @@ internal class EmbeddedTagTransaction(
         writeCover: Boolean,
         writeLyrics: Boolean,
         embeddedPropertyMapOverride: PropertyMap? = null,
-        requiredEmbeddedPropertyKeys: Set<String> = emptySet()
+        requiredEmbeddedPropertyKeys: Set<String> = emptySet(),
+        writeSongInfo: Boolean = true
     ): LocalMediaMetadataWriteOutcome = writeEditableMetadataDirectTransaction(
         context = context,
         song = song,
@@ -449,7 +451,8 @@ internal class EmbeddedTagTransaction(
         writeCover = writeCover,
         writeLyrics = writeLyrics,
         embeddedPropertyMapOverride = embeddedPropertyMapOverride,
-        requiredEmbeddedPropertyKeys = requiredEmbeddedPropertyKeys
+        requiredEmbeddedPropertyKeys = requiredEmbeddedPropertyKeys,
+        writeSongInfo = writeSongInfo
     ).outcome
 
     internal fun writeEditableMetadataDirectTransaction(
@@ -460,7 +463,8 @@ internal class EmbeddedTagTransaction(
         writeCover: Boolean,
         writeLyrics: Boolean,
         embeddedPropertyMapOverride: PropertyMap? = null,
-        requiredEmbeddedPropertyKeys: Set<String> = emptySet()
+        requiredEmbeddedPropertyKeys: Set<String> = emptySet(),
+        writeSongInfo: Boolean = true
     ): EditableMetadataWriteTransaction {
         val resolved = runCatching {
             resolveInspectableLocalMedia(
@@ -474,7 +478,7 @@ internal class EmbeddedTagTransaction(
         }
         val metadataSnapshot = readEditableMetadataSnapshot(
             context, song, sourceUri, resolved, coverReference, writeCover, writeLyrics,
-            embeddedPropertyMapOverride, requiredEmbeddedPropertyKeys
+            embeddedPropertyMapOverride, requiredEmbeddedPropertyKeys, writeSongInfo
         ) ?: run {
             logEditableMetadataFailure(
                 "taglib_read",
@@ -579,7 +583,8 @@ internal class EmbeddedTagTransaction(
         embeddedPropertyMapOverride: PropertyMap? = null,
         requiredEmbeddedPropertyKeys: Set<String> = emptySet(),
         companionTransaction: LocalMediaCompanionTransaction? = null,
-        embeddedPropertyPlanFactory: ((PropertyMap) -> EmbeddedMetadataPropertyPlan)? = null
+        embeddedPropertyPlanFactory: ((PropertyMap) -> EmbeddedMetadataPropertyPlan)? = null,
+        writeSongInfo: Boolean = true
     ): EditableMetadataWriteTransaction {
         val startedAtMs = SystemClock.elapsedRealtime()
         val stagingDirectory = LocalMediaMetadataRecoveryStore.stagingDirectory(context)
@@ -627,7 +632,7 @@ internal class EmbeddedTagTransaction(
             }
             val stagedOutcome = writeStagedTags(
                 context, song, updated, coverReference, writeCover, writeLyrics,
-                embeddedPropertyMapOverride, requiredEmbeddedPropertyKeys, embeddedPropertyPlanFactory
+                embeddedPropertyMapOverride, requiredEmbeddedPropertyKeys, embeddedPropertyPlanFactory, writeSongInfo
             )
             if (stagedOutcome != LocalMediaMetadataWriteOutcome.SUCCESS) {
                 NPLogger.w(
@@ -653,12 +658,11 @@ internal class EmbeddedTagTransaction(
                     ?: sourceInfo.lastModifiedMs?.takeIf { it > 0L }
             )
             recoveryRecord = preparedRecord
-            val result = replaceStagedAudio(
+            return replaceStagedAudio(
                 context, sourceUri, updated, writeCover, fallbackOutcome, companionTransaction, preparedRecord, startedAtMs,
                 { recoveryRecord = it },
                 { transactionReturned = true }
             )
-            return result
         } catch (error: CancellationException) {
             recoveryRecord?.let { record ->
                 if (!(companionTransaction?.rollback()
@@ -698,7 +702,8 @@ internal class EmbeddedTagTransaction(
         writeCover: Boolean,
         writeLyrics: Boolean,
         embeddedPropertyMapOverride: PropertyMap?,
-        requiredEmbeddedPropertyKeys: Set<String>
+        requiredEmbeddedPropertyKeys: Set<String>,
+        writeSongInfo: Boolean
     ): EditableMetadataSnapshot? {
         return openTagLibDescriptor(
             context = context,
@@ -725,8 +730,8 @@ internal class EmbeddedTagTransaction(
             val updated = embeddedPropertyMapOverride?.let(::copyEditablePropertyMap)
                 ?: applyEditableMetadataImpl(
                     propertyMap = existing,
-                    title = song.displayName(),
-                    artist = song.displayArtist(),
+                    title = song.displayName().takeIf { writeSongInfo },
+                    artist = song.displayArtist().takeIf { writeSongInfo },
                     lyrics = lyrics,
                     translatedLyrics = translatedLyrics,
                     romanizedLyrics = romanizedLyrics,
@@ -750,7 +755,8 @@ internal class EmbeddedTagTransaction(
                 sourceStableKey = editableMetadataSourceStableKey(song),
                 writesLyrics = writeLyrics,
                 clearsMissingLyrics = writeLyrics,
-                requiredEmbeddedPropertyKeys = requiredEmbeddedPropertyKeys
+                requiredEmbeddedPropertyKeys = requiredEmbeddedPropertyKeys,
+                writesSongInfo = writeSongInfo
             )
         }
     }
@@ -835,7 +841,8 @@ internal class EmbeddedTagTransaction(
         writeLyrics: Boolean,
         embeddedPropertyMapOverride: PropertyMap?,
         requiredEmbeddedPropertyKeys: Set<String>,
-        embeddedPropertyPlanFactory: ((PropertyMap) -> EmbeddedMetadataPropertyPlan)?
+        embeddedPropertyPlanFactory: ((PropertyMap) -> EmbeddedMetadataPropertyPlan)?,
+        writeSongInfo: Boolean
     ): LocalMediaMetadataWriteOutcome {
         val stagedSong = song.copy(
             mediaUri = Uri.fromFile(updated).toString(),
@@ -856,7 +863,8 @@ internal class EmbeddedTagTransaction(
             writeCover = writeCover,
             writeLyrics = writeLyrics,
             embeddedPropertyMapOverride = propertyPlan?.properties ?: embeddedPropertyMapOverride,
-            requiredEmbeddedPropertyKeys = propertyPlan?.requiredKeys ?: requiredEmbeddedPropertyKeys
+            requiredEmbeddedPropertyKeys = propertyPlan?.requiredKeys ?: requiredEmbeddedPropertyKeys,
+            writeSongInfo = writeSongInfo
         )
     }
 
@@ -932,7 +940,8 @@ internal class EmbeddedTagTransaction(
                     NPLogger.e(LOCAL_MEDIA_TAG, "回滚完整音频备份失败，恢复凭据已保留: $sourceUri")
                 }
             },
-            commit = { companionTransaction?.commit() ?: LocalMediaMetadataRecoveryStore.complete(verifiedRecord) }
+            // 带伴随文件时由外层在所有读回校验完成后统一提交
+            commit = if (companionTransaction == null) ({ LocalMediaMetadataRecoveryStore.complete(verifiedRecord) }) else null
         )
     }
 

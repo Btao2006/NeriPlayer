@@ -21,9 +21,11 @@ import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.zip.GZIPInputStream
+import moe.ouom.neriplayer.network.http.logHttpDiagnostics
 
 internal const val NETEASE_QR_ORIGIN = "https://music.163.com/"
 private const val NETEASE_QR_SCAN_HOST = "music.163.com"
+private const val NETEASE_APP_API_ORIGIN = "https://interface.music.163.com/"
 private const val NETEASE_ACCOUNT_PATH = "/weapi/w/nuser/account/get"
 private const val NETEASE_REFRESH_TOKEN_HEADER = "x-refresh-token"
 private const val NETEASE_REFRESH_TOKEN_COOKIE = "MUSIC_U"
@@ -33,6 +35,9 @@ private const val NETEASE_QR_DESKTOP_UA =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
         "AppleWebKit/537.36 (KHTML, like Gecko) " +
         "Chrome/149.0.0.0 Safari/537.36 Edg/149.0.0.0"
+private const val NETEASE_QR_PC_CLIENT_UA =
+    "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) " +
+        "Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/$NETEASE_QR_PC_CLIENT_VERSION"
 
 /**
  * 以 music.163.com 网页身份发 weapi 请求，并持有登录过程中的 Cookie；
@@ -42,6 +47,7 @@ internal class NeteaseWebLoginTransport(baseClient: OkHttpClient? = null) {
     private val cookieStore: MutableMap<String, MutableList<Cookie>> = mutableMapOf()
     private val cookieLock = Any()
     private val http = (baseClient?.newBuilder() ?: OkHttpClient.Builder())
+        .logHttpDiagnostics("netease-login")
         .cookieJar(object : CookieJar {
             override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
                 synchronized(cookieLock) {
@@ -72,6 +78,8 @@ internal class NeteaseWebLoginTransport(baseClient: OkHttpClient? = null) {
         .proxySelector(DynamicProxySelector)
         .build()
 
+    /** 复用同一个连接池、但 Cookie 完全独立的另一份传输，给下一次登录尝试用 */
+    internal fun fork(): NeteaseWebLoginTransport = NeteaseWebLoginTransport(http)
 
     internal fun reset() {
         synchronized(cookieLock) {
@@ -145,8 +153,31 @@ internal class NeteaseWebLoginTransport(baseClient: OkHttpClient? = null) {
             .header("nm-gcore-status", "1")
             .post(formBodyBuilder.build())
         headers.forEach { (key, value) -> requestBuilder.header(key, value) }
+        return execute(requestBuilder.build(), path, logBody)
+    }
 
-        http.newCall(requestBuilder.build()).execute().use { response ->
+    /**
+     * 以桌面客户端身份发 eapi 请求，[path] 形如 `/eapi/login/qrcode/unikey`。
+     * 和这份传输的网页端请求共用一个 Cookie 罐，登录确认后下发的凭据两边都能读到
+     */
+    internal fun executeEApiPost(path: String, params: Map<String, Any>): NeteaseQrHttpResult {
+        NPLogger.d(NETEASE_QR_LOG_TAG, "HTTP POST path=$path params=${params.keys}")
+        val formBodyBuilder = FormBody.Builder(StandardCharsets.UTF_8)
+        NeteaseCrypto.eApiEncrypt(path, params).forEach { (key, value) -> formBodyBuilder.add(key, value) }
+        val request = Request.Builder()
+            .url(NETEASE_APP_API_ORIGIN.toHttpUrl().newBuilder().encodedPath(path).build())
+            .header("Accept", "*/*")
+            .header("Accept-Encoding", "gzip, br")
+            .header("Accept-Language", "zh-CN,zh-Hans;q=0.9")
+            .header("Referer", NETEASE_QR_ORIGIN)
+            .header("User-Agent", NETEASE_QR_PC_CLIENT_UA)
+            .post(formBodyBuilder.build())
+            .build()
+        return execute(request, path, logBody = true)
+    }
+
+    private fun execute(request: Request, path: String, logBody: Boolean): NeteaseQrHttpResult {
+        http.newCall(request).execute().use { response ->
             val text = response.readBodyText()
             NPLogger.d(
                 NETEASE_QR_LOG_TAG,
@@ -248,7 +279,7 @@ internal class NeteaseWebLoginTransport(baseClient: OkHttpClient? = null) {
 
     private fun okhttp3.Response.readBodyText(): String {
         val responseBody = body
-        val encoding = header("Content-Encoding")?.lowercase(Locale.getDefault())
+        val encoding = header("Content-Encoding")?.lowercase(Locale.ROOT)
         val bytes = when (encoding) {
             "br" -> BrotliInputStream(responseBody.byteStream()).use { it.readBytesLimited(NETEASE_QR_MAX_RESPONSE_BYTES) }
             "gzip" -> GZIPInputStream(responseBody.byteStream()).use { it.readBytesLimited(NETEASE_QR_MAX_RESPONSE_BYTES) }

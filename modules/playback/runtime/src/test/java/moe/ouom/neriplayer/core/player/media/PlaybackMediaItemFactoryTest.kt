@@ -5,6 +5,7 @@ import android.net.Uri
 import moe.ouom.neriplayer.core.player.PlayerManager
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.model.ltw.track.ListenTogetherChannels
+import moe.ouom.neriplayer.data.model.server.ServerRadioRef
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -42,6 +43,33 @@ class PlaybackMediaItemFactoryTest {
         assertEquals(listOf("bili", "netease"), qualityReads)
         assertTrue(key(local, qualityReads).startsWith("local-"))
         assertEquals(listOf("bili", "netease"), qualityReads)
+    }
+
+    @Test
+    fun `a key belongs to a song only when it plays from its own platform`() {
+        val youtube = song(channelId = ListenTogetherChannels.YOUTUBE_MUSIC, audioId = "video")
+        val bili = song(channelId = ListenTogetherChannels.BILIBILI, audioId = "aid", subAudioId = "cid")
+        val netease = song(id = 321L)
+        fun own(song: SongItem, key: String) = PlaybackMediaItemFactory.isOwnPlatformKey(song, key)
+
+        assertTrue(own(youtube, "ytmusic-video-high-stable-m4a"))
+        assertTrue(own(bili, "bili-aid-cid-lossless"))
+        assertTrue(own(netease, "netease-321-exhigh-fallback-v1"))
+        assertFalse(own(youtube, "ytmusic-video2-high"))
+        assertFalse(own(bili, "bili-aid-cid2-high"))
+        assertFalse(own(netease, "netease-3210-exhigh"))
+        assertFalse(own(netease, "bili-auto-BV1-2-id-30280"))
+        assertFalse(own(netease, "netease-preview-v1-321-exhigh"))
+        assertFalse(own(song(mediaUri = "neri-server://9e8a8fc4-1e35-4b5a-884d-8bb2423cc791/song/dHJhY2s"), "netease-0-high"))
+    }
+
+    @Test
+    fun `a radio station is not taken for a song of another platform`() {
+        val qualityReads = mutableListOf<String>()
+        val station = ServerRadioRef("9e8a8fc4-1e35-4b5a-884d-8bb2423cc791", "one").toSong("Night", "radio.test", null)
+        assertEquals("subsonic:radio:9e8a8fc4-1e35-4b5a-884d-8bb2423cc791:b25l", key(station, qualityReads))
+        assertTrue(qualityReads.isEmpty())
+        assertFalse(PlaybackMediaItemFactory.isOwnPlatformKey(station, "netease-${station.id}-exhigh"))
     }
 
     @Test

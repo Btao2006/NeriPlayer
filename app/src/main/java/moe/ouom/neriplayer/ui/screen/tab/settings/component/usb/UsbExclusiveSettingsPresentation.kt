@@ -20,7 +20,18 @@ import moe.ouom.neriplayer.common.R as CoreCommonR
 import moe.ouom.neriplayer.data.model.playback.usb.UsbExclusiveDiagnosticsSnapshot
 import moe.ouom.neriplayer.data.model.playback.usb.UsbExclusiveAudioPathState
 import moe.ouom.neriplayer.data.model.playback.usb.UsbExclusiveNativeState
+import moe.ouom.neriplayer.data.model.playback.usb.UsbHardwareVolumeStatus
 import java.util.Locale
+
+@androidx.annotation.StringRes
+internal fun usbVolumeIssue(path: String, status: UsbHardwareVolumeStatus): Int? {
+    if (path != UsbExclusiveAudioPathState.EFFECTIVE_NATIVE_USB) return null
+    return when (status) {
+        UsbHardwareVolumeStatus.RECONNECT -> CoreCommonR.string.settings_usb_exclusive_volume_reconnect
+        UsbHardwareVolumeStatus.RETRY -> CoreCommonR.string.settings_usb_exclusive_volume_failed
+        UsbHardwareVolumeStatus.ACTIVE, UsbHardwareVolumeStatus.FIXED -> null
+    }
+}
 
 @Composable
 internal fun resolveUsbStatus(
@@ -29,9 +40,15 @@ internal fun resolveUsbStatus(
     nativeState: UsbExclusiveNativeState
 ): UsbStatusPresentation {
     val colorScheme = MaterialTheme.colorScheme
+    val volumeIssue = usbVolumeIssue(snapshot.effectivePath, snapshot.hardwareVolumeStatus)
     val waitingReason = snapshot.fallbackReason
         ?: snapshot.nativeExclusiveError
         ?: snapshot.nativeExclusiveRuntime
+    val openGate = usbOpenGatePresentation(
+        waitingReason = waitingReason,
+        liveGateReason = snapshot.nativeOpenGateReason,
+        openFailureCause = snapshot.nativeOpenFailureCause
+    )
     return when {
         !enabled -> UsbStatusPresentation(
             title = stringResource(CoreCommonR.string.settings_usb_exclusive_status_disabled),
@@ -39,9 +56,27 @@ internal fun resolveUsbStatus(
             icon = Icons.Outlined.Info,
             color = colorScheme.onSurfaceVariant
         )
-        !snapshot.hasUsbHostAudioDevice -> UsbStatusPresentation(
+        volumeIssue != null -> UsbStatusPresentation(
+            title = stringResource(CoreCommonR.string.settings_usb_exclusive_status_error),
+            description = stringResource(volumeIssue),
+            icon = Icons.Outlined.ErrorOutline,
+            color = colorScheme.error
+        )
+        !snapshot.usbHostScanComplete -> UsbStatusPresentation(
+            title = stringResource(CoreCommonR.string.settings_usb_exclusive_status_waiting),
+            description = stringResource(CoreCommonR.string.settings_usb_exclusive_scan_incomplete),
+            icon = Icons.Outlined.Usb,
+            color = colorScheme.onSurfaceVariant
+        )
+        snapshot.usbHostDevices.none { it.hasAudioStreamingInterface } -> UsbStatusPresentation(
             title = stringResource(CoreCommonR.string.settings_usb_exclusive_status_no_device),
             description = stringResource(CoreCommonR.string.settings_usb_exclusive_status_no_device_desc),
+            icon = Icons.Outlined.Usb,
+            color = colorScheme.onSurfaceVariant
+        )
+        snapshot.selectedUsbHostDevice == null -> UsbStatusPresentation(
+            title = stringResource(CoreCommonR.string.settings_usb_exclusive_choose_device),
+            description = stringResource(CoreCommonR.string.settings_usb_exclusive_select_device_desc),
             icon = Icons.Outlined.Usb,
             color = colorScheme.onSurfaceVariant
         )
@@ -58,7 +93,7 @@ internal fun resolveUsbStatus(
                 icon = Icons.Outlined.HourglassTop,
                 color = colorScheme.tertiary
             )
-        enabled && isUsbExclusiveWaitingReason(waitingReason) -> UsbStatusPresentation(
+        enabled && openGate == UsbOpenGatePresentation.Waiting -> UsbStatusPresentation(
             title = stringResource(CoreCommonR.string.settings_usb_exclusive_status_waiting),
             description = stringResource(CoreCommonR.string.settings_usb_exclusive_issue_cooldown),
             icon = Icons.Outlined.HourglassTop,
@@ -83,6 +118,19 @@ internal fun resolveUsbStatus(
             icon = Icons.Outlined.GraphicEq,
             color = colorScheme.tertiary
         )
+        enabled && openGate == UsbOpenGatePresentation.Failed -> UsbStatusPresentation(
+            title = stringResource(CoreCommonR.string.settings_usb_exclusive_status_error),
+            description = usbExclusiveIssueLabel(snapshot.nativeOpenFailureCause),
+            icon = Icons.Outlined.ErrorOutline,
+            color = colorScheme.error
+        )
+        enabled && openGate == UsbOpenGatePresentation.Expired && nativeState.available ->
+            UsbStatusPresentation(
+                title = stringResource(CoreCommonR.string.settings_usb_exclusive_status_ready),
+                description = stringResource(CoreCommonR.string.settings_usb_exclusive_status_ready_desc),
+                icon = Icons.Outlined.Memory,
+                color = colorScheme.secondary
+            )
         enabled &&
             snapshot.effectivePath == UsbExclusiveAudioPathState.EFFECTIVE_SYSTEM &&
             (
@@ -135,14 +183,14 @@ internal fun usbExclusiveIssueLabel(reason: String?): String {
         ?.takeUnless { it.isBlank() || it == "none" }
         ?: return stringResource(CoreCommonR.string.settings_usb_exclusive_error_none)
     return when {
+        normalized.contains("sample_rate_readback_mismatch") ->
+            stringResource(CoreCommonR.string.settings_usb_exclusive_issue_clock)
         normalized.startsWith("sample_rate_unsupported") ->
             stringResource(CoreCommonR.string.settings_usb_exclusive_issue_sample_rate)
         normalized.startsWith("bit_depth_unsupported") ->
             stringResource(CoreCommonR.string.settings_usb_exclusive_issue_bit_depth)
         normalized.containsUsbExclusivePendingIdle() ->
             stringResource(CoreCommonR.string.settings_usb_exclusive_issue_pending_idle)
-        normalized.startsWith("native_reconfiguration_cooldown") ->
-            stringResource(CoreCommonR.string.settings_usb_exclusive_issue_cooldown)
         normalized.startsWith("native_open_deferred") ||
             normalized.startsWith("native_reopen_cooling_down") ->
             stringResource(CoreCommonR.string.settings_usb_exclusive_issue_cooldown)
@@ -167,8 +215,24 @@ private fun String?.containsUsbExclusivePendingIdle(): Boolean {
 private fun isUsbExclusiveWaitingReason(reason: String?): Boolean {
     val normalized = reason?.trim()?.takeUnless { it.isBlank() || it == "none" } ?: return false
     return normalized.startsWith("native_open_deferred") ||
-        normalized.startsWith("native_reopen_cooling_down") ||
-        normalized.startsWith("native_reconfiguration_cooldown")
+        normalized.startsWith("native_reopen_cooling_down")
+}
+
+internal enum class UsbOpenGatePresentation { None, Waiting, Failed, Expired }
+
+/**
+ * 路径状态里的冷却字符串不会随冷却到期而清掉，直接拿它判断会一直显示"等待 USB 稳定"。
+ * 冷却包着真实的打开失败时如实显示失败；只有冷却仍在生效时才算等待，过期后等下次播放重试
+ */
+internal fun usbOpenGatePresentation(
+    waitingReason: String?,
+    liveGateReason: String?,
+    openFailureCause: String?
+): UsbOpenGatePresentation = when {
+    !openFailureCause.isNullOrBlank() -> UsbOpenGatePresentation.Failed
+    !isUsbExclusiveWaitingReason(waitingReason) -> UsbOpenGatePresentation.None
+    liveGateReason != null -> UsbOpenGatePresentation.Waiting
+    else -> UsbOpenGatePresentation.Expired
 }
 
 internal fun Int.formatSampleRate(): String {
@@ -196,42 +260,83 @@ internal fun Int.audioEncodingLabel(): String {
 
 internal sealed interface UsbBitPerfectStatus {
     data object Off : UsbBitPerfectStatus
-    data object Active : UsbBitPerfectStatus
+    data object FormatMatched : UsbBitPerfectStatus
+    data object Unverified : UsbBitPerfectStatus
+    data class FloatConverted(val outputBits: Int) : UsbBitPerfectStatus
     data class Resampled(val inputRate: Int, val outputRate: Int) : UsbBitPerfectStatus
     data class Truncated(val inputBits: Int, val outputBits: Int) : UsbBitPerfectStatus
     data class ChannelsMapped(val inputChannels: Int, val outputChannels: Int) : UsbBitPerfectStatus
 }
 
-/**
- * 只有原生输出格式已知时才判断；浮点解码看不出音源位深，
- * ≤24 位整数源解出的浮点能逐位还原，所以不按浮点判定截断
- */
+/** 播放器只知道解码后的 PCM，格式匹配不能证明上游没有处理过音频 */
 internal fun resolveUsbBitPerfectStatus(
     bitPerfect: Boolean,
     inputFormat: String,
-    outputFormat: String
+    outputFormat: String,
+    runtimeReport: String = ""
 ): UsbBitPerfectStatus? {
-    val outputRate = outputFormat.valueAfter("rate")?.toIntOrNull() ?: return null
+    val outputRate = outputFormat.positiveField("rate") ?: return null
     if (!bitPerfect) return UsbBitPerfectStatus.Off
-    val inputRate = inputFormat.valueAfter("sampleRate")?.toIntOrNull()?.takeIf { it > 0 } ?: return null
+    val inputRate = inputFormat.positiveField("sampleRate") ?: return null
     if (inputRate != outputRate) return UsbBitPerfectStatus.Resampled(inputRate, outputRate)
-    val inputChannels = inputFormat.valueAfter("channels")?.toIntOrNull()
-    val outputChannels = outputFormat.valueAfter("channels")?.toIntOrNull()
-    if (inputChannels != null && outputChannels != null && inputChannels > outputChannels) {
+    val inputChannels = inputFormat.positiveField("channels") ?: return UsbBitPerfectStatus.Unverified
+    val outputChannels = outputFormat.positiveField("channels") ?: return UsbBitPerfectStatus.Unverified
+    if (inputChannels != outputChannels) {
         return UsbBitPerfectStatus.ChannelsMapped(inputChannels, outputChannels)
     }
-    val inputBits = inputFormat.valueAfter("encoding")?.toIntOrNull()?.integerPcmBits()
-    val outputBits = outputFormat.valueAfter("bits")?.toIntOrNull()
-    if (inputBits != null && outputBits != null && outputBits < inputBits) {
-        return UsbBitPerfectStatus.Truncated(inputBits, outputBits)
+    val outputBits = outputFormat.positiveField("bits") ?: return UsbBitPerfectStatus.Unverified
+    val encoding = inputFormat.positiveField("encoding") ?: return UsbBitPerfectStatus.Unverified
+    if (encoding == AudioFormat.ENCODING_PCM_FLOAT) return UsbBitPerfectStatus.FloatConverted(outputBits)
+    val inputBits = encoding.integerPcmBits() ?: return UsbBitPerfectStatus.Unverified
+    if (outputBits < inputBits) return UsbBitPerfectStatus.Truncated(inputBits, outputBits)
+    if (inputFormat.valueAfter("mime") != "audio/raw") return UsbBitPerfectStatus.Unverified
+    val subslot = outputFormat.positiveField("subslot") ?: return UsbBitPerfectStatus.Unverified
+    return if (runtimeReport.confirmsOutput(outputRate, outputChannels, outputBits, subslot)) {
+        UsbBitPerfectStatus.FormatMatched
+    } else {
+        UsbBitPerfectStatus.Unverified
     }
-    return UsbBitPerfectStatus.Active
 }
+
+private fun String.positiveField(key: String) = valueAfter(key)?.toIntOrNull()?.takeIf { it > 0 }
+
+private val verifiedRateControls = setOf(
+    "set_cur_verified", "set_cur_verified_after_settle", "fixed_get_cur_verified", "read_only_get_cur_verified"
+)
+
+internal fun UsbExclusiveNativeState.confirmableRuntimeReport(): String =
+    if (opened && streaming && !transitioning && lastError.isNullOrEmpty() && runtimeReportValid != false) {
+        runtimeReport
+    } else {
+        ""
+    }
+
+private val outputReportField = Regex("""(?:^|\s)(\w+)=(\S+)""")
+
+private fun String.confirmsOutput(rate: Int, channels: Int, bits: Int, subslot: Int): Boolean {
+    if (isBlank() || subslot !in 1..4 || bits > subslot * 8) return false
+    val fields = mutableMapOf<String, String>()
+    for (match in outputReportField.findAll(this)) {
+        if (fields.put(match.groupValues[1], match.groupValues[2]) != null) return false
+    }
+    return fields.confirmsStreaming() && fields["rateControl"] in verifiedRateControls &&
+        fields["negotiatedRate"]?.toIntOrNull() == rate && fields["sampleRate"]?.toIntOrNull() == rate &&
+        fields["channels"]?.toIntOrNull() == channels && fields["bits"]?.toIntOrNull() == bits &&
+        fields["subslotBytes"]?.toIntOrNull() == subslot
+}
+
+private fun Map<String, String>.confirmsStreaming() =
+    get("source") == "player_pcm" && get("bitPerfect") == "true" && get("running") == "true" &&
+        get("deviceOnline") == "true" && get("transportFailed") == "false" && get("lastError") == "none"
 
 @Composable
 internal fun usbBitPerfectStatusLabel(status: UsbBitPerfectStatus): String = when (status) {
     UsbBitPerfectStatus.Off -> stringResource(CoreCommonR.string.settings_usb_exclusive_bit_perfect_status_off)
-    UsbBitPerfectStatus.Active -> stringResource(CoreCommonR.string.settings_usb_exclusive_bit_perfect_status_active)
+    UsbBitPerfectStatus.FormatMatched -> stringResource(CoreCommonR.string.settings_usb_exclusive_bit_perfect_status_matched)
+    UsbBitPerfectStatus.Unverified -> stringResource(CoreCommonR.string.settings_usb_exclusive_bit_perfect_status_unverified)
+    is UsbBitPerfectStatus.FloatConverted -> stringResource(
+        CoreCommonR.string.settings_usb_exclusive_bit_perfect_status_float, status.outputBits
+    )
     is UsbBitPerfectStatus.Resampled -> stringResource(
         CoreCommonR.string.settings_usb_exclusive_bit_perfect_status_resampled,
         status.inputRate.formatSampleRate(),

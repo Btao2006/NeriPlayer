@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import moe.ouom.neriplayer.common.R as CoreCommonR
 import moe.ouom.neriplayer.data.settings.generated.AutoSettingsBackupKeys
+import moe.ouom.neriplayer.data.settings.generated.AutoSettingsKeys
 import moe.ouom.neriplayer.data.settings.generated.AutoSettingsMetadata
 import moe.ouom.neriplayer.data.settings.generated.AutoSettingsRepository
 import moe.ouom.neriplayer.data.settings.generated.AutoSettingsScopes
@@ -24,6 +25,7 @@ import moe.ouom.neriplayer.ksp.annotations.SettingAccessMode
 import moe.ouom.neriplayer.ksp.annotations.SettingUiType
 import moe.ouom.neriplayer.ksp.annotations.SettingValueType
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -37,6 +39,13 @@ class AutoSettingsGeneratedTest {
         val setting = AutoSettingsMetadata.setting("coloros_lockscreen_lyrics_enabled")
         assertEquals(AutoSettingsSections.lyrics, setting?.section)
         assertTrue(AutoSettingsBackupKeys.booleanKeys.any { it.name == "coloros_lockscreen_lyrics_enabled" })
+    }
+
+    @Test
+    fun gitHubProxyConsentStaysOnThisDevice() {
+        assertFalse(AutoSettingsBackupKeys.booleanKeys.any { it.name == "app_update_github_proxy_enabled" })
+        assertFalse(AutoSettingsBackupKeys.stringKeys.any { it.name == "app_update_github_proxy_address" })
+        assertTrue(AutoSettingsBackupKeys.stringKeys.any { it.name == "app_update_channel" })
     }
 
     @Test
@@ -92,6 +101,27 @@ class AutoSettingsGeneratedTest {
     }
 
     @Test
+    fun exploreAndModSourceOrdersAreStoredSeparatelyAndBackedUp() = runBlocking {
+        assertEquals(SettingUiType.Custom, AutoSettingsMetadata.setting("explore_source_order")?.ui)
+        listOf("explore_source_order", "mod_source_order").forEach { key ->
+            assertTrue(key, AutoSettingsBackupKeys.stringKeys.any { it.name == key })
+        }
+        val context = IsolatedSettingsDataStore.context(
+            moe.ouom.neriplayer.data.testing.InMemorySharedPreferencesRegistry()
+        )
+        IsolatedSettingsDataStore.withEmptySettings(context) {
+            val repository = SettingsRepository(context)
+            repository.sourceOrders.setExploreSourceOrder(listOf("mods", "netease"))
+            repository.sourceOrders.setModSourceOrder(listOf("com.example.b", "com.example.a"))
+            assertEquals(listOf("mods", "netease"), repository.sourceOrders.exploreSourceOrderFlow.first())
+            assertEquals(listOf("com.example.b", "com.example.a"), repository.sourceOrders.modSourceOrderFlow.first())
+
+            repository.sourceOrders.setExploreSourceOrder(emptyList())
+            assertEquals(emptyList<String>(), repository.sourceOrders.exploreSourceOrderFlow.first())
+        }
+    }
+
+    @Test
     fun homeSectionOrderDefaultsMatchTheSectionDefaults() = runBlocking {
         val context = IsolatedSettingsDataStore.context(
             moe.ouom.neriplayer.data.testing.InMemorySharedPreferencesRegistry()
@@ -112,7 +142,7 @@ class AutoSettingsGeneratedTest {
         assertEquals(
             HomeRadarSubSectionIds.DEFAULT_ORDER,
             parseHomeSectionOrder(
-                "personal_radar,radar_playlists,daily_recommend,private_fm",
+                "daily_recommend,private_fm,personal_radar,radar_playlists",
                 HomeRadarSubSectionIds.DEFAULT_ORDER
             )
         )
@@ -207,6 +237,10 @@ class AutoSettingsGeneratedTest {
             "explore_search_history_enabled" in booleanKeyNames
         )
         assertTrue(
+            "local library auto refresh switch should be exportable",
+            "local_library_auto_refresh_enabled" in booleanKeyNames
+        )
+        assertTrue(
             "USB attach handling switch should be exportable",
             "usb_device_attach_handling_enabled" in booleanKeyNames
         )
@@ -254,10 +288,11 @@ class AutoSettingsGeneratedTest {
             "nowplaying_cover_lyric_font_scale",
             "nowplaying_cover_translation_font_scale",
             "lyrics_page_lyric_font_scale",
-            "lyrics_page_translation_font_scale"
+            "lyrics_page_translation_font_scale",
+            "lyric_line_spacing_scale"
         ).forEach { keyName ->
             assertTrue(
-                "lyric font scale should be exportable: $keyName",
+                "lyric scale should be exportable: $keyName",
                 keyName in floatKeyNames
             )
         }
@@ -272,6 +307,10 @@ class AutoSettingsGeneratedTest {
         assertTrue(
             "high resolution output should be exportable",
             "playback_high_resolution_output_enabled" in booleanKeyNames
+        )
+        assertTrue(
+            "compatible playback should be exportable",
+            "compatible_playback_enabled" in booleanKeyNames
         )
         listOf(
             "playback_loudness_max_boost_db",
@@ -429,6 +468,18 @@ class AutoSettingsGeneratedTest {
         assertEquals(SettingUiType.Custom, playbackFade?.ui)
         assertEquals(SettingAccessMode.KeyOnly, playbackFade?.access)
         assertEquals(CoreCommonR.string.settings_playback_fade_in, playbackFade?.titleRes)
+        val favoriteTargetSetting = AutoSettingsSchema.playback.favoriteTarget
+        val favoriteTargetMetadata =
+            AutoSettingsMetadata.requireSetting(AutoSettingsKeys.FAVORITE_TARGET)
+        assertEquals(favoriteTargetSetting.key, AutoSettingsKeys.FAVORITE_TARGET.name)
+        assertEquals(favoriteTargetSetting.key, favoriteTargetMetadata.keyName)
+        assertEquals(SettingValueType.String, favoriteTargetMetadata.valueType)
+        assertEquals(SettingAccessMode.KeyOnly, favoriteTargetMetadata.access)
+        assertEquals("LOCAL", favoriteTargetSetting.defaultValue)
+        assertEquals(CoreCommonR.string.favorite_target_title, favoriteTargetMetadata.titleRes)
+        assertTrue(
+            AutoSettingsBackupKeys.stringKeys.none { it.name == AutoSettingsKeys.FAVORITE_TARGET.name }
+        )
 
         val highResolutionOutput =
             AutoSettingsMetadata.setting("playback_high_resolution_output_enabled")
@@ -565,8 +616,8 @@ class AutoSettingsGeneratedTest {
     fun inheritedPlaybackSectionKeepsEveryGeneratedSetting() {
         val settings = AutoSettingsMetadata.settingsIn(AutoSettingsSections.playback)
 
-        assertEquals(50, settings.size)
-        assertEquals(50, settings.map { it.keyName }.toSet().size)
+        assertEquals(59, settings.size)
+        assertEquals(59, settings.map { it.keyName }.toSet().size)
         assertEquals(
             SettingUiType.Custom,
             AutoSettingsMetadata.requireSetting(SettingsKeys.PLAYBACK_LOUDNESS_MAX_BOOST_DB).ui
@@ -578,9 +629,11 @@ class AutoSettingsGeneratedTest {
         )
         assertTrue(settings.any { it.keyName == "netease_play_history_sync_enabled" })
         assertTrue(settings.any { it.keyName == "bili_play_history_sync_enabled" })
+        assertTrue(settings.any { it.keyName == "server_play_history_sync_enabled" })
+        assertFalse(AutoSettingsSchema.playback.serverFavoriteSyncEnabled.defaultValue)
         assertEquals(7, AutoSettingsSchema.playback.lanHostPermissions.defaultValue)
         assertEquals(0, AutoSettingsSchema.playback.lanNudgeMs.defaultValue)
-        assertEquals("playback_fade_in", settings.first().keyName)
+        assertEquals("favorite_target", settings.first().keyName)
         assertEquals(
             AutoSettingsSections.playback,
             AutoSettingsMetadata.requireSetting(SettingsKeys.AUDIO_EFFECTS_SETTINGS).section
@@ -604,12 +657,51 @@ class AutoSettingsGeneratedTest {
     }
 
     @Test
+    fun neteasePlaylistSyncUsesADistinctIconFromMusicServerSync() {
+        val playback = AutoSettingsSchema.playback
+        assertNotEquals(playback.serverPlayHistorySyncEnabled.icon, playback.neteasePlaylistSyncEnabled.icon)
+    }
+
+    @Test
+    fun neteasePlaylistSyncRequiresLocalOptIn() {
+        val setting = AutoSettingsSchema.playback.neteasePlaylistSyncEnabled
+        val metadata = AutoSettingsMetadata.requireSetting(AutoSettingsKeys.NETEASE_PLAYLIST_SYNC_ENABLED)
+        assertEquals(setting.key, metadata.keyName)
+        assertEquals(false, setting.defaultValue)
+        assertEquals(SettingUiType.Custom, metadata.ui)
+        assertEquals(AutoSettingsSections.playback, metadata.section)
+        assertTrue(AutoSettingsBackupKeys.booleanKeys.none { it.name == setting.key })
+    }
+
+    @Test
     fun exploreSearchHistorySettingDefaultsToEnabled() {
         val setting = AutoSettingsSchema.general.exploreSearchHistoryEnabled
 
         assertEquals("explore_search_history_enabled", setting.preferencesKey.name)
         assertEquals(true, setting.defaultValue)
         assertEquals(SettingUiType.Switch, AutoSettingsMetadata.setting(setting.key)?.ui)
+    }
+
+    @Test
+    fun localLibraryAutoRefreshDefaultsToEnabledInGeneralSettings() {
+        val setting = AutoSettingsSchema.general.localLibraryAutoRefreshEnabled
+        val metadata = AutoSettingsMetadata.setting(setting.key)
+
+        assertEquals("local_library_auto_refresh_enabled", setting.preferencesKey.name)
+        assertEquals(true, setting.defaultValue)
+        assertEquals(SettingUiType.Switch, metadata?.ui)
+        assertEquals(AutoSettingsSections.general, metadata?.section)
+    }
+
+    @Test
+    fun autoDownloadFavoritesDefaultsToDisabledInDownloadSettings() {
+        val setting = AutoSettingsSchema.download.autoDownloadFavoritesEnabled
+        val metadata = AutoSettingsMetadata.setting(setting.key)
+
+        assertEquals("auto_download_favorites_enabled", setting.preferencesKey.name)
+        assertEquals(false, setting.defaultValue)
+        assertEquals(SettingUiType.Switch, metadata?.ui)
+        assertEquals(AutoSettingsSections.download, metadata?.section)
     }
 
     @Test
@@ -636,6 +728,25 @@ class AutoSettingsGeneratedTest {
         assertEquals(SettingUiType.Switch, metadata?.ui)
         assertEquals(AutoSettingsSections.general, metadata?.section)
         assertEquals(AutoSettingIcon.AutoAwesome, metadata?.icon)
+    }
+
+    @Test
+    fun hidingTabletNavigationRequiresAnOptInOnEachDevice() = runBlocking {
+        val setting = AutoSettingsSchema.general.hideTabletNavigationBar
+        val metadata = AutoSettingsMetadata.setting(setting.key)
+        assertEquals(SettingUiType.Switch, metadata?.ui)
+        assertEquals(AutoSettingsSections.general, metadata?.section)
+        assertTrue(AutoSettingsBackupKeys.booleanKeys.none { it.name == setting.key })
+
+        val context = IsolatedSettingsDataStore.context(
+            moe.ouom.neriplayer.data.testing.InMemorySharedPreferencesRegistry()
+        )
+        IsolatedSettingsDataStore.withEmptySettings(context) {
+            val repository = AutoSettingsRepository(context)
+            assertEquals(false, repository.hideTabletNavigationBarFlow.first())
+            repository.setHideTabletNavigationBar(true)
+            assertTrue(context.autoSettingFlow(setting).first())
+        }
     }
 
     @Test
@@ -709,12 +820,13 @@ class AutoSettingsGeneratedTest {
     }
 
     @Test
-    fun splitLyricFontScaleSettingsUseCustomDisplayRows() {
+    fun lyricScaleSettingsUseCustomDisplayRows() {
         val expectedIcons = mapOf(
             "nowplaying_cover_lyric_font_scale" to AutoSettingIcon.FormatSize,
             "nowplaying_cover_translation_font_scale" to AutoSettingIcon.Translate,
             "lyrics_page_lyric_font_scale" to AutoSettingIcon.FormatSize,
-            "lyrics_page_translation_font_scale" to AutoSettingIcon.Translate
+            "lyrics_page_translation_font_scale" to AutoSettingIcon.Translate,
+            "lyric_line_spacing_scale" to AutoSettingIcon.FormatLineSpacing
         )
 
         expectedIcons.forEach { (key, icon) ->

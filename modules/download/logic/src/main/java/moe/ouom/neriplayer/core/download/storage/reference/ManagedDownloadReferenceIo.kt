@@ -13,10 +13,12 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.net.URI
 import kotlinx.coroutines.CancellationException
+import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.core.download.storage.SAF_REFERENCE_DELETE_BATCH_SIZE
 import moe.ouom.neriplayer.core.download.storage.backend.FileStorageMutationLocks
 
 object ManagedDownloadReferenceIo {
+    private const val TAG = "ManagedDownloadReferenceIo"
     private const val DOCUMENT_QUERY_ATTEMPTS = 2
     private const val DOCUMENT_DELETE_METHOD = "android:deleteDocument"
     private const val DOCUMENT_URI_EXTRA = "uri"
@@ -56,7 +58,8 @@ object ManagedDownloadReferenceIo {
                     throw error
                 } catch (error: CancellationException) {
                     throw error
-                } catch (_: Exception) {
+                } catch (error: Exception) {
+                    NPLogger.fallback(TAG, "读取本地文本失败，按没有内容处理: $reference", error)
                     null
                 }
                 localContent
@@ -211,7 +214,8 @@ object ManagedDownloadReferenceIo {
                     supported = true
                 )
             }
-        } catch (_: SecurityException) {
+        } catch (error: SecurityException) {
+            NPLogger.fallback(TAG, "批量删除被拒绝，授权可能已丢失: authority=$authority, count=${pendingUris.size}", error)
             BatchDeleteResult(
                 results = uris.map { uri ->
                     if (uri in confirmedByMediaStore) DeleteResult.Deleted else DeleteResult.PermissionLost
@@ -221,6 +225,7 @@ object ManagedDownloadReferenceIo {
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
+            NPLogger.fallback(TAG, "批量删除不可用，改为逐项删除: authority=$authority, count=${pendingUris.size}", error)
             // Provider 可能覆写 applyBatch 且不接受 call operation，交给逐项路径兼容
             fallback(error)
         }
@@ -588,6 +593,8 @@ private fun String?.isExplicitMissingDocumentMessage(): Boolean {
 
 private fun String?.isPermissionDocumentMessage(): Boolean {
     val normalized = this?.lowercase().orEmpty()
+    // 系统报文件不存在时会带上文件名，歌名里恰好有 Access denied 的不能当成没权限
+    if (normalized.contains("missing file for ")) return false
     return normalized.contains("permission denied") ||
         normalized.contains("access denied") ||
         normalized.contains("operation not permitted") ||

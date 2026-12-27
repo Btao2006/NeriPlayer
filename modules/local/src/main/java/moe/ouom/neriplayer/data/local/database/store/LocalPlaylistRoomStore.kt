@@ -11,14 +11,17 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import moe.ouom.neriplayer.data.local.database.NeriUserDataDatabase
 import moe.ouom.neriplayer.data.local.database.dao.LocalPlaylistDao
+import moe.ouom.neriplayer.data.local.database.entity.LocalPlaylistEntity
+import moe.ouom.neriplayer.data.local.database.entity.PlaylistMemberEntity
 import moe.ouom.neriplayer.data.local.database.entity.SyncOutboxEntity
 import moe.ouom.neriplayer.data.local.database.entity.SyncOutboxStatus
+import moe.ouom.neriplayer.data.local.database.entity.TrackEntity
+import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.model.playlist.LocalPlaylist
 import moe.ouom.neriplayer.data.local.playlist.LocalPlaylistSyncMutationOutbox
 import moe.ouom.neriplayer.data.local.playlist.LocalPlaylistSyncMutation
 import moe.ouom.neriplayer.data.local.playlist.decodeLocalPlaylistSyncMutation
 import moe.ouom.neriplayer.data.model.stableKey
-import java.security.MessageDigest
 import java.io.IOException
 import java.util.UUID
 
@@ -141,7 +144,7 @@ internal class LocalPlaylistRoomStore(
         }
         if (changes.playlists.isNotEmpty()) dao.insertPlaylists(changes.playlists)
         writeChangedTracks(dao, changes)
-        changes.members.chunked(PLAYLIST_WRITE_BATCH_SIZE).forEach { dao.insertMembers(it) }
+        changes.members.asSequence().payloadBatches { it.memberPayloadJson.length }.forEach { dao.insertMembers(it) }
         changes.positions.forEach { dao.updateMemberPosition(it.playlistId, it.identityKey, it.displayPosition) }
         changes.removedTokens.chunked(PLAYLIST_WRITE_BATCH_SIZE).forEach { dao.deleteMemberTokenRows(it) }
         changes.memberTokens.chunked(PLAYLIST_WRITE_BATCH_SIZE).forEach { dao.insertMemberTokens(it) }
@@ -151,7 +154,7 @@ internal class LocalPlaylistRoomStore(
     }
 
     private suspend fun writeChangedTracks(dao: LocalPlaylistDao, changes: LocalPlaylistRoomWriteSet) {
-        changes.tracks.chunked(PLAYLIST_WRITE_BATCH_SIZE).forEach { candidates ->
+        changes.tracks.asSequence().payloadBatches { it.durablePayloadJson.length }.forEach { candidates ->
             val existing = dao.getTracksByIdentityKeys(candidates.map { it.identityKey }).associateBy { it.identityKey }
             val changed = candidates.filter { existing[it.identityKey] != it }
             if (changed.isNotEmpty()) dao.insertTracks(changed)
@@ -160,13 +163,31 @@ internal class LocalPlaylistRoomStore(
 
     suspend fun readPlaylists(): List<LocalPlaylist> {
         return database.withTransaction {
-            mapper.toDomain(
-                playlists = database.localPlaylistDao().getPlaylists(),
-                tracks = database.localPlaylistDao().getTracks(),
-                members = database.localPlaylistDao().getMembers(),
-                memberTokens = database.localPlaylistDao().getMemberTokens()
-            )
+            val dao = database.localPlaylistDao()
+            dao.getPlaylists().map { readPlaylist(dao, it) }
         }
+    }
+
+    /** 一次只读一个歌单里的一页；成员行自带整首歌，读不懂的那几行才去查歌曲表 */
+    private suspend fun readPlaylist(dao: LocalPlaylistDao, playlist: LocalPlaylistEntity): LocalPlaylist {
+        val members = ArrayList<PlaylistMemberEntity>()
+        val songs = HashMap<String, SongItem>()
+        do {
+            val page = dao.getMemberPage(playlist.playlistId, members.lastOrNull()?.identityKey.orEmpty(), PLAYLIST_READ_PAGE_SIZE)
+            songs.putAll(mapper.decodeMembers(page))
+            // 原文解析完就放掉，几千首歌的原文同时留着比歌单本身还大
+            page.mapTo(members) { it.copy(memberPayloadJson = "") }
+        } while (page.size == PLAYLIST_READ_PAGE_SIZE)
+        val tracks = members.map { it.identityKey }.filterNot(songs::containsKey)
+            .chunked(PLAYLIST_WRITE_BATCH_SIZE)
+            .flatMap { dao.getTracksByIdentityKeys(it) }
+        return mapper.toDomain(
+            playlist = playlist,
+            members = members,
+            songs = songs,
+            tracks = tracks.associateBy(TrackEntity::identityKey),
+            memberTokens = dao.getMemberTokensForPlaylist(playlist.playlistId)
+        )
     }
 
     suspend fun readPlaylistIfRoomPrimary(playlistId: Long): LocalPlaylist? {
@@ -182,20 +203,7 @@ internal class LocalPlaylistRoomStore(
             val dao = database.localPlaylistDao()
             val playlist = dao.getPlaylist(playlistId)
                 ?: return@withTransaction LocalPlaylistPreviewAuthority.RoomPrimary(null)
-            val members = dao.getMembersForPlaylist(playlistId)
-            val identityKeys = members.mapTo(linkedSetOf()) { it.identityKey }
-            val tracks = identityKeys
-                .chunked(500)
-                .flatMap { keys ->
-                    if (keys.isEmpty()) emptyList() else dao.getTracksByIdentityKeys(keys)
-                }
-            val resolved = mapper.toDomain(
-                playlists = listOf(playlist),
-                tracks = tracks,
-                members = members,
-                memberTokens = dao.getMemberTokensForPlaylist(playlistId)
-            ).firstOrNull()
-            LocalPlaylistPreviewAuthority.RoomPrimary(resolved)
+            LocalPlaylistPreviewAuthority.RoomPrimary(readPlaylist(dao, playlist))
         }
     }
 
@@ -313,6 +321,7 @@ internal class LocalPlaylistRoomStore(
         const val ROOM_PRIMARY_STATE = "room_primary"
         const val LEGACY_JSON_STATE = "legacy_json"
         private const val PLAYLIST_WRITE_BATCH_SIZE = 500
+        private const val PLAYLIST_READ_PAGE_SIZE = 100
         private const val PENDING_OUTBOX_PAGE_SIZE = 256
 
         fun sourceDigest(playlists: List<LocalPlaylist>): String {
@@ -320,15 +329,8 @@ internal class LocalPlaylistRoomStore(
         }
 
         fun domainDigest(playlists: List<LocalPlaylist>): String {
-            val digest = MessageDigest.getInstance("SHA-256")
-            fun append(value: Any?) {
-                val text = value?.toString() ?: "<null>"
-                // 直接写入摘要，避免大曲库先拼接一份完整的规范化字符串
-                digest.update(text.length.toString().toByteArray(Charsets.UTF_8))
-                digest.update(COLON_BYTE)
-                digest.update(text.toByteArray(Charsets.UTF_8))
-                digest.update(PIPE_BYTE)
-            }
+            val digest = LengthPrefixedDigest()
+            val append = digest::append
             append(playlists.size)
             playlists.forEachIndexed { playlistIndex, playlist ->
                 append(playlistIndex)
@@ -392,16 +394,14 @@ internal class LocalPlaylistRoomStore(
                         append("lyricSyncEdited")
                         append(song.lyricSyncEdited)
                     }
+                    if (song.modInfo != null) {
+                        append("modInfo")
+                        append(song.modInfo)
+                    }
                 }
             }
-            return digest.digest()
-                .joinToString(separator = "") { byte ->
-                    "%02x".format(byte.toInt() and 0xff)
-                }
+            return digest.hex()
         }
-
-        private val COLON_BYTE = byteArrayOf(':'.code.toByte())
-        private val PIPE_BYTE = byteArrayOf('|'.code.toByte())
 
         private fun migrationMetadata(
             key: String,

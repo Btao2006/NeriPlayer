@@ -3,6 +3,7 @@ package moe.ouom.neriplayer.ui.screen.tab
 import androidx.compose.ui.unit.dp
 import moe.ouom.neriplayer.ui.screen.tab.explore.exploreSearchResultsBottomPadding
 import moe.ouom.neriplayer.ui.screen.tab.explore.exploreSearchScrollContextKey
+import moe.ouom.neriplayer.ui.screen.tab.explore.exploreSearchSourceFallback
 import moe.ouom.neriplayer.ui.screen.tab.explore.exploreSearchSourceDisplayOrder
 import moe.ouom.neriplayer.ui.screen.tab.explore.shouldClearExploreSearchQuery
 import moe.ouom.neriplayer.ui.screen.tab.explore.shouldRenderExploreSearchResults
@@ -13,6 +14,7 @@ import moe.ouom.neriplayer.ui.viewmodel.tab.SearchSource
 import moe.ouom.neriplayer.ui.viewmodel.tab.YouTubeExploreSearchType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -48,6 +50,40 @@ class ExploreScreenYouTubeGateTest {
     }
 
     @Test
+    fun `search sources include music server before link recognition only when enabled`() {
+        val domestic = exploreSearchSourceDisplayOrder(
+            isInternational = false,
+            youtubeEnabled = false,
+            musicServerEnabled = true
+        )
+        assertEquals(
+            listOf(
+                SearchSource.NETEASE,
+                SearchSource.BILIBILI,
+                SearchSource.MUSIC_SERVER,
+                SearchSource.LINK_RECOGNITION
+            ),
+            domestic
+        )
+
+        val international = exploreSearchSourceDisplayOrder(
+            isInternational = true,
+            youtubeEnabled = true,
+            musicServerEnabled = true
+        )
+        assertEquals(
+            listOf(
+                SearchSource.YOUTUBE_MUSIC,
+                SearchSource.MUSIC_SERVER,
+                SearchSource.NETEASE,
+                SearchSource.BILIBILI,
+                SearchSource.LINK_RECOGNITION
+            ),
+            international
+        )
+    }
+
+    @Test
     fun `entering or leaving link recognition clears incompatible query`() {
         assertTrue(
             shouldClearExploreSearchQuery(
@@ -78,7 +114,7 @@ class ExploreScreenYouTubeGateTest {
         )
 
         assertEquals(
-            "NETEASE|PLAYLIST|hanezeve",
+            "netease|PLAYLIST|hanezeve",
             contextKey
         )
         assertFalse(shouldResetExploreSearchScroll(contextKey, contextKey))
@@ -122,8 +158,8 @@ class ExploreScreenYouTubeGateTest {
             youtubeSearchType = YouTubeExploreSearchType.CREATOR
         )
 
-        assertEquals("YOUTUBE_MUSIC|SONG|demo", songs)
-        assertEquals("YOUTUBE_MUSIC|CREATOR|demo", creators)
+        assertEquals("youtube_music|SONG|demo", songs)
+        assertEquals("youtube_music|CREATOR|demo", creators)
         assertTrue(shouldResetExploreSearchScroll(songs, creators))
     }
 
@@ -138,7 +174,7 @@ class ExploreScreenYouTubeGateTest {
             )
         }
 
-        assertEquals(listOf("BILIBILI|SONG|demo", "BILIBILI|VIDEO|demo", "BILIBILI|CREATOR|demo"), contexts)
+        assertEquals(listOf("bilibili|SONG|demo", "bilibili|VIDEO|demo", "bilibili|CREATOR|demo"), contexts)
         assertTrue(contexts.zipWithNext().all { (from, to) -> shouldResetExploreSearchScroll(from, to) })
     }
 
@@ -153,5 +189,21 @@ class ExploreScreenYouTubeGateTest {
     fun `search results reserve the visible mini player height`() {
         assertEquals(16.dp, exploreSearchResultsBottomPadding(0.dp))
         assertEquals(80.dp, exploreSearchResultsBottomPadding(64.dp))
+    }
+
+    @Test
+    fun `removing every server falls back only after the browse default is known`() {
+        val withServer = exploreSearchSourceDisplayOrder(isInternational = true, youtubeEnabled = true, musicServerEnabled = true)
+        val loadingOrder = exploreSearchSourceDisplayOrder(isInternational = false, youtubeEnabled = true)
+        val international = exploreSearchSourceDisplayOrder(isInternational = true, youtubeEnabled = true)
+
+        assertNull(exploreSearchSourceFallback(SearchSource.MUSIC_SERVER, withServer, browseReady = true))
+        // 设置未读出时是国内顺序，此时回退会把国际化用户带到网易云
+        assertNull(exploreSearchSourceFallback(SearchSource.MUSIC_SERVER, loadingOrder, browseReady = false))
+        assertEquals(
+            SearchSource.YOUTUBE_MUSIC,
+            exploreSearchSourceFallback(SearchSource.MUSIC_SERVER, international, browseReady = true)
+        )
+        assertNull(exploreSearchSourceFallback(SearchSource.BILIBILI, international, browseReady = true))
     }
 }

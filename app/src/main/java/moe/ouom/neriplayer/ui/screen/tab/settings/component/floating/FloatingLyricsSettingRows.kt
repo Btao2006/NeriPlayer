@@ -33,18 +33,10 @@ internal fun FloatingLyricsSwitchListItem(
     icon: ImageVector,
     checked: Boolean,
     targetId: String? = null,
-    highlightTargetId: String? = null,
-    highlightPulse: Int = 0,
-    onHighlightFinished: (() -> Unit)? = null,
     onCheckedChange: (Boolean) -> Unit
 ) {
     val highlightedModifier = targetId?.let { id ->
-        Modifier.settingsHighlightTarget(
-            targetId = id,
-            highlightTargetId = highlightTargetId,
-            highlightPulse = highlightPulse,
-            onHighlightFinished = onHighlightFinished
-        )
+        Modifier.settingsHighlightTarget(id)
     } ?: Modifier
     ListItem(
         modifier = highlightedModifier.settingsItemClickable { onCheckedChange(!checked) },
@@ -90,10 +82,10 @@ internal fun FloatingLyricsSliderListItem(
         headlineContent = {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(text = title)
+                Text(text = title, modifier = Modifier.weight(1f))
                 Text(
                     text = valueText,
                     color = MaterialTheme.colorScheme.primary,

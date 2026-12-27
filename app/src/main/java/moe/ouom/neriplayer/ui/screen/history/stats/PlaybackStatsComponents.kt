@@ -1,5 +1,6 @@
 package moe.ouom.neriplayer.ui.screen.history.stats
 
+import moe.ouom.neriplayer.ui.component.control.ClickableSurface
 import moe.ouom.neriplayer.ui.theme.neriRoundedShape
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -25,9 +26,7 @@ import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.outlined.AccessTime
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.LibraryMusic
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
+import moe.ouom.neriplayer.ui.component.control.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import moe.ouom.neriplayer.ui.component.common.CleanSegmentedTabs
 import moe.ouom.neriplayer.ui.theme.LocalHasCustomBackground
@@ -66,6 +65,7 @@ import moe.ouom.neriplayer.ui.effect.glass.AdvancedGlassRole
 import moe.ouom.neriplayer.ui.effect.glass.AdvancedGlassSurface
 import moe.ouom.neriplayer.R as AppR
 import java.text.NumberFormat
+import moe.ouom.neriplayer.ui.screen.history.stats.mood.StatTrackMoodLine
 
 private const val CompactMetricGlassTintStrength = 0.7f
 
@@ -414,16 +414,13 @@ internal fun StatTrackRow(
 ) {
     val clean = NeriDesign.isClean
     val colors = MaterialTheme.colorScheme
-    Card(
+    ClickableSurface(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier.fillMaxWidth(),
         shape = neriRoundedShape(12.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = Color.Transparent,
-            disabledContainerColor = Color.Transparent
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        color = Color.Transparent,
+        contentColor = colors.onSurface
     ) {
         ListItem(
             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
@@ -459,13 +456,16 @@ internal fun StatTrackRow(
                 )
             },
             supportingContent = {
-                Text(
-                    stat.displayArtist(),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Column {
+                    Text(
+                        stat.displayArtist(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    StatTrackMoodLine(stat.identityKey)
+                }
             },
             trailingContent = {
                 Column(horizontalAlignment = Alignment.End) {

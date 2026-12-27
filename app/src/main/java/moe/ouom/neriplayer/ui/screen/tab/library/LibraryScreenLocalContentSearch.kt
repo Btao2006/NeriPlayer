@@ -23,12 +23,8 @@ package moe.ouom.neriplayer.ui.screen.tab.library
  * Created: 2025/8/8
  */
 
-import androidx.compose.material.icons.rounded.Search
-import moe.ouom.neriplayer.ui.component.common.NeriSearchFieldGlass
-import moe.ouom.neriplayer.ui.component.common.CleanSearchField
-import moe.ouom.neriplayer.ui.theme.NeriDesign
-import moe.ouom.neriplayer.ui.theme.neriSearchFieldColors
-import moe.ouom.neriplayer.ui.theme.neriSearchFieldShape
+import moe.ouom.neriplayer.core.mod.source.SavedSource
+import moe.ouom.neriplayer.ui.component.common.NeriSearchField
 import moe.ouom.neriplayer.ui.theme.neriRoundedShape
 import android.content.Context
 import androidx.compose.foundation.layout.Box
@@ -37,12 +33,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -52,7 +46,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.setValue
@@ -64,9 +57,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import moe.ouom.neriplayer.common.R as CoreCommonR
+import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.playlist.favorite.FAVORITE_SOURCE_NETEASE_ARTIST
 import moe.ouom.neriplayer.data.playlist.favorite.FAVORITE_SOURCE_BILI_ARTIST
 import moe.ouom.neriplayer.data.playlist.favorite.FAVORITE_SOURCE_YOUTUBE_ARTIST
@@ -77,6 +72,7 @@ import moe.ouom.neriplayer.data.local.playlist.system.SystemLocalPlaylists
 import moe.ouom.neriplayer.data.local.media.displayArtist
 import moe.ouom.neriplayer.data.local.media.displayName
 import moe.ouom.neriplayer.ui.haptic.HapticIconButton
+import moe.ouom.neriplayer.ui.screen.mod.source.saved.modSourceName
 
 @Composable
 internal fun LocalArtistSearchAndSortRow(
@@ -85,84 +81,73 @@ internal fun LocalArtistSearchAndSortRow(
     sortMode: LocalArtistSortMode,
     onSortModeChange: (LocalArtistSortMode) -> Unit
 ) {
+    LocalLibrarySearchAndSortRow(
+        query = query,
+        onQueryChange = onQueryChange,
+        placeholderResId = CoreCommonR.string.library_local_artist_search_hint,
+        sortDescriptionResId = CoreCommonR.string.library_local_artist_sort
+    ) { dismiss ->
+        LocalArtistSortMenuItem(
+            selected = sortMode == LocalArtistSortMode.SONG_COUNT,
+            text = stringResource(CoreCommonR.string.library_local_artist_sort_count),
+            onClick = {
+                onSortModeChange(LocalArtistSortMode.SONG_COUNT)
+                dismiss()
+            }
+        )
+        LocalArtistSortMenuItem(
+            selected = sortMode == LocalArtistSortMode.RECENT_ADDED,
+            text = stringResource(CoreCommonR.string.library_local_artist_sort_recent),
+            onClick = {
+                onSortModeChange(LocalArtistSortMode.RECENT_ADDED)
+                dismiss()
+            }
+        )
+        LocalArtistSortMenuItem(
+            selected = sortMode == LocalArtistSortMode.NAME,
+            text = stringResource(CoreCommonR.string.library_local_artist_sort_name),
+            onClick = {
+                onSortModeChange(LocalArtistSortMode.NAME)
+                dismiss()
+            }
+        )
+    }
+}
+
+/** 搜索框加一个排序菜单；歌手、专辑、文件夹三个分类共用，菜单里放什么由调用方决定 */
+@Composable
+internal fun LocalLibrarySearchAndSortRow(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    placeholderResId: Int,
+    sortDescriptionResId: Int,
+    sortMenu: @Composable (dismiss: () -> Unit) -> Unit
+) {
     var menuExpanded by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+            .padding(start = LibraryHeaderInset, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (NeriDesign.isClean) {
-            CleanSearchField(
-                query = query,
-                onQueryChange = onQueryChange,
-                placeholder = stringResource(CoreCommonR.string.library_local_artist_search_hint),
-                modifier = Modifier.weight(1f)
-            )
-        } else NeriSearchFieldGlass(
-            modifier = Modifier.weight(1f),
-            shape = neriSearchFieldShape()
-        ) {
-        OutlinedTextField(
-            value = query,
-            onValueChange = onQueryChange,
-            modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text(stringResource(CoreCommonR.string.library_local_artist_search_hint)) },
-            singleLine = true,
-            shape = neriSearchFieldShape(),
-
-            colors = neriSearchFieldColors(),
-            leadingIcon = {
-                Icon(imageVector = Icons.Rounded.Search, contentDescription = null)
-            },
-            trailingIcon = {
-                if (query.isNotEmpty()) {
-                    HapticIconButton(onClick = { onQueryChange("") }) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = stringResource(CoreCommonR.string.action_clear)
-                        )
-                    }
-                }
-            },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search)
+        NeriSearchField(
+            query = query,
+            onQueryChange = onQueryChange,
+            placeholder = stringResource(placeholderResId),
+            modifier = Modifier.weight(1f)
         )
-        }
         Box {
             HapticIconButton(onClick = { menuExpanded = true }) {
                 Icon(
                     imageVector = Icons.Filled.MoreVert,
-                    contentDescription = stringResource(CoreCommonR.string.library_local_artist_sort)
+                    contentDescription = stringResource(sortDescriptionResId)
                 )
             }
             DropdownMenu(
                 expanded = menuExpanded,
                 onDismissRequest = { menuExpanded = false }
             ) {
-                LocalArtistSortMenuItem(
-                    selected = sortMode == LocalArtistSortMode.SONG_COUNT,
-                    text = stringResource(CoreCommonR.string.library_local_artist_sort_count),
-                    onClick = {
-                        onSortModeChange(LocalArtistSortMode.SONG_COUNT)
-                        menuExpanded = false
-                    }
-                )
-                LocalArtistSortMenuItem(
-                    selected = sortMode == LocalArtistSortMode.RECENT_ADDED,
-                    text = stringResource(CoreCommonR.string.library_local_artist_sort_recent),
-                    onClick = {
-                        onSortModeChange(LocalArtistSortMode.RECENT_ADDED)
-                        menuExpanded = false
-                    }
-                )
-                LocalArtistSortMenuItem(
-                    selected = sortMode == LocalArtistSortMode.NAME,
-                    text = stringResource(CoreCommonR.string.library_local_artist_sort_name),
-                    onClick = {
-                        onSortModeChange(LocalArtistSortMode.NAME)
-                        menuExpanded = false
-                    }
-                )
+                sortMenu { menuExpanded = false }
             }
         }
     }
@@ -198,48 +183,14 @@ internal fun LibraryInlineSearchField(
     onQueryChange: (String) -> Unit,
     placeholderResId: Int
 ) {
-    if (NeriDesign.isClean) {
-        CleanSearchField(
-            query = query,
-            onQueryChange = onQueryChange,
-            placeholder = stringResource(placeholderResId),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp)
-        )
-        return
-    }
-    NeriSearchFieldGlass(
+    NeriSearchField(
+        query = query,
+        onQueryChange = onQueryChange,
+        placeholder = stringResource(placeholderResId),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        shape = neriSearchFieldShape()
-    ) {
-    OutlinedTextField(
-        value = query,
-        onValueChange = onQueryChange,
-        modifier = Modifier.fillMaxWidth(),
-        placeholder = { Text(stringResource(placeholderResId)) },
-        singleLine = true,
-        shape = neriSearchFieldShape(),
-
-        colors = neriSearchFieldColors(),
-        leadingIcon = {
-            Icon(imageVector = Icons.Rounded.Search, contentDescription = null)
-        },
-        trailingIcon = {
-            if (query.isNotEmpty()) {
-                HapticIconButton(onClick = { onQueryChange("") }) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = stringResource(CoreCommonR.string.action_clear)
-                    )
-                }
-            }
-        },
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search)
+            .padding(horizontal = LibraryHeaderInset, vertical = 4.dp)
     )
-    }
 }
 
 @Composable
@@ -315,42 +266,28 @@ internal fun sortLocalArtists(
 }
 
 internal fun LocalArtistSummary.matchesLocalArtistSearch(query: String): Boolean {
-    return queryMatches(query, name) ||
-        songs.any { song ->
-            queryMatches(
-                query,
-                song.displayName(),
-                song.displayArtist(),
-                song.album,
-                song.localFileName
-            )
-        }
+    return queryMatches(query, name) || songs.anySongMatches(query.trim(), job = null)
 }
 
-internal fun LocalPlaylist.matchesLocalPlaylistSearch(query: String, context: Context): Boolean {
+internal fun LocalPlaylist.matchesLocalPlaylistSearch(query: String, context: Context, job: Job? = null): Boolean {
     if (query.isBlank()) return true
-    val displayName = SystemLocalPlaylists.resolve(id, name, context)?.currentName ?: name
+    job?.ensureActive()
+    val displayName = SystemLocalPlaylists.displayName(id, name, context) ?: name
     return queryMatches(query, id, name, displayName, songs.size) ||
-        songs.any { song ->
-            queryMatches(
-                query,
-                song.displayName(),
-                song.displayArtist(),
-                song.album,
-                song.localFileName
-            )
-        }
+        songs.anySongMatches(query.trim(), job)
 }
 
 internal fun filterFavoritePlaylists(
     favorites: List<FavoritePlaylist>,
-    query: String
+    query: String,
+    job: Job? = null
 ): List<FavoritePlaylist> {
     if (query.isBlank()) return favorites
-    return favorites.filter { favorite -> favorite.matchesFavoriteSearch(query) }
+    return favorites.filter { favorite -> favorite.matchesFavoriteSearch(query, job) }
 }
 
-internal fun FavoritePlaylist.matchesFavoriteSearch(query: String): Boolean {
+internal fun FavoritePlaylist.matchesFavoriteSearch(query: String, job: Job? = null): Boolean {
+    job?.ensureActive()
     return queryMatches(
         query,
         id,
@@ -361,15 +298,16 @@ internal fun FavoritePlaylist.matchesFavoriteSearch(query: String): Boolean {
         playlistId,
         trackCount,
         favoriteSourceSearchAliases(source)
-    ) || songs.any { song ->
-        queryMatches(
-            query,
-            song.displayName(),
-            song.displayArtist(),
-            song.album,
-            song.localFileName
-        )
-    }
+    ) || songs.anySongMatches(query.trim(), job)
+}
+
+private fun List<SongItem>.anySongMatches(term: String, job: Job?): Boolean = any { song ->
+    // 一个本地歌单可能包含整个曲库，输入变化时也要能在歌单内停止
+    job?.ensureActive()
+    song.displayName().contains(term, ignoreCase = true) ||
+        song.displayArtist().contains(term, ignoreCase = true) ||
+        song.album.contains(term, ignoreCase = true) ||
+        song.localFileName?.contains(term, ignoreCase = true) == true
 }
 
 internal fun favoriteSourceSearchAliases(source: String): List<String> {
@@ -381,7 +319,7 @@ internal fun favoriteSourceSearchAliases(source: String): List<String> {
         FAVORITE_SOURCE_NETEASE_ARTIST -> listOf("Netease", "网易云", "Artist", "歌手")
         FAVORITE_SOURCE_BILI_ARTIST -> listOf("Bilibili", "哔哩哔哩", "B站", "UP主", "歌手")
         FAVORITE_SOURCE_YOUTUBE_ARTIST -> listOf("YouTube", "YouTube Music", "Artist", "歌手", "频道")
-        else -> listOf(source)
+        else -> listOf(SavedSource.of(source)?.let { modSourceName(it.modId) } ?: source)
     }
 }
 

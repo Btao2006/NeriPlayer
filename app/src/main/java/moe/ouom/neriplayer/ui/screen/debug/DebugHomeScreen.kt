@@ -59,7 +59,7 @@ import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import moe.ouom.neriplayer.ui.component.control.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -117,7 +117,7 @@ enum class DebugCrashTestType(
     ),
 }
 
-private val DebugIndigo = Color(0xFF5E5CE6)
+internal val DebugIndigo = Color(0xFF5E5CE6)
 private val DebugRed = Color(0xFFFF453A)
 private val DebugPink = Color(0xFFFF375F)
 private val DebugGreen = Color(0xFF30D158)
@@ -261,6 +261,8 @@ fun DebugHomeScreen(
             }
         }
 
+        DebugInterfaceSection()
+
         MiuixSettingsSectionIntro(
             title = stringResource(AppR.string.debug_section_stability),
             description = stringResource(AppR.string.debug_section_stability_desc)
@@ -314,7 +316,7 @@ private fun DebugHeader() {
 }
 
 @Composable
-private fun DebugRow(
+internal fun DebugRow(
     glyph: Painter,
     hue: Color,
     title: String,

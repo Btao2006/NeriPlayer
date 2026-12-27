@@ -4,6 +4,7 @@ import android.content.ClipboardManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,20 +17,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import moe.ouom.neriplayer.ui.component.overlay.DensityScaledAlertDialog as AlertDialog
-import moe.ouom.neriplayer.ui.component.overlay.DialogActionTextButton
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,15 +41,30 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.launch
+import moe.ouom.neriplayer.R as AppR
 import moe.ouom.neriplayer.common.R as CoreCommonR
-import moe.ouom.neriplayer.util.crash.CrashReportStore
+import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.core.startup.safemode.SafeModeManager
+import moe.ouom.neriplayer.data.local.database.DatabaseVersionState
+import moe.ouom.neriplayer.ui.component.control.Button
+import moe.ouom.neriplayer.ui.component.control.CircularProgressIndicator
+import moe.ouom.neriplayer.ui.component.control.OutlinedButton
+import moe.ouom.neriplayer.ui.component.control.TextButton
+import moe.ouom.neriplayer.ui.component.focus.focusRing
+import moe.ouom.neriplayer.ui.component.focus.keyScrollPastEnds
+import moe.ouom.neriplayer.ui.component.overlay.DensityScaledAlertDialog as AlertDialog
+import moe.ouom.neriplayer.ui.component.overlay.DialogActionTextButton
+import moe.ouom.neriplayer.ui.component.overlay.DialogMessage
 import moe.ouom.neriplayer.ui.feedback.NeriOverlaySnackbarHost
 import moe.ouom.neriplayer.ui.feedback.showNeriSnackbar
+import moe.ouom.neriplayer.ui.i18n.describeFailure
+import moe.ouom.neriplayer.ui.screen.mod.ask.modNameLine
 import moe.ouom.neriplayer.ui.util.ClipboardCopyResult
 import moe.ouom.neriplayer.ui.util.copyPlainTextSafely
-import moe.ouom.neriplayer.R as AppR
+import moe.ouom.neriplayer.util.crash.CrashReportStore
 import moe.ouom.neriplayer.util.platform.tryLaunch
 
 @Composable
@@ -71,6 +81,7 @@ fun SafeModeScreen(
     var showResetSettingsDialog by remember { mutableStateOf(false) }
     var exportReport by remember { mutableStateOf<CrashReportStore.PendingCrashReport?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val databaseProblem = remember(context) { SafeModeManager.databaseProblem(context) }
 
     fun showMessage(
         message: String,
@@ -95,17 +106,15 @@ fun SafeModeScreen(
             runCatching {
                 SafeModeManager.exportCrashReport(
                     context = context,
-                    reportFile = currentReport.file,
+                    report = currentReport,
                     destination = uri
                 )
             }.onSuccess {
                 showMessage(composeResources.getString(AppR.string.log_exported))
             }.onFailure { error ->
+                NPLogger.w("SafeModeScreen", "Crash report export failed", error)
                 showMessage(
-                    composeResources.getString(
-                        AppR.string.log_export_failed,
-                        error.message ?: error.javaClass.simpleName
-                    ),
+                    composeResources.getString(AppR.string.log_export_failed, composeResources.describeFailure(error)),
                     duration = SnackbarDuration.Long
                 )
             }
@@ -121,7 +130,7 @@ fun SafeModeScreen(
         AlertDialog(
             onDismissRequest = { if (!busy) showResetLoginDialog = false },
             title = { Text(stringResource(AppR.string.safe_mode_reset_login_confirm_title)) },
-            text = { Text(stringResource(AppR.string.safe_mode_reset_login_confirm_message)) },
+            text = { DialogMessage(stringResource(AppR.string.safe_mode_reset_login_confirm_message)) },
             confirmButton = {
                 DialogActionTextButton(
                     enabled = !busy,
@@ -136,11 +145,9 @@ fun SafeModeScreen(
                                     composeResources.getString(AppR.string.safe_mode_reset_login_done)
                                 )
                             }.onFailure { error ->
+                                NPLogger.e("SafeModeScreen", "Clear platform logins failed", error)
                                 showMessage(
-                                    composeResources.getString(
-                                        AppR.string.safe_mode_reset_login_failed,
-                                        error.message ?: error.javaClass.simpleName
-                                    ),
+                                    composeResources.getString(AppR.string.safe_mode_reset_login_failed, composeResources.describeFailure(error)),
                                     duration = SnackbarDuration.Long
                                 )
                             }
@@ -166,7 +173,7 @@ fun SafeModeScreen(
         AlertDialog(
             onDismissRequest = { if (!busy) showResetSettingsDialog = false },
             title = { Text(stringResource(AppR.string.safe_mode_reset_settings_confirm_title)) },
-            text = { Text(stringResource(AppR.string.safe_mode_reset_settings_confirm_message)) },
+            text = { DialogMessage(stringResource(AppR.string.safe_mode_reset_settings_confirm_message)) },
             confirmButton = {
                 DialogActionTextButton(
                     enabled = !busy,
@@ -181,11 +188,9 @@ fun SafeModeScreen(
                                     composeResources.getString(AppR.string.safe_mode_reset_settings_done)
                                 )
                             }.onFailure { error ->
+                                NPLogger.e("SafeModeScreen", "Reset app settings failed", error)
                                 showMessage(
-                                    composeResources.getString(
-                                        AppR.string.safe_mode_reset_settings_failed,
-                                        error.message ?: error.javaClass.simpleName
-                                    ),
+                                    composeResources.getString(AppR.string.safe_mode_reset_settings_failed, composeResources.describeFailure(error)),
                                     duration = SnackbarDuration.Long
                                 )
                             }
@@ -207,7 +212,8 @@ fun SafeModeScreen(
         )
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    val page = rememberScrollState()
+    Box(modifier = Modifier.fillMaxSize().focusRing()) {
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.surface,
@@ -218,11 +224,12 @@ fun SafeModeScreen(
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .verticalScroll(rememberScrollState())
+                    .keyScrollPastEnds(page)
+                    .verticalScroll(page)
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                SafeModeHeader()
+                SafeModeHeader(databaseProblem)
 
                 if (loading) {
                     Box(
@@ -268,8 +275,12 @@ fun SafeModeScreen(
                     )
                 }
 
+                // 多半是来看是不是模组弄的，放在前面不用翻
+                SafeModeModsCard(report?.file, busy = busy, onBusyChange = { busy = it }, onShowMessage = ::showMessage)
+
                 SafeModeExportCard(
                     busy = busy,
+                    playlistsReadable = databaseProblem == null,
                     onShowMessage = ::showMessage
                 )
 
@@ -286,7 +297,7 @@ fun SafeModeScreen(
 }
 
 @Composable
-private fun SafeModeHeader() {
+private fun SafeModeHeader(databaseProblem: DatabaseVersionState?) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             text = stringResource(AppR.string.safe_mode_title),
@@ -294,7 +305,7 @@ private fun SafeModeHeader() {
             fontWeight = FontWeight.SemiBold
         )
         Text(
-            text = stringResource(AppR.string.safe_mode_subtitle),
+            text = stringResource(safeModeReason(databaseProblem)),
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -304,6 +315,13 @@ private fun SafeModeHeader() {
             color = MaterialTheme.colorScheme.error
         )
     }
+}
+
+@StringRes
+internal fun safeModeReason(databaseProblem: DatabaseVersionState?): Int = when (databaseProblem) {
+    is DatabaseVersionState.NewerThanApp -> AppR.string.safe_mode_database_newer
+    is DatabaseVersionState.Unreadable -> AppR.string.safe_mode_database_unreadable
+    else -> AppR.string.safe_mode_subtitle
 }
 
 @Composable
@@ -379,6 +397,67 @@ internal fun CrashLogPreviewCard(
                 ) {
                     Text(stringResource(AppR.string.safe_mode_export_log))
                 }
+            }
+        }
+    }
+}
+
+/** 崩溃那一刻正好在起作用的模组。说不准是不是它们，所以由用户决定 */
+@Composable
+private fun SafeModeSuspects(names: List<String>, enabled: Boolean, onDisable: () -> Unit) {
+    Text(
+        text = stringResource(CoreCommonR.string.mod_crash_suspects, names.joinToString(" · ", transform = ::modNameLine)),
+        style = MaterialTheme.typography.bodyMedium
+    )
+    Button(onClick = onDisable, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+        Text(stringResource(CoreCommonR.string.mod_crash_disable_suspects))
+    }
+}
+
+/** 停用可以随时撤回，不需要再弹一次确认 */
+@Composable
+private fun SafeModeModsCard(report: File?, busy: Boolean, onBusyChange: (Boolean) -> Unit, onShowMessage: (String, SnackbarDuration) -> Unit) {
+    val context = LocalContext.current
+    val resources = LocalResources.current
+    val scope = rememberCoroutineScope()
+    var suspects by remember { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(report) { suspects = SafeModeManager.suspectedMods(context, report) }
+    // 只有写得进磁盘才算停用了，写不进时说明原因
+    fun turnOff(action: suspend () -> String) {
+        onBusyChange(true)
+        scope.launch {
+            val message = try {
+                action().also { suspects = emptyList() }
+            } catch (error: IOException) {
+                NPLogger.e("SafeModeScreen", "Disable mods failed", error)
+                resources.getString(CoreCommonR.string.mod_load_failed, error.message.orEmpty())
+            } finally {
+                onBusyChange(false)
+            }
+            onShowMessage(message, SnackbarDuration.Short)
+        }
+    }
+    Card {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                text = stringResource(CoreCommonR.string.mod_disable_all),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = stringResource(CoreCommonR.string.mod_disable_all_desc),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (suspects.isNotEmpty()) SafeModeSuspects(suspects, enabled = !busy) {
+                turnOff { resources.getString(CoreCommonR.string.mod_disable_all_done, SafeModeManager.disableSuspectedMods(context)) }
+            }
+            OutlinedButton(
+                onClick = { turnOff { resources.getString(CoreCommonR.string.mod_disable_all_done, SafeModeManager.disableAllMods(context)) } },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(stringResource(CoreCommonR.string.mod_disable_all))
             }
         }
     }

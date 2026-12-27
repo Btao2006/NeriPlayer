@@ -1,5 +1,7 @@
 package moe.ouom.neriplayer.ui.viewmodel
 
+import moe.ouom.neriplayer.common.logging.NPLogger
+import moe.ouom.neriplayer.common.logging.describeCauseChain
 import moe.ouom.neriplayer.data.sync.store.github.SecureTokenStorage
 
 import moe.ouom.neriplayer.api.sync.github.GitHubApiClient
@@ -57,6 +59,8 @@ import moe.ouom.neriplayer.data.sync.runtime.SyncProtocolUpgradeChallenge
 import moe.ouom.neriplayer.data.sync.runtime.SyncProtocolUpgradeRequiredException
 import moe.ouom.neriplayer.data.sync.store.secure.SyncStorageUnavailableException
 
+private const val TAG = "GitHubSyncViewModel"
+
 /**
  * GitHub 同步 ViewModel
  */
@@ -64,8 +68,8 @@ class GitHubSyncViewModel @JvmOverloads constructor(
     private val createApiClient: (Context, String) -> GitHubApiClient = ::createGitHubSyncClient
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(GitHubSyncUiState())
-    val uiState: StateFlow<GitHubSyncUiState> = _uiState
+    val uiState: StateFlow<GitHubSyncUiState>
+        field = MutableStateFlow(GitHubSyncUiState())
 
     private var storage: SecureTokenStorage? = null
     internal var syncOperation: (suspend () -> Result<SyncResult>)? = null
@@ -103,19 +107,20 @@ class GitHubSyncViewModel @JvmOverloads constructor(
                     completionTimeJob = viewModelScope.launch {
                         try {
                             store.observeLastCompletedSyncTime().collect { timestamp ->
-                                _uiState.update { it.copy(lastSyncTime = timestamp) }
+                                uiState.update { it.copy(lastSyncTime = timestamp) }
                             }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
-                        } catch (_: Exception) {
-                            _uiState.update { it.copy(errorMessage = storageUnavailableText()) }
+                        } catch (error: Exception) {
+                            NPLogger.w(TAG, "Observe last completed sync time failed", error)
+                            uiState.update { it.copy(errorMessage = storageUnavailableText()) }
                         }
                     }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: SyncStorageUnavailableException) {
-                _uiState.update { it.copy(errorMessage = storageUnavailableText()) }
+                uiState.update { it.copy(errorMessage = storageUnavailableText()) }
             }
         }
     }
@@ -140,6 +145,8 @@ class GitHubSyncViewModel @JvmOverloads constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
+                // 调用方只更新界面，统一在这里留下真正的存储异常
+                NPLogger.w(TAG, "GitHub sync storage unavailable", error)
                 throw if (error is SyncStorageUnavailableException) error else SyncStorageUnavailableException(error)
             }
         }
@@ -152,7 +159,9 @@ class GitHubSyncViewModel @JvmOverloads constructor(
         val repoOwner = store.getRepoOwner().orEmpty()
         val repoName = store.getRepoName().orEmpty()
         val lastSyncTime = store.getLastCompletedSyncTime()
-        _uiState.update {
+        NPLogger.i(TAG, "GitHub sync configuration loaded: configured=$configured, autoSync=$autoSyncEnabled, " +
+            "hasRepository=${repoName.isNotBlank()}, lastSyncTime=$lastSyncTime")
+        uiState.update {
             it.copy(isConfigured = configured, autoSyncEnabled = autoSyncEnabled,
                 repoOwner = repoOwner, repoName = repoName, lastSyncTime = lastSyncTime)
         }
@@ -162,7 +171,7 @@ class GitHubSyncViewModel @JvmOverloads constructor(
         configurationGeneration++
         configurationJob?.cancel()
         configurationJob = null
-        _uiState.update {
+        uiState.update {
             it.copy(tokenValid = false, isValidating = false, isCreatingRepo = false, isCheckingRepo = false,
                 username = "", errorMessage = null, successMessage = null)
         }
@@ -174,17 +183,18 @@ class GitHubSyncViewModel @JvmOverloads constructor(
         val normalizedToken = token.trim()
         resetTokenValidation()
         if (normalizedToken.isBlank()) {
-            _uiState.update { it.copy(errorMessage = feedbackText(CoreCommonR.string.github_token_required)) }
+            uiState.update { it.copy(errorMessage = feedbackText(CoreCommonR.string.github_token_required)) }
             return
         }
         val generation = configurationGeneration
-        _uiState.update { it.copy(isValidating = true) }
+        uiState.update { it.copy(isValidating = true) }
         configurationJob = viewModelScope.launch {
             try {
                 accessStorage(appContext) { }
                 val result = withContext(ioDispatcher) { createApiClient(appContext, normalizedToken).validateToken() }
                 coroutineContext.ensureActive()
                 if (generation != configurationGeneration) return@launch
+                logConfigurationResult("validate token", result)
                 if (result.isSuccess) {
                     val username = result.getOrThrow()
                     accessStorage(appContext) {
@@ -192,12 +202,12 @@ class GitHubSyncViewModel @JvmOverloads constructor(
                         loadConfiguration(it)
                     }
                     coroutineContext.ensureActive()
-                    if (generation == configurationGeneration) _uiState.update {
+                    if (generation == configurationGeneration) uiState.update {
                         it.copy(tokenValid = true, username = username,
                             successMessage = feedbackText(CoreCommonR.string.github_token_verify_success, username))
                     }
                 } else {
-                    _uiState.update { it.copy(errorMessage = feedbackText(
+                    uiState.update { it.copy(errorMessage = feedbackText(
                         CoreCommonR.string.github_token_verify_failed,
                         syncFailureText(result.exceptionOrNull(), CoreCommonR.string.github_sync_failed_message)
                     )) }
@@ -205,13 +215,19 @@ class GitHubSyncViewModel @JvmOverloads constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (generation == configurationGeneration) _uiState.update {
+                if (generation == configurationGeneration) uiState.update {
                     it.copy(errorMessage = configurationFailure(error, CoreCommonR.string.github_token_verify_failed))
                 }
             } finally {
-                if (generation == configurationGeneration) _uiState.update { it.copy(isValidating = false) }
+                if (generation == configurationGeneration) uiState.update { it.copy(isValidating = false) }
             }
         }
+    }
+
+    private fun logConfigurationResult(action: String, result: Result<*>) {
+        val error = result.exceptionOrNull()
+        if (error == null) NPLogger.i(TAG, "GitHub $action succeeded")
+        else NPLogger.w(TAG, "GitHub $action failed: ${error.describeCauseChain()}")
     }
 
     private fun configurationFailure(error: Throwable, @StringRes message: Int): UiText =
@@ -223,6 +239,7 @@ class GitHubSyncViewModel @JvmOverloads constructor(
         generation: Long,
         metadataGuard: ((() -> Unit) -> Boolean)?
     ) {
+        NPLogger.w(TAG, "GitHub token rejected, pausing auto sync: currentConfiguration=${generation == configurationGeneration}")
         try {
             accessStorage(context) { store ->
                 var updated = false
@@ -237,7 +254,7 @@ class GitHubSyncViewModel @JvmOverloads constructor(
                     val finish = {
                         if (generation == configurationGeneration) {
                             GitHubSyncWorker.cancelAllSync(context)
-                            _uiState.update { state ->
+                            uiState.update { state ->
                                 if (generation != configurationGeneration) state
                                 else state.copy(isSyncing = false, tokenValid = false, autoSyncEnabled = false,
                                     successMessage = null, errorMessage = feedbackText(CoreCommonR.string.github_token_expired))
@@ -248,7 +265,7 @@ class GitHubSyncViewModel @JvmOverloads constructor(
                 }
             }
         } catch (_: SyncStorageUnavailableException) {
-            _uiState.update { state ->
+            uiState.update { state ->
                 if (generation != configurationGeneration) state
                 else state.copy(isSyncing = false, errorMessage = storageUnavailableText())
             }
@@ -259,19 +276,21 @@ class GitHubSyncViewModel @JvmOverloads constructor(
         if (configurationJob?.isActive == true) return
         val appContext = context.applicationContext
         val generation = configurationGeneration
-        _uiState.update { it.copy(isCreatingRepo = true, errorMessage = null, successMessage = null) }
+        uiState.update { it.copy(isCreatingRepo = true, errorMessage = null, successMessage = null) }
         configurationJob = viewModelScope.launch {
             try {
                 val (metadataGuard, token) = accessStorage(appContext) {
                     it.captureSyncMetadataGuard() to it.getToken()
                 }
                 if (token.isNullOrBlank()) {
-                    _uiState.update { it.copy(tokenValid = false, errorMessage = feedbackText(CoreCommonR.string.github_token_required)) }
+                    NPLogger.w(TAG, "GitHub repository setup skipped: no saved token")
+                    uiState.update { it.copy(tokenValid = false, errorMessage = feedbackText(CoreCommonR.string.github_token_required)) }
                     return@launch
                 }
                 val result = withContext(ioDispatcher) { createApiClient(appContext, token).createRepository(repoName) }
                 coroutineContext.ensureActive()
                 if (generation != configurationGeneration) return@launch
+                logConfigurationResult("create repository", result)
                 if (result.isSuccess) {
                     val repo = result.getOrThrow()
                     accessStorage(appContext) {
@@ -279,24 +298,24 @@ class GitHubSyncViewModel @JvmOverloads constructor(
                         loadConfiguration(it)
                     }
                     coroutineContext.ensureActive()
-                    if (generation == configurationGeneration) _uiState.update {
+                    if (generation == configurationGeneration) uiState.update {
                         it.copy(successMessage = feedbackText(CoreCommonR.string.github_repo_create_success, repo.fullName))
                     }
                 } else {
                     val error = result.exceptionOrNull()
                     if (error is TokenExpiredException) authenticationFailed(appContext, generation, metadataGuard)
-                    else _uiState.update { it.copy(errorMessage = configurationFailure(
+                    else uiState.update { it.copy(errorMessage = configurationFailure(
                         error ?: IllegalStateException(), CoreCommonR.string.github_repo_create_failed
                     )) }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (generation == configurationGeneration) _uiState.update {
+                if (generation == configurationGeneration) uiState.update {
                     it.copy(errorMessage = configurationFailure(error, CoreCommonR.string.github_repo_create_failed))
                 }
             } finally {
-                if (generation == configurationGeneration) _uiState.update { it.copy(isCreatingRepo = false) }
+                if (generation == configurationGeneration) uiState.update { it.copy(isCreatingRepo = false) }
             }
         }
     }
@@ -305,40 +324,42 @@ class GitHubSyncViewModel @JvmOverloads constructor(
         if (configurationJob?.isActive == true) return
         val parts = fullRepoName.trim().split("/")
         if (parts.size != 2 || parts.any(String::isBlank)) {
-            _uiState.update { it.copy(errorMessage = feedbackText(CoreCommonR.string.github_repo_format_error)) }
+            uiState.update { it.copy(errorMessage = feedbackText(CoreCommonR.string.github_repo_format_error)) }
             return
         }
         val appContext = context.applicationContext
         val owner = parts[0]
         val repo = parts[1]
         val generation = configurationGeneration
-        _uiState.update { it.copy(isCheckingRepo = true, errorMessage = null, successMessage = null) }
+        uiState.update { it.copy(isCheckingRepo = true, errorMessage = null, successMessage = null) }
         configurationJob = viewModelScope.launch {
             try {
                 val (metadataGuard, token) = accessStorage(appContext) {
                     it.captureSyncMetadataGuard() to it.getToken()
                 }
                 if (token.isNullOrBlank()) {
-                    _uiState.update { it.copy(tokenValid = false, errorMessage = feedbackText(CoreCommonR.string.github_token_required)) }
+                    NPLogger.w(TAG, "GitHub repository setup skipped: no saved token")
+                    uiState.update { it.copy(tokenValid = false, errorMessage = feedbackText(CoreCommonR.string.github_token_required)) }
                     return@launch
                 }
                 val result = withContext(ioDispatcher) { createApiClient(appContext, token).checkRepository(owner, repo) }
                 coroutineContext.ensureActive()
                 if (generation != configurationGeneration) return@launch
+                logConfigurationResult("check repository", result)
                 if (result.isSuccess) {
                     accessStorage(appContext) {
                         it.saveRepository(owner, repo)
                         loadConfiguration(it)
                     }
                     coroutineContext.ensureActive()
-                    if (generation == configurationGeneration) _uiState.update {
+                    if (generation == configurationGeneration) uiState.update {
                         it.copy(successMessage = feedbackText(CoreCommonR.string.github_repo_config_success, "$owner/$repo"))
                     }
                 } else {
                     val error = result.exceptionOrNull()
                     if (error is TokenExpiredException) {
                         authenticationFailed(appContext, generation, metadataGuard)
-                    } else _uiState.update {
+                    } else uiState.update {
                         it.copy(errorMessage = if (error is GitHubApiException && error.statusCode == 404)
                             feedbackText(CoreCommonR.string.github_repo_not_found, "$owner/$repo")
                         else configurationFailure(error ?: IllegalStateException(), CoreCommonR.string.github_sync_failed))
@@ -347,11 +368,11 @@ class GitHubSyncViewModel @JvmOverloads constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (generation == configurationGeneration) _uiState.update {
+                if (generation == configurationGeneration) uiState.update {
                     it.copy(errorMessage = configurationFailure(error, CoreCommonR.string.github_sync_failed))
                 }
             } finally {
-                if (generation == configurationGeneration) _uiState.update { it.copy(isCheckingRepo = false) }
+                if (generation == configurationGeneration) uiState.update { it.copy(isCheckingRepo = false) }
             }
         }
     }
@@ -381,10 +402,14 @@ class GitHubSyncViewModel @JvmOverloads constructor(
         onUpgradeRequired: ((SyncProtocolUpgradeChallenge) -> Unit)?,
         onFinished: () -> Unit = {}
     ) {
-        if (syncJob?.isActive == true) return
+        if (syncJob?.isActive == true) {
+            NPLogger.d(TAG, "GitHub manual sync ignored: already running")
+            return
+        }
+        NPLogger.i(TAG, "GitHub manual sync started: autoSync=${uiState.value.autoSyncEnabled}")
         val syncConfigurationGeneration = configurationGeneration
         val appContext = context.applicationContext
-        _uiState.value = _uiState.value.copy(isSyncing = true, errorMessage = null, syncResult = null, successMessage = null)
+        uiState.value = uiState.value.copy(isSyncing = true, errorMessage = null, syncResult = null, successMessage = null)
 
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             var metadataGuard: ((() -> Unit) -> Boolean)? = null
@@ -398,18 +423,19 @@ class GitHubSyncViewModel @JvmOverloads constructor(
             }
             coroutineContext.ensureActive()
             if (syncJob !== coroutineContext[Job]) return@launch
+            logManualSyncResult(TAG, result)
 
             if (result.isSuccess) {
                 val syncResult = result.getOrNull()!!
                 if (syncResult.success) {
                     val lastSyncTime = try {
-                        if (storage == null) _uiState.value.lastSyncTime
+                        if (storage == null) uiState.value.lastSyncTime
                         else accessStorage(appContext) { it.getLastCompletedSyncTime() }
                     } catch (_: SyncStorageUnavailableException) {
-                        _uiState.update { it.copy(isSyncing = false, errorMessage = storageUnavailableText()) }
+                        uiState.update { it.copy(isSyncing = false, errorMessage = storageUnavailableText()) }
                         return@launch
                     }
-                    _uiState.update {
+                    uiState.update {
                         it.copy(
                             isSyncing = false,
                             syncResult = syncResult,
@@ -418,11 +444,11 @@ class GitHubSyncViewModel @JvmOverloads constructor(
                         )
                     }
 
-                    if (_uiState.value.autoSyncEnabled) {
+                    if (uiState.value.autoSyncEnabled) {
                         GitHubSyncWorker.schedulePeriodicSync(appContext)
                     }
                 } else {
-                    _uiState.value = _uiState.value.copy(
+                    uiState.value = uiState.value.copy(
                         isSyncing = false,
                         errorMessage = syncResultText(syncResult, webDav = false)
                     )
@@ -431,12 +457,12 @@ class GitHubSyncViewModel @JvmOverloads constructor(
                 val error = result.exceptionOrNull()
                 val challenge = (error as? SyncProtocolUpgradeRequiredException)?.challenge
                 if (challenge != null && onUpgradeRequired != null) {
-                    _uiState.value = _uiState.value.copy(isSyncing = false)
+                    uiState.value = uiState.value.copy(isSyncing = false)
                     onUpgradeRequired(challenge)
                     return@launch
                 }
                 if (error is GitHubSyncInProgressException) {
-                    _uiState.value = _uiState.value.copy(
+                    uiState.value = uiState.value.copy(
                         isSyncing = false,
                         successMessage = feedbackText(CoreCommonR.string.github_sync_in_progress)
                     )
@@ -446,9 +472,9 @@ class GitHubSyncViewModel @JvmOverloads constructor(
                     if (syncConfigurationGeneration == configurationGeneration) {
                         authenticationFailed(appContext, syncConfigurationGeneration, metadataGuard)
                     }
-                    else _uiState.update { it.copy(isSyncing = false) }
+                    else uiState.update { it.copy(isSyncing = false) }
                 } else {
-                    _uiState.value = _uiState.value.copy(
+                    uiState.value = uiState.value.copy(
                         isSyncing = false,
                         errorMessage = if (error is SyncStorageUnavailableException) storageUnavailableText() else feedbackText(
                             CoreCommonR.string.github_sync_failed,
@@ -462,7 +488,7 @@ class GitHubSyncViewModel @JvmOverloads constructor(
         job.invokeOnCompletion {
             if (syncJob === job) {
                 syncJob = null
-                _uiState.value = _uiState.value.copy(isSyncing = false)
+                uiState.value = uiState.value.copy(isSyncing = false)
                 onFinished()
             }
         }
@@ -478,13 +504,14 @@ class GitHubSyncViewModel @JvmOverloads constructor(
         autoSyncJob = viewModelScope.launch {
             try {
                 accessStorage(appContext) { it.setAutoSyncEnabled(enabled) }
-                _uiState.update { it.copy(autoSyncEnabled = enabled) }
+                uiState.update { it.copy(autoSyncEnabled = enabled) }
+                NPLogger.i(TAG, "GitHub auto sync changed: enabled=$enabled")
                 if (enabled) GitHubSyncWorker.schedulePeriodicSync(appContext)
                 else GitHubSyncWorker.cancelAllSync(appContext)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: SyncStorageUnavailableException) {
-                _uiState.update { it.copy(errorMessage = storageUnavailableText()) }
+                uiState.update { it.copy(errorMessage = storageUnavailableText()) }
             }
         }
     }
@@ -501,7 +528,7 @@ class GitHubSyncViewModel @JvmOverloads constructor(
         configurationJob?.cancel()
         autoSyncJob?.cancel()
         val generation = configurationGeneration
-        _uiState.update {
+        uiState.update {
             it.copy(isSyncing = false, isValidating = false, isCreatingRepo = false, isCheckingRepo = false,
                 errorMessage = null, successMessage = null, syncResult = null)
         }
@@ -510,7 +537,8 @@ class GitHubSyncViewModel @JvmOverloads constructor(
                 accessStorage(appContext) { it.clearAll() }
                 if (generation == configurationGeneration) {
                     GitHubSyncWorker.cancelAllSync(appContext)
-                    _uiState.update {
+                    NPLogger.i(TAG, "GitHub sync configuration cleared: cancelledSync=${activeSync != null}")
+                    uiState.update {
                         GitHubSyncUiState(isSyncing = it.isSyncing, syncResult = it.syncResult,
                             successMessage = it.successMessage, errorMessage = it.errorMessage)
                     }
@@ -518,7 +546,7 @@ class GitHubSyncViewModel @JvmOverloads constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: SyncStorageUnavailableException) {
-                if (generation == configurationGeneration) _uiState.update { it.copy(errorMessage = storageUnavailableText()) }
+                if (generation == configurationGeneration) uiState.update { it.copy(errorMessage = storageUnavailableText()) }
             }
         }
     }
@@ -527,7 +555,7 @@ class GitHubSyncViewModel @JvmOverloads constructor(
      * 清除消息
      */
     fun clearMessages() {
-        _uiState.value = _uiState.value.copy(
+        uiState.value = uiState.value.copy(
             successMessage = null,
             errorMessage = null
         )

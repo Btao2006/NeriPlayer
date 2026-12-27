@@ -32,10 +32,15 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlin.math.abs
+import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.model.lyrics.LyricEntry
+import moe.ouom.neriplayer.lyrics.align.AlignedLyricLine
+import moe.ouom.neriplayer.lyrics.align.LyricAlignment
+import moe.ouom.neriplayer.lyrics.align.applyLyricAlignment
 import moe.ouom.neriplayer.testutil.UiFailureDiagnostics
 import moe.ouom.neriplayer.testutil.assumeComposeHostAvailable
 import moe.ouom.neriplayer.ui.screen.nowplaying.lyrics.buildNowPlayingFastLyricsState
+import moe.ouom.neriplayer.ui.screen.nowplaying.lyrics.buildNowPlayingImmediateLyricsState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -51,11 +56,38 @@ class AdvancedLyricsRenderingInteractionTest {
 
     private var loaded by mutableStateOf(yrc("Alpha", "Beta", "old translation", 1_000L))
     private var position by mutableLongStateOf(1_800L)
+    private var spacingScale by mutableStateOf(1f)
     private val seeks = mutableListOf<Long>()
     private val pressed = mutableListOf<LyricEntry>()
 
     @Before
     fun setUp() = assumeComposeHostAvailable()
+
+    @Test
+    fun bilingualLocalLyricsStayVisibleWhenWordTimingTurnsOnAndOff() =
+        UiFailureDiagnostics.onFailure("advanced-lyrics-local-translation") {
+            val song = SongItem(
+                1L, "Local", "Artist", "Album", 0L, 10_000L, null,
+                mediaUri = "content://media/audio/1",
+                matchedLyric = "[00:01.00]あさ\n[00:01.00]早晨\n[00:05.00]よる\n[00:05.00]夜晚",
+                originalTranslatedLyric = ""
+            )
+            val source = buildNowPlayingImmediateLyricsState(song)
+            val alignment = LyricAlignment(
+                listOf(
+                    AlignedLyricLine(0, intArrayOf(1, 2), intArrayOf(1200, 2200), intArrayOf(2200, 3200), true),
+                    AlignedLyricLine(2, intArrayOf(1, 2), intArrayOf(5200, 6200), intArrayOf(6200, 7200), true)
+                ), offsetMs = 0, timed = true
+            )
+            loaded = source
+            render()
+            awaitTranslation("あさ\n早晨")
+            composeRule.runOnIdle { loaded = source.withWordTimes(applyLyricAlignment(source.lyrics, alignment, 0L)) }
+            awaitTranslation("早晨")
+            assertTranslationInk("早晨")
+            composeRule.runOnIdle { loaded = source }
+            awaitTranslation("あさ\n早晨")
+        }
 
     @Test
     fun asyncYrcPaintsWordProgressAndTranslationThenSeeksAndPressesTheNewLyrics() =
@@ -136,10 +168,44 @@ class AdvancedLyricsRenderingInteractionTest {
                 ((harmony.top - rowBounds.top) * scale).toInt() - 2)
         }
 
+    @Test
+    fun lineSpacingChangesKaraokeRowPadding() {
+        render()
+        assertRowSpacingChanges("old translation")
+    }
+
+    @Test
+    fun lineSpacingChangesSyncedRowPadding() {
+        loaded = buildNowPlayingFastLyricsState(
+            "[00:01.00]Alpha\n[00:04.00]Beta",
+            "[00:01.00]plain translation",
+            null
+        )
+        render()
+        assertRowSpacingChanges("plain translation")
+    }
+
+    private fun assertRowSpacingChanges(text: String) {
+        awaitTranslation(text)
+        val defaultRowHeight = lyricRow(text).fetchSemanticsNode().boundsInRoot.height
+        val defaultTranslationHeight = translation(text).fetchSemanticsNode().boundsInRoot.height
+
+        composeRule.runOnIdle { spacingScale = 0.5f }
+        assertTrue(lyricRow(text).fetchSemanticsNode().boundsInRoot.height < defaultRowHeight)
+        assertEquals(defaultTranslationHeight, translation(text).fetchSemanticsNode().boundsInRoot.height, 1f)
+
+        composeRule.runOnIdle { spacingScale = 2f }
+        assertTrue(lyricRow(text).fetchSemanticsNode().boundsInRoot.height > defaultRowHeight)
+        assertEquals(defaultTranslationHeight, translation(text).fetchSemanticsNode().boundsInRoot.height, 1f)
+    }
+
     private fun render() {
         composeRule.setContent {
             MaterialTheme {
-                CompositionLocalProvider(LocalAdvancedLyricsPreparationCache provides loaded.advancedLyricsPreparation) {
+                CompositionLocalProvider(
+                    LocalAdvancedLyricsPreparationCache provides loaded.advancedLyricsPreparation,
+                    LocalLyricLineSpacingScale provides spacingScale
+                ) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Box(Modifier.size(360.dp, 640.dp).background(Color.Black).testTag("advanced-lyrics-viewport")) {
                             AdvancedLyricsView(

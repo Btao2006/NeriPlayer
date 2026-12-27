@@ -1,6 +1,8 @@
 package moe.ouom.neriplayer.ui.navigation
 
+import android.content.res.Configuration
 import androidx.compose.material3.LocalTextStyle
+import moe.ouom.neriplayer.ui.component.common.MorphIcon
 import moe.ouom.neriplayer.ui.component.navigation.cleanSelectedTabIcon
 import moe.ouom.neriplayer.ui.theme.LocalHasCustomBackground
 import moe.ouom.neriplayer.ui.theme.NeriDesign
@@ -23,7 +25,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
@@ -54,15 +55,29 @@ import moe.ouom.neriplayer.ui.effect.glass.LocalAdvancedGlassController
 import moe.ouom.neriplayer.ui.haptic.performHapticFeedback
 import moe.ouom.neriplayer.ui.resolveBottomBarLayoutInsets
 import moe.ouom.neriplayer.util.platform.PHONE_SMALLEST_SCREEN_WIDTH_DP
+import moe.ouom.neriplayer.util.platform.isCarUiMode
+import moe.ouom.neriplayer.ui.playback.visual.mod.ModIconImage
+import moe.ouom.neriplayer.ui.playback.visual.mod.modNavIcon
 
 internal val AppNavigationRailWidth = 96.dp
 private val AppNavigationRailMinWindowWidth = 840.dp
+private val CarNavigationRailMinWindowWidth = AppNavigationRailWidth + 320.dp
+
+// 在选择侧栏前消费剩余的水平安全区，侧栏内部不会再扣一次
+internal fun Modifier.carNavigationInsets(uiMode: Int, safeDrawing: WindowInsets): Modifier =
+    if (isCarUiMode(uiMode)) windowInsetsPadding(safeDrawing.only(WindowInsetsSides.Horizontal)) else this
 
 internal fun shouldUseAppNavigationRail(
     smallestScreenWidthDp: Int,
-    availableWidth: Dp
-): Boolean = smallestScreenWidthDp >= PHONE_SMALLEST_SCREEN_WIDTH_DP &&
-    availableWidth >= AppNavigationRailMinWindowWidth
+    availableWidth: Dp,
+    uiMode: Int = Configuration.UI_MODE_TYPE_NORMAL,
+    availableHeight: Dp = Dp.Infinity
+): Boolean = if (isCarUiMode(uiMode) && availableWidth > availableHeight) {
+    // 横屏车机把底栏让给列表，侧栏旁至少要放得下一列小屏手机的内容
+    availableWidth >= CarNavigationRailMinWindowWidth
+} else {
+    smallestScreenWidthDp >= PHONE_SMALLEST_SCREEN_WIDTH_DP && availableWidth >= AppNavigationRailMinWindowWidth
+}
 
 internal fun resolveAppNavigationLayoutInsets(
     useNavigationRail: Boolean,
@@ -79,7 +94,7 @@ internal fun resolveAppNavigationLayoutInsets(
 @Composable
 internal fun AppAdaptiveNavigationContent(
     useNavigationRail: Boolean,
-    showNowPlaying: Boolean,
+    showNowPlaying: () -> Boolean,
     offlineMode: Boolean,
     railContent: @Composable () -> Unit,
     modifier: Modifier = Modifier,
@@ -92,35 +107,47 @@ internal fun AppAdaptiveNavigationContent(
     } else modifier
     Row(safeModifier) {
         if (useNavigationRail) {
-            // 侧栏由播放覆盖层自然盖住，避免覆盖层入场前突然消失或退出时突然出现
-            Box(
-                Modifier
-                    .width(AppNavigationRailWidth)
-                    .fillMaxHeight()
-                    .focusProperties { canFocus = !showNowPlaying }
-                    .pointerInput(showNowPlaying) {
-                        if (showNowPlaying) {
-                            awaitPointerEventScope {
-                                while (true) {
-                                    awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
-                                }
-                            }
-                        }
-                    }
-                    .then(if (showNowPlaying) Modifier.clearAndSetSemantics {} else Modifier)
-            ) {
-                railContent()
-            }
+            NavigationRailSlot(showNowPlaying, railContent)
         }
         Column(
             Modifier.weight(1f).fillMaxHeight().testTag("appNavigationContent")
         ) {
             Box(Modifier.fillMaxWidth().weight(1f)) { content() }
             if (useNavigationRail) {
-                AnimatedVisibility(visible = offlineMode && !showNowPlaying) { OfflineModeBottomBanner() }
+                RailOfflineBanner { offlineMode && !showNowPlaying() }
             }
         }
     }
+}
+
+/** 侧栏由播放覆盖层自然盖住，避免覆盖层入场前突然消失或退出时突然出现 */
+@Composable
+private fun NavigationRailSlot(showNowPlaying: () -> Boolean, content: @Composable () -> Unit) {
+    val covered = showNowPlaying()
+    Box(
+        Modifier
+            .width(AppNavigationRailWidth)
+            .fillMaxHeight()
+            // 只在盖住时关掉；平时设成 true 会让侧栏容器自己也能接焦点
+            .focusProperties { if (covered) canFocus = false }
+            .pointerInput(covered) {
+                if (covered) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                        }
+                    }
+                }
+            }
+            .then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun RailOfflineBanner(visible: () -> Boolean) {
+    AnimatedVisibility(visible = visible()) { OfflineModeBottomBanner() }
 }
 
 @Composable
@@ -139,6 +166,7 @@ internal fun AppNavigationRail(
         LocalAdvancedGlassController.current.isBaseBlurRequested
     )
     val clean = NeriDesign.isClean
+    val currentDestination = presentation.currentDestination()
     val fallbackColor = if (clean) {
         MaterialTheme.colorScheme.surfaceContainerLow.copy(
             alpha = if (LocalHasCustomBackground.current) 0.62f else 0.94f
@@ -175,7 +203,7 @@ internal fun AppNavigationRail(
                 ) {
                     presentation.items.forEach { (destination, icon) ->
                         val label = stringResource(destination.labelResId)
-                        val selected = isNeriNavigationDestinationSelected(presentation.currentDestination, destination)
+                        val selected = isNeriNavigationDestinationSelected(currentDestination, destination)
                         NavigationRailItem(
                             selected = selected,
                             onClick = {
@@ -188,7 +216,9 @@ internal fun AppNavigationRail(
                                 } else {
                                     icon
                                 }
-                                Icon(railIcon, contentDescription = label)
+                                val custom = modNavIcon(destination)
+                                if (custom != null) ModIconImage(custom, label, selected = selected)
+                                else MorphIcon(railIcon, 24.dp, label)
                             },
                             modifier = Modifier.testTag("appNavigationItem_${destination.route}"),
                             label = {

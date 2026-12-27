@@ -54,7 +54,8 @@ private fun readLegacyPlaybackStateSnapshot(
         if (error is CancellationException) throw error
         NPLogger.w(
             "NERI-PlayerManager",
-            "Failed to read legacy playback state: ${error.message}"
+            "Failed to read legacy playback state",
+            error
         )
     }
 }
@@ -82,16 +83,6 @@ private fun buildRestoredStateSnapshot(
 ): RestoredPlayerStateSnapshot? {
     return runCatching {
         val playlist = data.playlist.map { persistedSong -> persistedSong.toSongItem() }
-        val currentlyUnreadableLocalCount = playlist.count { song ->
-            LocalSongSupport.isLocalSong(song, app) &&
-                !LocalPlaybackMediaResolver.isRestorableSong(song, app)
-        }
-        if (currentlyUnreadableLocalCount > 0) {
-            NPLogger.w(
-                "NERI-PlayerManager",
-                "restoreState: keeping $currentlyUnreadableLocalCount local songs even though they are not readable yet"
-            )
-        }
         val preferredSong = data.playlist.getOrNull(data.index)?.toSongItem()
         val currentIndex = when {
             playlist.isEmpty() -> -1
@@ -104,6 +95,11 @@ private fun buildRestoredStateSnapshot(
             else -> 0
         }
         val currentSong = playlist.getOrNull(currentIndex)
+        // 只探测马上要准备的那一首：逐首打开文件或查 URI 授权会随队列长度变慢，而恢复可能在主线程上等待
+        if (currentSong != null && LocalSongSupport.isLocalSong(currentSong, app) &&
+            !LocalPlaybackMediaResolver.isRestorableSong(currentSong, app)) {
+            NPLogger.w("NERI-PlayerManager", "restoreState: keeping the current local song even though it is not readable yet")
+        }
         val currentMediaUrl = if (currentSong == null) {
             null
         } else {
@@ -159,7 +155,8 @@ private fun buildRestoredStateSnapshot(
         PlaybackLyricOverrideProjection(readLyricOverrides(identities)).restoredSnapshot(snapshot)
     }.onFailure { error ->
         if (error is CancellationException) throw error
-        NPLogger.w("NERI-PlayerManager", "Failed to restore state: ${error.message}")
+        // 损坏的旧队列文件会让 Gson 给出空的 playlist，这里不能再读它
+        NPLogger.w("NERI-PlayerManager", "Failed to rebuild restored state: index=${data.index}, shuffle=${data.shuffleEnabled}", error)
     }.getOrNull()
 }
 
@@ -196,7 +193,8 @@ internal suspend fun preloadRestoredPlayerState(
                 if (error is CancellationException) throw error
                 NPLogger.w(
                     "NERI-PlayerManager",
-                    "restoreState: Room read failed, trying legacy JSON: ${error.message}"
+                    "restoreState: Room read failed, trying legacy JSON",
+                    error
                 )
             }
         val roomPrimaryRead = runCatching { roomStore.isRoomPrimary() }
@@ -204,7 +202,8 @@ internal suspend fun preloadRestoredPlayerState(
                 if (error is CancellationException) throw error
                 NPLogger.w(
                     "NERI-PlayerManager",
-                    "restoreState: Room marker read failed: ${error.message}"
+                    "restoreState: Room marker read failed",
+                    error
                 )
             }
         val roomPrimary = roomPrimaryRead.getOrDefault(false)
@@ -233,6 +232,11 @@ internal suspend fun preloadRestoredPlayerState(
             legacySnapshot = legacySnapshot
         )
         val selectedLegacySnapshot = legacySnapshot
+        NPLogger.d(
+            "NERI-PlayerManager",
+            "restoreState: roomPrimary=$roomPrimary, roomUpdatedAt=${roomSnapshot?.updatedAt}, legacyUpdatedAt=${legacySnapshot?.updatedAt}, " +
+                "useLegacy=${data != null && data === legacySnapshot?.state}, queueSize=${data?.playlist?.size}, index=${data?.index}"
+        )
         if (data != null && selectedLegacySnapshot != null && data === selectedLegacySnapshot.state) {
             selectedLegacySnapshot.state.also { legacyData ->
                 runCatching {
@@ -241,7 +245,8 @@ internal suspend fun preloadRestoredPlayerState(
                     if (error is CancellationException) throw error
                     NPLogger.w(
                         "NERI-PlayerManager",
-                        "Failed to import legacy playback state into Room: ${error.message}"
+                        "Failed to import legacy playback state into Room",
+                        error
                     )
                 }
             }
@@ -289,7 +294,8 @@ internal fun loadRestoredStateSnapshot(
                 .onFailure { error ->
                     NPLogger.w(
                         "NERI-PlayerManager",
-                        "restoreState: Room marker read failed: ${error.message}"
+                        "restoreState: Room marker read failed",
+                        error
                     )
                 }
                 .getOrDefault(false)
@@ -298,7 +304,8 @@ internal fun loadRestoredStateSnapshot(
                     .onFailure { error ->
                         NPLogger.w(
                             "NERI-PlayerManager",
-                            "restoreState: Room read failed, trying legacy JSON: ${error.message}"
+                            "restoreState: Room read failed, trying legacy JSON",
+                            error
                         )
                     }
             } else {
@@ -333,7 +340,8 @@ internal fun loadRestoredStateSnapshot(
                     }.onFailure { error ->
                         NPLogger.w(
                             "NERI-PlayerManager",
-                            "restoreState: failed to import legacy playback state: ${error.message}"
+                            "restoreState: failed to import legacy playback state",
+                            error
                         )
                     }
                 }
@@ -353,7 +361,7 @@ internal fun loadRestoredStateSnapshot(
         }
     }.onFailure { error ->
         if (error is CancellationException) throw error
-        NPLogger.w("NERI-PlayerManager", "Failed to restore state: ${error.message}")
+        NPLogger.w("NERI-PlayerManager", "Failed to restore state", error)
     }.getOrNull()
 }
 

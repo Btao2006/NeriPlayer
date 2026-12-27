@@ -2,16 +2,21 @@
 
 package moe.ouom.neriplayer.ui.screen.nowplaying
 
+import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.BoundsTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SharedTransitionDefaults
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 
 internal enum class NowPlayingLyricsSharedTransitionElement(
     val key: String
@@ -66,3 +71,23 @@ private fun nowPlayingLyricsExitTransition(previewActive: Boolean): ExitTransiti
 
 internal fun nowPlayingLyricsSizeTransform(previewActive: Boolean): SizeTransform =
     if (previewActive) PredictiveLyricsSizeTransform else OrdinaryLyricsSizeTransform
+
+/**
+ * 封面页和歌词页底部同一个按钮的位置动画，切换时只画一份。
+ * 两页各画一份叠在一起时，按钮半透明的底色会变亮，切完又跳回来；没有转场环境时不做处理
+ */
+@Composable
+internal fun Modifier.nowPlayingToolbarElement(
+    key: String,
+    scope: SharedTransitionScope?,
+    visibility: AnimatedVisibilityScope?
+): Modifier {
+    if (scope == null || visibility == null) return this
+    return with(scope) {
+        this@nowPlayingToolbarElement.sharedElement(
+            rememberSharedContentState(key = key),
+            animatedVisibilityScope = visibility,
+            boundsTransform = LocalNowPlayingLyricsBoundsTransform.current
+        ).zIndex(1f)
+    }
+}

@@ -51,6 +51,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -85,13 +86,10 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.withFrameNanos
 import moe.ouom.neriplayer.ui.animation.AMBIENT_ANIMATION_FRAME_INTERVAL_NANOS
 import moe.ouom.neriplayer.ui.animation.isNewAmbientFrameSlot
+import moe.ouom.neriplayer.ui.component.common.LazyListItemKeys
 
 private const val LYRIC_TIME_SMOOTHING_DURATION_MS = 96
 private const val LYRIC_TIME_SMOOTHING_MAX_DELTA_MS = 180L
-
-internal fun shouldAnimateLyricItemPlacement(): Boolean {
-    return false
-}
 
 internal enum class LyricTranslationTransitionMode {
     MANUAL_EXPANSION,
@@ -248,6 +246,13 @@ internal fun verticalEdgeFadeBrush(edge: Float): Brush {
     )
 }
 
+/** 当前行索引只在跨行时变化，读取它的作用域不会随每个播放位置 tick 失效 */
+@Composable
+private fun rememberCurrentLyricLineIndex(lines: List<LyricEntry>, timeMs: State<Long>, offsetMs: Long): State<Int> =
+    remember(lines, offsetMs) {
+        derivedStateOf { findCurrentLineIndex(lines, (timeMs.value + offsetMs).coerceAtLeast(0L)) }
+    }
+
 internal fun resolveLyricEdgeFadeHeight(isEmbedded: Boolean): Dp {
     return if (isEmbedded) 56.dp else 72.dp
 }
@@ -307,14 +312,17 @@ fun SyncedLyricsView(
         }
     }
     val displayLyrics = display.lyrics
-    val lyricScrollSessionKey = remember(playbackSessionKey, lyrics) {
-        resolveLyricScrollSessionKey(playbackSessionKey, lyrics)
+    val lyricScrollSessionKey = resolveLyricScrollSessionKey(playbackSessionKey, lyrics)
+    val itemKeys = remember(lyricScrollSessionKey) {
+        LazyListItemKeys<LyricEntry, Pair<Any, String>> { index, line ->
+            lyricScrollSessionKey to lyricListItemKey(index, line)
+        }
     }
 
-    val lineSelectionTimeMs = (currentTimeMs + lyricOffsetMs).coerceAtLeast(0L)
-    val currentIndex = remember(displayLyrics, lineSelectionTimeMs) {
-        findCurrentLineIndex(displayLyrics, lineSelectionTimeMs)
-    }
+    // 播放位置每个 tick 都在变，只让当前行索引和激活行读取它；
+    // 列表内容 lambda 不再捕获原始时间，整列歌词就不会跟着每个 tick 重建和重组
+    val latestTimeMs = rememberUpdatedState(currentTimeMs)
+    val currentIndex by rememberCurrentLyricLineIndex(displayLyrics, latestTimeMs, lyricOffsetMs)
     val listState = remember(lyricScrollSessionKey, stableEmbeddedViewport) {
         LazyListState(
             firstVisibleItemIndex = resolveInitialLyricScrollIndex(
@@ -328,8 +336,6 @@ fun SyncedLyricsView(
     var isAutoScrolling by remember(lyricScrollSessionKey) { mutableStateOf(false) }
     var lastUserInteracting by remember(lyricScrollSessionKey) { mutableStateOf(false) }
 
-    val animateItemPlacement = shouldAnimateLyricItemPlacement()
-
     val autoScrollTarget = LyricAutoScrollTarget(
         lineIndex = currentIndex,
         lyricsSize = displayLyrics.size
@@ -339,12 +345,11 @@ fun SyncedLyricsView(
         derivedStateOf { listState.isScrollInProgress && !isAutoScrolling }
     }
 
+    val lineSpacingScale = LocalLyricLineSpacingScale.current
+    // 列表末尾滚不到头，行距变了当前行会偏离原位，要重新对齐
     LaunchedEffect(
-        lyricScrollSessionKey,
-        currentIndex,
-        displayLyrics.size,
-        isUserInteracting,
-        manualClearHoldIndex
+        lyricScrollSessionKey, currentIndex, displayLyrics.size,
+        isUserInteracting, manualClearHoldIndex, lineSpacingScale
     ) {
         if (!shouldAutoScrollLyricViewport(
                 currentIndex = currentIndex,
@@ -401,7 +406,10 @@ fun SyncedLyricsView(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.Center
     ) {
-        val centerPad = maxHeight / 2.5f
+        val density = LocalDensity.current
+        val effectiveCenterPadding =
+            density.spacedLyricCenterPadding(maxHeight, centerPadding, lineSpacingScale, fontSize)
+        val centerPad = density.syncedLyricCenterPadding(maxHeight, effectiveCenterPadding, fontSize)
         val maxTextWidth = (maxWidth - 48.dp).coerceAtLeast(0.dp)
         val embeddedOverflowPadding = resolveEmbeddedLyricHorizontalOverflowPadding(
             maxTextWidth = maxTextWidth,
@@ -411,10 +419,8 @@ fun SyncedLyricsView(
                 resolveEmbeddedLyricScale(isActive = true)
             }
         )
-        val constrainedTextWidth = (maxTextWidth - embeddedOverflowPadding * 2)
-            .coerceAtLeast(0.dp)
-        val density = LocalDensity.current
-
+        val constrainedTextWidth = (maxTextWidth - embeddedOverflowPadding * 2).coerceAtLeast(0.dp)
+        // 歌词行不能用 animateItem：在共享转场的预测量中它会直接落到译文收起后的位置，盖住仍在收起的译文
         LazyColumn(
             state = listState,
             contentPadding = PaddingValues(top = centerPad, bottom = centerPad),
@@ -423,29 +429,17 @@ fun SyncedLyricsView(
                 .fillMaxSize()
                 .verticalEdgeFade(fadeHeight = edgeFadeHeight)
         ) {
-            itemsIndexed(
-                items = displayLyrics,
-                key = { index, line ->
-                    lyricScrollSessionKey to lyricListItemKey(index, line)
-                }
-            ) { index, line ->
+            itemsIndexed(items = displayLyrics, key = itemKeys) { index, line ->
                 val sourceLine = lyrics[display.sourceIndices[index]]
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = centerPadding / 2, horizontal = 24.dp)
+                        .padding(vertical = effectiveCenterPadding / 2, horizontal = 24.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .combinedClickable(
                             enabled = handleLyricClick != null || handleLyricLongClick != null,
                             onClick = { handleLyricClick?.invoke(sourceLine) },
                             onLongClick = { handleLyricLongClick?.invoke(sourceLine) }
-                        )
-                        .then(
-                            if (animateItemPlacement) {
-                                Modifier.animateItem()
-                            } else {
-                                Modifier.animateItem(placementSpec = null)
-                            }
                         )
                         .padding(horizontal = embeddedOverflowPadding)
                         .widthIn(max = constrainedTextWidth),
@@ -460,7 +454,8 @@ fun SyncedLyricsView(
                         if (!visualEffectsEnabled) resolveEmbeddedLyricScale(isActive)
                         else if (isActive) visualSpec.activeScale
                         else scaleForDistance(distance, visualSpec)
-                    val animatedPlaybackScale by if (visualEffectsEnabled) {
+                    // 换行动画每帧只重画这一层，不重新组合整行文字
+                    val animatedPlaybackScale = if (visualEffectsEnabled) {
                         animateFloatWhenEnabled(
                             targetValue = playbackScaleTarget,
                             enabled = true,
@@ -476,17 +471,6 @@ fun SyncedLyricsView(
                             label = "embedded_lyric_scale"
                         )
                     }
-                    val playbackScale = if (isActive && visualEffectsEnabled) {
-                        1f
-                    } else {
-                        animatedPlaybackScale
-                    }
-                    val scale = interpolateLyricVisualValue(
-                        playbackValue = playbackScale,
-                        clearValue = 1f,
-                        clearPresentationProgress = clearPresentationProgress
-                    )
-
                     val playbackTilt =
                         if (!visualEffectsEnabled || isActive) {
                             0f
@@ -495,18 +479,12 @@ fun SyncedLyricsView(
                         } else {
                             -visualSpec.pageTiltDeg
                         }
-                    val animatedPlaybackRotationX by animateFloatWhenEnabled(
+                    val animatedPlaybackRotationX = animateFloatWhenEnabled(
                         targetValue = playbackTilt,
                         enabled = visualEffectsEnabled,
                         animationDurationMs = visualSpec.flipDurationMs,
                         label = "lyric_flip"
                     )
-                    val rotationX = interpolateLyricVisualValue(
-                        playbackValue = animatedPlaybackRotationX,
-                        clearValue = 0f,
-                        clearPresentationProgress = clearPresentationProgress
-                    )
-
                     val playbackBlurRadiusPx =
                         if (isActive || !lyricBlurEnabled || !visualEffectsEnabled) {
                             0f
@@ -561,7 +539,16 @@ fun SyncedLyricsView(
                             TransformOrigin(0.5f, 0.5f)
                         }
                         cameraDistance = 16f * density.density
-                        this.rotationX = rotationX
+                        rotationX = interpolateLyricVisualValue(
+                            playbackValue = animatedPlaybackRotationX.value,
+                            clearValue = 0f,
+                            clearPresentationProgress = clearPresentationProgress
+                        )
+                        val scale = interpolateLyricVisualValue(
+                            playbackValue = if (isActive && visualEffectsEnabled) 1f else animatedPlaybackScale.value,
+                            clearValue = 1f,
+                            clearPresentationProgress = clearPresentationProgress
+                        )
                         scaleX = scale
                         scaleY = scale
                         renderEffect = blurEffect
@@ -573,8 +560,7 @@ fun SyncedLyricsView(
                         textAlign = TextAlign.Center,
                         shadow = shadowEffect,
                         lineHeight = resolveLyricLineHeight(
-                            fontSize,
-                            LYRIC_LINE_HEIGHT_MULTIPLIER
+                            fontSize, spacedLyricLineHeight(LYRIC_LINE_HEIGHT_MULTIPLIER, lineSpacingScale)
                         )
                     )
 
@@ -588,7 +574,7 @@ fun SyncedLyricsView(
                                 SyncedLyricsActiveLine(
                                     line = line,
                                     parallelParagraphReveal = bilingualDisplayEnabled,
-                                    currentTimeMs = currentTimeMs,
+                                    currentTimeMs = latestTimeMs.value,
                                     activeColor = textColor,
                                     inactiveColor = textColor.copy(alpha = 0.5f),
                                     fontSize = fontSize,

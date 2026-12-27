@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import moe.ouom.neriplayer.core.player.PlayerManager
+import moe.ouom.neriplayer.core.player.PlayerScriptPort
 import moe.ouom.neriplayer.core.player.lan.LanPlaybackBinding
 import moe.ouom.neriplayer.core.player.lan.LanPlayerAdapter
 import moe.ouom.neriplayer.core.player.lan.queue.LanPlayerQueueBinding
@@ -23,6 +24,7 @@ import moe.ouom.neriplayer.core.player.testing.FakeExoPlayer
 import moe.ouom.neriplayer.core.player.testing.FakeListenTogetherAccess
 import moe.ouom.neriplayer.core.player.testing.PlayerTestEnvironment
 import moe.ouom.neriplayer.data.model.SongItem
+import moe.ouom.neriplayer.data.model.extension.SongLabels
 import moe.ouom.neriplayer.data.model.ltw.room.ListenTogetherRoomSettings
 import moe.ouom.neriplayer.data.model.ltw.room.ListenTogetherRoomState
 import moe.ouom.neriplayer.data.model.ltw.room.ListenTogetherRoomStatuses
@@ -136,6 +138,41 @@ class PlayerManagerQueueRemovalTest {
             assertFalse(manager.shuffleModeFlow.value)
             assertEquals(POSITION_MS, manager.playbackPositionFlow.value)
             assertTrue(fake.commands.isEmpty())
+            assertTrue(commands.isEmpty())
+        }
+    }
+
+    @Test
+    fun `setting an explicit repeat mode changes it once and ignores the current mode`() {
+        withQueue(listOf(song(1), song(2)), currentIndex = 0) { fake, commands ->
+            manager.queueNavigation.setRepeatModeImpl(Player.REPEAT_MODE_ONE)
+            manager.queueNavigation.setRepeatModeImpl(Player.REPEAT_MODE_ONE)
+            assertEquals(Player.REPEAT_MODE_ONE, manager.repeatModeFlow.value)
+            manager.queueNavigation.setRepeatModeImpl(Player.REPEAT_MODE_OFF)
+            assertEquals(Player.REPEAT_MODE_OFF, manager.repeatModeFlow.value)
+
+            assertEquals(listOf("PLAYBACK_MODE", "PLAYBACK_MODE"), commands.map { it.type })
+            assertEquals(listOf(Player.REPEAT_MODE_ONE, Player.REPEAT_MODE_OFF), commands.map { it.repeatMode })
+            assertTrue(fake.commands.isEmpty())
+        }
+    }
+
+    @Test
+    fun `an explicit repeat mode respects room ownership`() {
+        val songs = listOf(song(1), song(2))
+        withQueue(songs, currentIndex = 0, listenTogether = cloudMember(allowControl = false)) { _, commands ->
+            manager.queueNavigation.setRepeatModeImpl(Player.REPEAT_MODE_ALL)
+            assertEquals(Player.REPEAT_MODE_OFF, manager.repeatModeFlow.value)
+            assertTrue(commands.isEmpty())
+        }
+        withQueue(songs, currentIndex = 0) { _, commands ->
+            val edits = installRoomQueue(songs, 0)
+            manager.queueNavigation.setRepeatModeImpl(Player.REPEAT_MODE_ONE)
+            // the room has not confirmed the first request, so taking it back must still reach the host
+            manager.queueNavigation.setRepeatModeImpl(Player.REPEAT_MODE_OFF)
+            assertEquals(listOf(Player.REPEAT_MODE_ONE, Player.REPEAT_MODE_OFF), edits.map { it.repeatMode })
+            assertTrue(edits.all { it.type == "MODE" && it.shuffleEnabled == null })
+            assertEquals(Player.REPEAT_MODE_OFF, manager.repeatModeFlow.value)
             assertTrue(commands.isEmpty())
         }
     }
@@ -257,6 +294,26 @@ class PlayerManagerQueueRemovalTest {
             } finally {
                 LanPlaybackBinding.clear()
             }
+        }
+    }
+
+    @Test
+    fun `queueing a song that is already in the queue asks for its saved lyrics again`() {
+        val songs = listOf(song(1), song(2), song(3))
+        withQueue(songs, currentIndex = 0) { _, _ ->
+            val starts = manager.queueSessionBindings.playlistStarts
+            val before = starts.value
+            // 搜索页给的是平台原始数据的新对象，身份和队列里那首一样，但没有用户保存的歌词
+            val fresh = song(3).copy(name = "Song 3 from search")
+
+            manager.queueCommands.addToQueueNextImpl(fresh)
+
+            assertSame(fresh, manager.currentPlaylist[1])
+            assertEquals(before + 1, starts.value)
+
+            manager.queueCommands.addToQueueEndImpl(song(9))
+
+            assertEquals("a brand new identity is covered by the identity trigger", before + 1, starts.value)
         }
     }
 
@@ -413,6 +470,95 @@ class PlayerManagerQueueRemovalTest {
             } finally {
                 prefetch.release()
             }
+        }
+    }
+
+    @Test
+    fun `an arrangement from a mod keeps the playing song and is dropped when the queue has changed since`() {
+        val songs = listOf(song(1), song(2), song(3))
+        withQueue(songs, currentIndex = 1) { fake, commands ->
+            val arranged = listOf(songs[2], songs[1], song(4))
+
+            assertTrue(PlayerScriptPort.rearrangeQueue(songs, arranged))
+            assertEquals(arranged, manager.currentPlaylist)
+            assertSame(songs[1], manager.currentPlaylist[manager.currentIndex])
+            assertEquals(listOf("SET_QUEUE"), commands.map { it.type })
+            assertEquals(arranged, commands.single().queue)
+            assertTrue(fake.commands.isEmpty())
+
+            assertFalse("asked about the old queue", PlayerScriptPort.rearrangeQueue(songs, songs.reversed()))
+            manager.engine.installForTest(initialized = false)
+            assertFalse(PlayerScriptPort.rearrangeQueue(arranged, songs))
+            assertEquals(arranged, manager.currentPlaylist)
+            assertEquals(1, commands.size)
+        }
+    }
+
+    @Test
+    fun `an arrangement that comes after joining a room is dropped, even for a member in control`() {
+        val songs = listOf(song(1), song(2), song(3))
+        withQueue(songs, currentIndex = 1, listenTogether = cloudMember(allowControl = true)) { _, commands ->
+            assertFalse(PlayerScriptPort.rearrangeQueue(songs, songs.reversed()))
+            assertEquals(songs, manager.currentPlaylist)
+            assertTrue(commands.isEmpty())
+        }
+        withQueue(songs, currentIndex = 1) { _, _ ->
+            val edits = installRoomQueue(songs, 1)
+            assertFalse(PlayerScriptPort.rearrangeQueue(songs, songs.reversed()))
+            assertTrue(edits.isEmpty())
+        }
+    }
+
+    @Test
+    fun `a song a mod picked goes next only while the song it was asked about still plays alone`() {
+        val songs = listOf(song(1), song(2), song(3))
+        withQueue(songs, currentIndex = 0) { _, _ ->
+            try {
+                assertFalse("the song has changed since", PlayerScriptPort.insertNext(after = songs[1], songs[2]))
+                assertEquals(songs, manager.currentPlaylist)
+                assertTrue(PlayerScriptPort.insertNext(after = songs[0], songs[2]))
+                assertEquals(listOf(songs[0], songs[2], songs[1]), manager.currentPlaylist)
+            } finally {
+                manager.genericUrlPrefetch.release()
+            }
+        }
+        withQueue(songs, currentIndex = 0, listenTogether = cloudMember(allowControl = true)) { _, commands ->
+            assertFalse(PlayerScriptPort.insertNext(after = songs[0], songs[2]))
+            assertEquals(songs, manager.currentPlaylist)
+            assertTrue(commands.isEmpty())
+        }
+    }
+
+    @Test
+    fun `a room that keeps a queue from starting is not told as a start`() {
+        val songs = listOf(song(1), song(2))
+        withQueue(songs, currentIndex = 0, listenTogether = cloudMember(allowControl = false)) { _, commands ->
+            var started = false
+            PlayerScriptPort.startQueue(songs, 1) { started = true }
+            assertFalse(started)
+            assertTrue(commands.isEmpty())
+        }
+    }
+
+    @Test
+    fun `labels from a mod are shown but saved as the original, and can be taken back`() {
+        val songs = listOf(song(50_001), song(50_002))
+        withQueue(songs, currentIndex = 1) { _, _ ->
+            val shown = songs[1].copy(name = "Clean", artist = "Singer", coverUrl = "https://b.test/2.jpg")
+            PlayerScriptPort.relabel(songs[1], shown)
+            PlayerScriptPort.relabel(song(50_003), shown)
+
+            assertEquals(shown, manager.currentSongFlow.value)
+            assertEquals(listOf(songs[0], shown), manager.currentPlaylist)
+            val saved = manager.statePersistence.captureStateSnapshot(shouldResumePlayback = false).toPersistedState()
+            assertEquals(songs.map { it.name to it.coverUrl }, saved.playlist.map { it.name to it.coverUrl })
+
+            PlayerScriptPort.restoreLabels(SongLabels::original)
+            assertEquals(songs, manager.currentPlaylist)
+            assertEquals(songs[1], manager.currentSongFlow.value)
+            val restored = manager.currentPlaylist
+            PlayerScriptPort.restoreLabels(SongLabels::original)
+            assertSame("nothing to take back", restored, manager.currentPlaylist)
         }
     }
 

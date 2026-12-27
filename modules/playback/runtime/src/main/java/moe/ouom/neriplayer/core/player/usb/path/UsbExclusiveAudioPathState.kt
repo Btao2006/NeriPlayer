@@ -1,10 +1,10 @@
 package moe.ouom.neriplayer.core.player.usb.path
 
 import moe.ouom.neriplayer.data.model.playback.usb.UsbExclusiveAudioPathState
+import moe.ouom.neriplayer.data.model.playback.usb.UsbHardwareVolumeStatus
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 internal fun sameUsbExclusiveAudioPathConfiguration(
@@ -16,14 +16,14 @@ internal fun sameUsbExclusiveAudioPathConfiguration(
 }
 
 object UsbExclusiveAudioPathTracker {
-    private val _state = MutableStateFlow(UsbExclusiveAudioPathState())
-    val state: StateFlow<UsbExclusiveAudioPathState> = _state.asStateFlow()
+    val state: StateFlow<UsbExclusiveAudioPathState>
+        field = MutableStateFlow(UsbExclusiveAudioPathState())
     @Volatile
     private var forcedSystemFallbackReason: String? = null
 
     fun updateRequested(enabled: Boolean) {
         forcedSystemFallbackReason = null
-        _state.update { current ->
+        state.update { current ->
             current.copy(
                 requestedPath = if (enabled) {
                     UsbExclusiveAudioPathState.REQUESTED_NATIVE_USB
@@ -38,12 +38,12 @@ object UsbExclusiveAudioPathTracker {
 
     fun forceSystemFallback(reason: String) {
         forcedSystemFallbackReason = reason
-        _state.update { current -> current.copy(fallbackReason = reason) }
+        state.update { current -> current.copy(fallbackReason = reason) }
     }
 
     fun clearForcedSystemFallback() {
         forcedSystemFallbackReason = null
-        _state.update { current -> current.copy(fallbackReason = null) }
+        state.update { current -> current.copy(fallbackReason = null) }
     }
 
     fun forcedSystemFallbackReason(): String? = forcedSystemFallbackReason
@@ -53,7 +53,7 @@ object UsbExclusiveAudioPathTracker {
         fallbackReason: String?,
         inputFormat: String
     ) {
-        _state.update { current ->
+        state.update { current ->
             current.copy(
                 effectivePath = if (usingNative) {
                     UsbExclusiveAudioPathState.EFFECTIVE_NATIVE_USB
@@ -63,23 +63,24 @@ object UsbExclusiveAudioPathTracker {
                 fallbackReason = fallbackReason,
                 inputFormat = inputFormat,
                 nativePaused = usingNative && !current.sinkPlaying,
+                hardwareVolumeStatus = if (usingNative) current.hardwareVolumeStatus else UsbHardwareVolumeStatus.FIXED,
                 generation = current.generation + 1L
             )
         }
     }
 
     fun updatePlaybackParameters(speed: Float, pitch: Float) {
-        _state.update { current ->
+        state.update { current ->
             current.copy(requestedPlaybackParameters = "speed=$speed pitch=$pitch")
         }
     }
 
     fun updateSkipSilence(enabled: Boolean) {
-        _state.update { current -> current.copy(skipSilence = enabled) }
+        state.update { current -> current.copy(skipSilence = enabled) }
     }
 
     fun updatePlaying(playing: Boolean, usingNative: Boolean) {
-        _state.update { current ->
+        state.update { current ->
             current.copy(
                 sinkPlaying = playing,
                 nativePaused = usingNative && !playing
@@ -88,7 +89,7 @@ object UsbExclusiveAudioPathTracker {
     }
 
     fun updateNativePaused(paused: Boolean, sinkPlaying: Boolean) {
-        _state.update { current ->
+        state.update { current ->
             current.copy(
                 sinkPlaying = sinkPlaying,
                 nativePaused = paused
@@ -97,10 +98,10 @@ object UsbExclusiveAudioPathTracker {
     }
 
     fun updateVolume(volume: Float) {
-        _state.update { current -> current.copy(requestedVolume = volume) }
+        state.update { current -> current.copy(requestedVolume = volume) }
     }
 
-    fun updateHardwareVolume(available: Boolean) {
-        _state.update { current -> current.copy(hardwareVolume = available) }
+    fun updateHardwareVolume(status: UsbHardwareVolumeStatus) {
+        state.update { current -> current.copy(hardwareVolumeStatus = status) }
     }
 }

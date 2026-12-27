@@ -26,6 +26,7 @@ import moe.ouom.neriplayer.data.model.youtube.auth.YOUTUBE_MUSIC_ORIGIN
 import moe.ouom.neriplayer.data.model.youtube.auth.YouTubeAuthBundle
 import moe.ouom.neriplayer.data.model.youtube.playback.YouTubePlaybackBootstrap
 import moe.ouom.neriplayer.platform.youtube.api.protocol.YouTubeMusicLocaleResolver
+import moe.ouom.neriplayer.platform.youtube.api.protocol.resolveWebRemixClientVersion
 import moe.ouom.neriplayer.platform.youtube.api.transport.YOUTUBE_ERROR_RESPONSE_MAX_BYTES
 import moe.ouom.neriplayer.platform.youtube.api.transport.YOUTUBE_TEXT_RESPONSE_MAX_BYTES
 import moe.ouom.neriplayer.platform.youtube.api.transport.YOUTUBE_WEB_ORIGIN
@@ -34,6 +35,7 @@ import moe.ouom.neriplayer.platform.youtube.api.transport.appendYouTubeConsentCo
 import moe.ouom.neriplayer.platform.youtube.api.transport.buildBootstrapAuthFingerprint
 import moe.ouom.neriplayer.platform.youtube.api.transport.buildYouTubePageRequestHeaders
 import moe.ouom.neriplayer.platform.youtube.api.transport.effectiveCookieHeader
+import moe.ouom.neriplayer.platform.youtube.api.transport.executeYouTubePage
 import moe.ouom.neriplayer.platform.youtube.api.transport.parseRetryAfterMs
 import moe.ouom.neriplayer.platform.youtube.api.transport.rateLimitBackoffMs
 import moe.ouom.neriplayer.platform.youtube.api.transport.readErrorPreviewWithLimit
@@ -43,6 +45,7 @@ import moe.ouom.neriplayer.platform.youtube.api.transport.resolveXGoogAuthUser
 import moe.ouom.neriplayer.common.logging.NPLogger
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager
 
 private const val PLAYABLE_BOOTSTRAP_TTL_MS = 10L * 60L * 1000L
@@ -414,7 +417,7 @@ class YouTubePlaybackBootstrapOwner(
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            NPLogger.w("YouTubeMusicPlayback", "stale bootstrap refresh failed: ${error.message}")
+            NPLogger.w("YouTubeMusicPlayback", "stale bootstrap refresh failed: ${error.message}", error)
         }
     }
 
@@ -485,7 +488,7 @@ class YouTubePlaybackBootstrapOwner(
         val parsed = parseBootstrap(fetched, cached, forceRefresh)
         NPLogger.d(
             "YouTubeMusicPlayback",
-            "bootstrap parsed: forceRefresh=$forceRefresh, loggedIn=${parsed.loggedIn}, ytcfgMs=${playbackElapsedMs(parseStartedAtMs)}, elapsedMs=${playbackElapsedMs(startedAtMs)}"
+            "bootstrap parsed: forceRefresh=$forceRefresh, loggedIn=${parsed.loggedIn}, clientVersion=${parsed.webRemixClientVersion}, sts=${parsed.signatureTimestamp}, playerJsUrl=${parsed.playerJsUrl}, ytcfgMs=${playbackElapsedMs(parseStartedAtMs)}, elapsedMs=${playbackElapsedMs(startedAtMs)}"
         )
         publishBootstrap(parsed, cached, fetched.context.auth, authGeneration)
         return parsed
@@ -519,6 +522,7 @@ class YouTubePlaybackBootstrapOwner(
 
     private suspend fun recoveredAuthContext(error: IOException): BootstrapAuthContext {
         if (!isYouTubeAuthRecoverableFailure(error)) throw error
+        NPLogger.w("YouTubeMusicPlayback", "bootstrap answered with a recoverable auth failure, refreshing auth once", error)
         refreshRecoverableWebAuth(error)
         val refreshed = authContext(authProvider().normalized())
         if (refreshed.cookieHeader.isBlank()) throw error
@@ -553,12 +557,12 @@ class YouTubePlaybackBootstrapOwner(
                 "INNERTUBE_API_KEY",
                 "innertubeApiKey"
             ),
-            webRemixClientVersion = bootstrapSource.requireString(
+            webRemixClientVersion = resolveWebRemixClientVersion(bootstrapSource.requireString(
                 "YouTube bootstrap parse failed",
                 "INNERTUBE_CLIENT_VERSION",
                 "INNERTUBE_CONTEXT_CLIENT_VERSION",
                 "innertubeContextClientVersion"
-            ),
+            )),
             visitorData = bootstrapSource.requireString(
                 "YouTube bootstrap parse failed",
                 "VISITOR_DATA",
@@ -630,7 +634,10 @@ class YouTubePlaybackBootstrapOwner(
         preparePlayerCaches(parsed, cached)
         val holdsLoginCookies = auth.hasLoginCookies()
         if (rejectDemotedBootstrap(cached, parsed, holdsLoginCookies)) return
-        if (authGeneration != authCacheGeneration) return
+        if (authGeneration != authCacheGeneration) {
+            NPLogger.d("YouTubeMusicPlayback", "bootstrap not cached: auth changed while it was loading")
+            return
+        }
         bootstrapCache = parsed
         archiveBootstrapIfAuthenticated(parsed, holdsLoginCookies)
     }
@@ -690,7 +697,7 @@ class YouTubePlaybackBootstrapOwner(
             ejsChallengeSolver?.warmPlayerScriptAsync(playerJsUrl)
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
-            NPLogger.w("YouTubeMusicPlayback", "Warm player script cache failed: ${error.message}")
+            NPLogger.w("YouTubeMusicPlayback", "Warm player script cache failed: ${error.message}", error)
         }
     }
 
@@ -729,7 +736,7 @@ class YouTubePlaybackBootstrapOwner(
                 }
                 .build()
             try {
-                return executeText(request).also {
+                return okHttpClient.executeYouTubePage(request, ::readText).also {
                     NPLogger.d(
                         "YouTubeMusicPlayback",
                         "fetchBootstrapHtml ok: origin=$origin, elapsedMs=${playbackElapsedMs(startedAtMs)}"
@@ -746,18 +753,19 @@ class YouTubePlaybackBootstrapOwner(
         throw lastError ?: IOException("YouTube Music bootstrap request failed")
     }
 
-    private fun executeText(request: Request): String {
-        okHttpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                val preview = response.body.readErrorPreviewWithLimit(YOUTUBE_ERROR_RESPONSE_MAX_BYTES)
-                throw YouTubeHttpStatusException(
-                    statusCode = response.code,
-                    retryAfterMs = parseRetryAfterMs(response.header("Retry-After")),
-                    message = "YouTube Music request failed: ${response.code} $preview"
-                )
-            }
-            return response.body.readTextWithLimit(YOUTUBE_TEXT_RESPONSE_MAX_BYTES)
+    private fun executeText(request: Request): String =
+        okHttpClient.newCall(request).execute().use(::readText)
+
+    private fun readText(response: Response): String {
+        if (!response.isSuccessful) {
+            val preview = response.body.readErrorPreviewWithLimit(YOUTUBE_ERROR_RESPONSE_MAX_BYTES)
+            throw YouTubeHttpStatusException(
+                statusCode = response.code,
+                retryAfterMs = parseRetryAfterMs(response.header("Retry-After")),
+                message = "YouTube Music request failed: ${response.code} $preview"
+            )
         }
+        return response.body.readTextWithLimit(YOUTUBE_TEXT_RESPONSE_MAX_BYTES)
     }
 
     private fun fetchPlayerSignatureTimestamp(

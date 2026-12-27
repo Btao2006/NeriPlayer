@@ -40,12 +40,15 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
+import moe.ouom.neriplayer.ui.animation.LocalPageOnScreen
+import moe.ouom.neriplayer.ui.component.focus.focusRing
 import moe.ouom.neriplayer.ui.theme.NeriDesign
 import moe.ouom.neriplayer.ui.navigation.LocalPredictiveBackPreviewEnabled
 
@@ -72,6 +75,22 @@ internal fun resolveScaledOverlaySurfaceMaxWidth(
         .coerceIn(minimumWidthPx, availableWidthPx)
 }
 
+/**
+ * 两遍都按同一个宽度量弹窗的内容
+ *
+ * 系统每次排版都先按 320dp 量一遍，嫌窄再按真正的宽度量一遍。输入框记下的宽度一变就要重新排版，
+ * 两遍不一样宽时它永远停不下来，所以第一遍也按见过的最大宽度量
+ */
+@Composable
+private fun Modifier.steadyWidth(): Modifier {
+    val widest = remember(LocalConfiguration.current) { intArrayOf(0) }
+    return layout { measurable, constraints ->
+        widest[0] = maxOf(widest[0], constraints.maxWidth)
+        val placeable = measurable.measure(constraints.copy(maxWidth = widest[0]))
+        layout(constraints.constrainWidth(placeable.width), placeable.height) { placeable.place(0, 0) }
+    }
+}
+
 @Composable
 internal fun DensityScaledAlertDialog(
     onDismissRequest: () -> Unit,
@@ -90,6 +109,7 @@ internal fun DensityScaledAlertDialog(
     properties: DialogProperties? = null,
     neutralButton: @Composable (() -> Unit)? = null
 ) {
+    if (!LocalPageOnScreen.current) return
     val surfaceScale = LocalOverlaySurfaceScale.current
     val compact = text != null && useCompactAlertLayout()
     val isClean = NeriDesign.isClean
@@ -104,7 +124,7 @@ internal fun DensityScaledAlertDialog(
         properties == null -> Modifier.imePadding()
         else -> Modifier
     }
-    val dialogModifier = safeSurface.scaleOverlaySurfaceWidth(surfaceScale, windowProperties).then(modifier)
+    val dialogModifier = safeSurface.steadyWidth().scaleOverlaySurfaceWidth(surfaceScale, windowProperties).then(modifier).focusRing()
     if (isClean) {
         CleanAlertDialog(
             onDismissRequest = onDismissRequest,
@@ -184,6 +204,7 @@ internal fun DensityScaledModalBottomSheet(
     properties: ModalBottomSheetProperties = ModalBottomSheetProperties(),
     content: @Composable ColumnScope.() -> Unit
 ) {
+    if (!LocalPageOnScreen.current) return
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val scope = rememberCoroutineScope()
@@ -198,7 +219,7 @@ internal fun DensityScaledModalBottomSheet(
         // 保持 Sheet 贴边，密度缩放由 LocalDensity 传递给内部内容
         ModalBottomSheet(
             onDismissRequest = onDismissRequest,
-            modifier = modifier,
+            modifier = modifier.focusRing(),
             sheetState = sheetState,
             sheetMaxWidth = sheetMaxWidth,
             sheetGesturesEnabled = sheetGesturesEnabled,

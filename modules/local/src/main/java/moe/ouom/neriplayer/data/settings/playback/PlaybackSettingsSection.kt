@@ -34,6 +34,32 @@ import moe.ouom.neriplayer.ksp.annotations.autoSwitchSetting
 
 abstract class PlaybackSettingsSection protected constructor() {
     @AutoSetting(
+        key = "favorite_target",
+        type = SettingValueType.String,
+        defaultString = "LOCAL",
+        order = 8,
+        ui = SettingUiType.Custom,
+        access = SettingAccessMode.KeyOnly,
+        exportable = false
+    )
+    val favoriteTarget = autoStringSetting(
+        key = "favorite_target",
+        defaultValue = "LOCAL",
+        titleRes = CoreCommonR.string.favorite_target_title,
+        descriptionRes = CoreCommonR.string.favorite_target_description,
+        iconRes = CoreCommonR.drawable.ic_baseline_favorite_24
+    )
+
+    @AutoSetting(order = 9, ui = SettingUiType.Custom, exportable = false)
+    val neteasePlaylistSyncEnabled = autoSwitchSetting(
+        key = "netease_playlist_sync_enabled",
+        defaultValue = false,
+        titleRes = CoreCommonR.string.settings_netease_playlist_sync,
+        descriptionRes = CoreCommonR.string.settings_netease_playlist_sync_desc,
+        icon = AutoSettingIcon.PlaylistFavorite
+    )
+
+    @AutoSetting(
         key = "playback_fade_in",
         type = SettingValueType.Boolean,
         defaultBoolean = true,
@@ -218,6 +244,15 @@ abstract class PlaybackSettingsSection protected constructor() {
         descriptionRes = CoreCommonR.string.settings_playback_high_resolution_output_desc
     )
 
+    @AutoSetting(order = 124)
+    val compatiblePlaybackEnabled = autoSwitchSetting(
+        key = "compatible_playback_enabled",
+        defaultValue = false,
+        titleRes = CoreCommonR.string.settings_compatible_playback,
+        descriptionRes = CoreCommonR.string.settings_compatible_playback_desc,
+        icon = AutoSettingIcon.Tune
+    )
+
     @AutoSetting(
         key = "playback_volume_balance",
         type = SettingValueType.Float,
@@ -308,6 +343,17 @@ abstract class PlaybackSettingsSection protected constructor() {
     )
     val audioEffectsSettings = Unit
 
+    // 卡拉 OK 的响度和性能设置，整体存成一段 JSON
+    @AutoSetting(
+        key = "karaoke_settings",
+        type = SettingValueType.String,
+        defaultString = "",
+        order = 127,
+        ui = SettingUiType.Custom,
+        access = SettingAccessMode.KeyOnly
+    )
+    val karaokeSettings = autoStringSetting(key = "karaoke_settings")
+
     @AutoSetting(
         key = "keep_last_playback_progress",
         type = SettingValueType.Boolean,
@@ -367,7 +413,8 @@ abstract class PlaybackSettingsSection protected constructor() {
         defaultString = DEFAULT_YOUTUBE_PLAYBACK_SOURCE,
         order = 137,
         ui = SettingUiType.Custom,
-        normalizer = YouTubePlaybackSourcePreferencePolicy::class
+        normalizer = YouTubePlaybackSourcePreferencePolicy::class,
+        access = SettingAccessMode.Wrapped
     )
     val youtubePlaybackSource = autoStringSetting(
         key = "youtube_playback_source",
@@ -384,6 +431,40 @@ abstract class PlaybackSettingsSection protected constructor() {
         titleRes = CoreCommonR.string.settings_bili_sponsor_block,
         descriptionRes = CoreCommonR.string.settings_bili_sponsor_block_desc,
         icon = AutoSettingIcon.AdsClick
+    )
+
+    @AutoSetting(order = 139)
+    val trackChorusEnabled = autoSwitchSetting(
+        key = "track_chorus_enabled",
+        defaultValue = true,
+        titleRes = CoreCommonR.string.settings_track_chorus,
+        descriptionRes = CoreCommonR.string.settings_track_chorus_desc,
+        icon = AutoSettingIcon.AutoAwesome
+    )
+
+    @AutoSetting(order = 141)
+    val trackMoodEnabled = autoSwitchSetting(
+        key = "track_mood_enabled",
+        defaultValue = true,
+        titleRes = CoreCommonR.string.settings_track_mood,
+        descriptionRes = CoreCommonR.string.settings_track_mood_desc,
+        icon = AutoSettingIcon.Palette
+    )
+
+    @AutoSetting(
+        key = "track_insight_source",
+        type = SettingValueType.String,
+        defaultString = DEFAULT_TRACK_INSIGHT_SOURCE,
+        order = 142,
+        ui = SettingUiType.Custom,
+        normalizer = TrackInsightSourcePolicy::class
+    )
+    val trackInsightSource = autoStringSetting(
+        key = "track_insight_source",
+        defaultValue = DEFAULT_TRACK_INSIGHT_SOURCE,
+        titleRes = CoreCommonR.string.settings_track_insight_source,
+        descriptionRes = CoreCommonR.string.settings_track_insight_source_desc,
+        icon = AutoSettingIcon.Analytics
     )
 
     @AutoSetting(
@@ -585,5 +666,24 @@ abstract class PlaybackSettingsSection protected constructor() {
         titleRes = CoreCommonR.string.settings_play_history_sync_bili,
         descriptionRes = CoreCommonR.string.settings_play_history_sync_bili_desc,
         iconRes = CoreCommonR.drawable.ic_bilibili
+    )
+
+    @AutoSetting(order = 192, ui = SettingUiType.Custom)
+    val serverPlayHistorySyncEnabled = autoSwitchSetting(
+        key = "server_play_history_sync_enabled",
+        defaultValue = false,
+        titleRes = CoreCommonR.string.settings_play_history_sync_server,
+        descriptionRes = CoreCommonR.string.settings_play_history_sync_server_desc,
+        icon = AutoSettingIcon.LibraryMusic
+    )
+
+    // 会改动服务器上的喜欢列表，必须由用户主动开启
+    @AutoSetting(order = 193, ui = SettingUiType.Custom, exportable = false)
+    val serverFavoriteSyncEnabled = autoSwitchSetting(
+        key = "server_favorite_sync_enabled",
+        defaultValue = false,
+        titleRes = CoreCommonR.string.settings_server_favorite_sync,
+        descriptionRes = CoreCommonR.string.settings_server_favorite_sync_desc,
+        iconRes = CoreCommonR.drawable.ic_baseline_favorite_24
     )
 }

@@ -7,6 +7,7 @@ import moe.ouom.neriplayer.data.sync.model.SyncCausalToken
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.protobuf.ProtoNumber
+import moe.ouom.neriplayer.data.model.insight.InsightSource
 import moe.ouom.neriplayer.data.model.playlist.LEGACY_SONG_ORDER_VERSION
 import moe.ouom.neriplayer.data.model.SongIdentity
 import moe.ouom.neriplayer.data.model.stableKey
@@ -32,7 +33,11 @@ data class SyncData(
     @ProtoNumber(16) val localPlaylistPlaybackBuckets: List<SyncLocalPlaylistPlaybackBucket> = emptyList(),
     @ProtoNumber(17) val biliVideoSkipRules: List<SyncBiliVideoSkipRule> = emptyList(),
     @ProtoNumber(18) val lyricOverrides: List<SyncSong> = emptyList(),
-    @ProtoNumber(19) val playlistUsageDeletions: List<SyncPlaylistUsageDeletion> = emptyList()
+    @ProtoNumber(19) val playlistUsageDeletions: List<SyncPlaylistUsageDeletion> = emptyList(),
+    // 编号 20、21 为「不喜欢」名单新增，1~19 保持原位不动：
+    // 老客户端读到不认识的编号直接忽略，新客户端读到缺失编号取默认空列表
+    @ProtoNumber(20) val dislikeEntries: List<SyncDislikeEntry> = emptyList(),
+    @ProtoNumber(21) val dislikeDeletions: List<SyncDislikeDeletion> = emptyList()
 )
 
 @Serializable
@@ -185,7 +190,12 @@ data class SyncResult(
     val songsRemoved: Int = 0,
     val conflicts: List<SyncConflict> = emptyList(),
     val messageKind: SyncResultMessage = SyncResultMessage.CUSTOM
-)
+) {
+    val pendingRenames: List<SyncConflict>
+        get() = conflicts.filter {
+            it.type == ConflictType.PLAYLIST_RENAMED_BOTH_SIDES && it.resolution == ConflictResolution.MANUAL_REQUIRED
+        }
+}
 
 enum class SyncResultMessage {
     CUSTOM,
@@ -200,7 +210,8 @@ data class SyncConflict(
     val playlistId: Long,
     val playlistName: String,
     val description: String,
-    val resolution: ConflictResolution
+    val resolution: ConflictResolution,
+    val remotePlaylistName: String
 )
 
 @Suppress("unused")
@@ -257,8 +268,30 @@ data class SyncTrackStat(
     @ProtoNumber(13) val albumId: Long = 0L,
     @ProtoNumber(14) val counterBaseListenMs: Long = 0L,
     @ProtoNumber(15) val counterBasePlayCount: Int = 0,
-    @ProtoNumber(16) val counterShards: List<SyncPlaybackCounterShard> = emptyList()
+    @ProtoNumber(16) val counterShards: List<SyncPlaybackCounterShard> = emptyList(),
+    @ProtoNumber(17) val moods: List<SyncTrackMood> = emptyList()
 )
+
+/**
+ * 一首歌在某个来源下的情绪，跟着它的收听统计一起同步。
+ *
+ * 旧版本不认识这个字段，读到时直接跳过；它们改写这条统计会把它丢掉，下次由认识的设备补上。
+ */
+@Serializable
+data class SyncTrackMood(
+    @ProtoNumber(1) val source: String = "",
+    /** 情绪与占比，和本地记录用同一种紧凑文本 */
+    @ProtoNumber(2) val moods: String = "",
+    /** 换行分隔的原文标签 */
+    @ProtoNumber(3) val tags: String = "",
+    @ProtoNumber(4) val bpm: Int? = null,
+    /** 平台结论取自哪首曲目，本地分析为 null */
+    @ProtoNumber(5) val subject: String? = null,
+    @ProtoNumber(6) val revision: Int = 0
+) {
+    /** 这一版应用自己也会产出这样的结论。来源认不出来，或者出自更新的版本时，只带着它，留给升级后的版本处理 */
+    val isUnderstood: Boolean get() = InsightSource.fromStorageKey(source)?.let { revision <= it.revision } == true
+}
 
 @Serializable
 data class SyncPlaybackStatBucket(

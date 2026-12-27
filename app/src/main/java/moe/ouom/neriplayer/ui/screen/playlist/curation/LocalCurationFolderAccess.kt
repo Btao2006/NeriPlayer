@@ -1,5 +1,7 @@
 package moe.ouom.neriplayer.ui.screen.playlist.curation
 
+import moe.ouom.neriplayer.common.logging.NPLogger
+import moe.ouom.neriplayer.common.logging.logFallback
 import moe.ouom.neriplayer.ui.feedback.launchOrShowUnavailable
 import moe.ouom.neriplayer.ui.theme.neriRoundedShape
 import android.content.Context
@@ -33,6 +35,8 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import moe.ouom.neriplayer.common.coroutines.runCatchingNonCancellation
+import moe.ouom.neriplayer.common.logging.logFailure
+import moe.ouom.neriplayer.core.download.storage.root.DownloadDirectoryGrants
 import moe.ouom.neriplayer.data.local.media.curation.FolderArtworkLocator
 import moe.ouom.neriplayer.data.local.media.curation.StorageDocumentPath
 import moe.ouom.neriplayer.data.model.SongItem
@@ -59,11 +63,16 @@ internal fun resolveLocalCurationFolderAccess(pending: List<StorageDocumentPath?
 internal fun takeLocalCurationFolderGrant(context: Context, uri: Uri, requireWrite: Boolean): Boolean {
     val resolver = context.contentResolver
     val readWrite = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-    val granted = runCatching { resolver.takePersistableUriPermission(uri, readWrite) }.isSuccess ||
-        (!requireWrite && runCatching {
-            resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }.isSuccess)
+    val granted = runCatching {
+        DownloadDirectoryGrants.takeForLibrary(context, uri) {
+            runCatching { resolver.takePersistableUriPermission(uri, readWrite) }.isSuccess ||
+                (!requireWrite && runCatching {
+                    resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }.isSuccess)
+        }
+    }.logFailure("LocalCuration") { "Take folder permission failed" }.getOrDefault(false)
     FolderArtworkLocator.clearCache()
+    NPLogger.i("LocalCuration", "Folder access picked: granted=$granted, requireWrite=$requireWrite")
     return granted
 }
 
@@ -78,7 +87,7 @@ internal fun LocalCurationFolderAccessCard(songs: List<SongItem>) {
     val access by produceState(LocalCurationFolderAccess(), songs, refreshKey) {
         value = runCatchingNonCancellation {
             resolveLocalCurationFolderAccess(FolderArtworkLocator.directoriesNeedingAccess(context, songs))
-        }.getOrDefault(LocalCurationFolderAccess())
+        }.logFallback("LocalCuration") { "Check folder access failed: songs=${songs.size}" }.getOrDefault(LocalCurationFolderAccess())
     }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {

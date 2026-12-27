@@ -29,6 +29,7 @@ object HomeMajorSectionIds {
     const val TRENDING = "trending"
     const val RADAR = "radar"
     const val RECOMMENDED = "recommended"
+    const val PODCAST = "podcast"
     const val BILIBILI = "bilibili"
 
     val DEFAULT_ORDER: List<String> = listOf(
@@ -36,6 +37,7 @@ object HomeMajorSectionIds {
         RADAR,
         TRENDING,
         RECOMMENDED,
+        PODCAST,
         BILIBILI
     )
 }
@@ -100,12 +102,21 @@ object HomeRadarSubSectionIds {
     const val DAILY_RECOMMEND = "daily_recommend"
     const val PRIVATE_FM = "private_fm"
 
+    // 每日推荐和私人漫游是登录后最常用的两个入口，默认排在最前；自定义过顺序的用户不受影响
     val DEFAULT_ORDER: List<String> = listOf(
-        PERSONAL_RADAR,
-        RADAR_PLAYLISTS,
         DAILY_RECOMMEND,
-        PRIVATE_FM
+        PRIVATE_FM,
+        PERSONAL_RADAR,
+        RADAR_PLAYLISTS
     )
+}
+
+/** 播客（大模块 podcast）内部小模块稳定标识。 */
+object HomePodcastSubSectionIds {
+    const val RECOMMENDED = "podcast_recommended"
+    const val HOT = "podcast_hot"
+
+    val DEFAULT_ORDER: List<String> = listOf(RECOMMENDED, HOT)
 }
 
 /** 推荐歌单（大模块 recommended）内部小模块稳定标识。 */

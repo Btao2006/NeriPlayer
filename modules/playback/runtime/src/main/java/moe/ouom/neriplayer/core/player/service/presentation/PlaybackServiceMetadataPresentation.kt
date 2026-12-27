@@ -1,5 +1,6 @@
 package moe.ouom.neriplayer.core.player.service.presentation
 
+import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.core.player.service.artwork.PlaybackArtworkSnapshot
 import moe.ouom.neriplayer.core.player.service.notification.serviceNotificationTitle
 import android.graphics.Bitmap
@@ -10,12 +11,14 @@ import moe.ouom.neriplayer.core.player.metadata.ExternalBluetoothLyricPayload
 import moe.ouom.neriplayer.core.player.metadata.ExternalBluetoothMetadataText
 import moe.ouom.neriplayer.core.player.metadata.resolveExternalBluetoothMetadataText
 import moe.ouom.neriplayer.core.player.metadata.shouldUseExternalBluetoothLyrics
+import moe.ouom.neriplayer.core.player.mods.NowPlayingText
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.local.media.displayArtist
 import moe.ouom.neriplayer.data.identity.playbackVisualKey
 import moe.ouom.neriplayer.data.identity.stableKey
 import moe.ouom.neriplayer.core.player.audio.isBluetoothOutputType
 import moe.ouom.neriplayer.data.model.settings.lyrics.BluetoothMetadataMode
+import moe.ouom.neriplayer.core.player.service.car.UCAR_METADATA_COLLECT_STATE
 import moe.ouom.neriplayer.core.player.service.car.library.CarMediaIds
 import java.util.IdentityHashMap
 
@@ -35,15 +38,15 @@ internal fun serviceMetadataText(
     normalAlbum: String? = null,
     colorOsLyricsEnabled: Boolean = false,
     bluetoothTranslationEnabled: Boolean = false,
+    bluetoothOutputConnected: Boolean = false,
 ): ExternalBluetoothMetadataText {
     val bluetoothRoute = audioDeviceType?.let(::isBluetoothOutputType) == true
     val normalTitle = serviceNotificationTitle(song)
     val normalArtist = serviceMetadataArtist(song)
     val album = normalAlbum ?: serviceMetadataAlbum(song)
     val effectiveMode = if (bluetoothRoute) mode else BluetoothMetadataMode.Lyrics
-    // AVRCP 面向车机的 TITLE/ARTIST 要按开关过滤翻译, 但灵动岛读的 DISPLAY_* 字段
-    // 不能跟着一起丢, 否则关掉车机翻译会连带关掉灵动岛的翻译。
-    val avrcpPayload = avrcpMetadataPayload(payload, bluetoothRoute, bluetoothTranslationEnabled)
+    // 音乐改走有线或扬声器时，已连接的车机仍可能读取强制发送的歌词
+    val avrcpPayload = avrcpMetadataPayload(payload, bluetoothRoute || bluetoothOutputConnected, bluetoothTranslationEnabled)
     val avrcpText = resolveExternalBluetoothMetadataText(
         normalTitle = normalTitle,
         normalArtist = normalArtist,
@@ -69,15 +72,24 @@ internal fun serviceMetadataText(
 }
 
 /**
- * 面向车机的 AVRCP payload: 蓝牙输出且翻译开关关闭时不带译文。
- * 非蓝牙输出(手机扬声器、灵动岛等)不受这个开关影响。
+ * 换上模组写的两行字，[songKey] 对不上的是上一首歌的，不用
+ *
+ * 系统按标题和歌手对上 ColorOS 的锁屏歌词，那时只改给人看的两行
  */
+internal fun ExternalBluetoothMetadataText.rewrittenByMods(
+    text: NowPlayingText?, songKey: String?, colorOsLyricsEnabled: Boolean
+): ExternalBluetoothMetadataText {
+    if (text == null || text.songKey != songKey) return this
+    val shown = copy(displayTitle = text.title ?: displayTitle, displaySubtitle = text.subtitle ?: displaySubtitle)
+    return if (colorOsLyricsEnabled) shown else shown.copy(title = text.title ?: title, artist = text.subtitle ?: artist)
+}
+
 private fun avrcpMetadataPayload(
     payload: ExternalBluetoothLyricPayload,
-    bluetoothRoute: Boolean,
+    bluetoothReceiver: Boolean,
     bluetoothTranslationEnabled: Boolean,
 ): ExternalBluetoothLyricPayload {
-    if (!bluetoothRoute || bluetoothTranslationEnabled) return payload
+    if (!bluetoothReceiver || bluetoothTranslationEnabled) return payload
     return payload.copy(translation = null)
 }
 
@@ -132,6 +144,7 @@ internal fun serviceMetadataSnapshot(
     artworkUri: String? = null,
     mediaId: String? = null,
     colorOsLyricInfo: String? = null,
+    ucarCollectState: String? = null,
 ): PlaybackMetadataSnapshot = PlaybackMetadataSnapshot(
     songKey = song?.playbackVisualKey(),
     title = text.title,
@@ -148,6 +161,7 @@ internal fun serviceMetadataSnapshot(
     numTracks = queueSize.toLong(),
     artworkUri = artworkUri,
     colorOsLyricInfo = colorOsLyricInfo,
+    ucarCollectState = ucarCollectState,
 )
 
 internal fun serviceMediaMetadata(
@@ -172,6 +186,7 @@ internal fun serviceMediaMetadata(
     addOptionalAlbum(builder, snapshot.album)
     addOptionalDescription(builder, snapshot.displayDescription)
     addArtworkUri(builder, snapshot.artworkUri)
+    addUcarCollectState(builder, snapshot.ucarCollectState)
     val baseline = builder.build()
     val lyricInfo = snapshot.colorOsLyricInfo ?: return baseline
     val candidate = builder.putString("lyricInfo", lyricInfo)
@@ -184,7 +199,10 @@ private fun fitColorOsMetadataArtwork(candidate: MediaMetadata, baseline: MediaM
     val withoutBitmaps = MediaMetadata.Builder(candidate).apply {
         COLOR_OS_METADATA_BITMAP_KEYS.forEach { putBitmap(it, null) }
     }.build()
-    if (!fitsColorOsMetadataBudget(withoutBitmaps)) return baseline
+    if (!fitsColorOsMetadataBudget(withoutBitmaps)) {
+        NPLogger.d("NERI-APS", "ColorOS lyric payload exceeds the metadata budget, publish without lyrics")
+        return baseline
+    }
     for (maxDimensionPx in COLOR_OS_METADATA_ARTWORK_DIMENSIONS) {
         scaledColorOsMetadata(candidate, maxDimensionPx)?.let { return it }
     }
@@ -201,7 +219,8 @@ private fun scaledColorOsMetadata(candidate: MediaMetadata, maxDimensionPx: Int)
             builder.putBitmap(key, scaledBitmaps.getOrPut(bitmap) { bitmap.scaledForMetadata(maxDimensionPx) })
         }
         builder.build().takeIf(::fitsColorOsMetadataBudget).also { accepted = it != null }
-    } catch (_: RuntimeException) {
+    } catch (error: RuntimeException) {
+        NPLogger.fallback("NERI-APS", "scale ColorOS metadata artwork failed: maxDimensionPx=$maxDimensionPx", error)
         null
     } finally {
         // 成功发布的缩略图由元数据持有，失败候选只回收本次创建的副本，保留封面 owner 的原图
@@ -225,7 +244,8 @@ private fun fitsColorOsMetadataBudget(metadata: MediaMetadata): Boolean {
     return try {
         metadata.writeToParcel(parcel, 0)
         parcel.dataSize() <= COLOR_OS_METADATA_MAX_BYTES
-    } catch (_: RuntimeException) {
+    } catch (error: RuntimeException) {
+        NPLogger.fallback("NERI-APS", "measure ColorOS metadata failed, treat as oversized", error)
         false
     } finally {
         parcel.recycle()
@@ -238,6 +258,11 @@ private fun addOptionalAlbum(builder: MediaMetadata.Builder, album: String?) {
 
 private fun addOptionalDescription(builder: MediaMetadata.Builder, description: String?) {
     if (description != null) builder.putString(MediaMetadata.METADATA_KEY_DISPLAY_DESCRIPTION, description)
+}
+
+/** UCar 车联宿主按这个键是否存在决定要不要显示收藏按钮，不能收藏时不写入 */
+private fun addUcarCollectState(builder: MediaMetadata.Builder, collectState: String?) {
+    if (collectState != null) builder.putString(UCAR_METADATA_COLLECT_STATE, collectState)
 }
 
 private fun addArtworkUri(builder: MediaMetadata.Builder, artworkUri: String?) {

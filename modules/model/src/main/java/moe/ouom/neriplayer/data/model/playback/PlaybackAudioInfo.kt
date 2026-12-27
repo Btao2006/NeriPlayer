@@ -1,18 +1,24 @@
 package moe.ouom.neriplayer.data.model.playback
 
 import java.util.Locale
+import moe.ouom.neriplayer.data.model.extension.PlaybackLimit
 
 enum class PlaybackAudioSource {
     LOCAL,
     NETEASE,
     BILIBILI,
     YOUTUBE_MUSIC,
-    SUBSONIC
+    SUBSONIC,
+    MOD;
+
+    /** 音质由文件或来源自己决定，应用里的音质偏好对它不起作用 */
+    val hasFixedQuality: Boolean get() = this == LOCAL || this == SUBSONIC
 }
 
 data class PlaybackQualityOption(
     val key: String,
-    val label: String
+    val label: String,
+    val detail: String? = null
 )
 
 data class PlaybackAudioInfo(
@@ -26,7 +32,11 @@ data class PlaybackAudioInfo(
     val bitrateKbps: Int? = null,
     val sampleRateHz: Int? = null,
     val bitDepth: Int? = null,
-    val channelCount: Int? = null
+    val channelCount: Int? = null,
+    /** 模组音源的名字；内置平台不需要 */
+    val sourceName: String? = null,
+    /** 放的只是一段试听时才有 */
+    val limit: PlaybackLimit? = null
 ) {
     val specParts: List<String>
         get() = buildPlaybackSpecParts(
@@ -82,10 +92,17 @@ fun deriveCodecLabel(mimeType: String?): String? {
         "audio/e-ac-3" -> "E-AC-3"
         "audio/mp4",
         "audio/m4a",
+        "audio/mp4a-latm",
         "audio/aac" -> "AAC"
+        "audio/wav",
+        "audio/x-wav",
+        "audio/vnd.wave" -> "WAV"
         "audio/mpeg",
         "audio/mp3" -> "MP3"
         "audio/webm" -> "OPUS"
+        "audio/ape",
+        "audio/x-ape",
+        "audio/x-monkeys-audio" -> "APE"
         "application/vnd.apple.mpegurl",
         "application/x-mpegurl",
         "audio/mpegurl" -> "HLS"
@@ -117,6 +134,6 @@ fun PreferredQualityKeys.forSource(source: PlaybackAudioSource): String? {
         PlaybackAudioSource.NETEASE -> netease
         PlaybackAudioSource.YOUTUBE_MUSIC -> youtube
         PlaybackAudioSource.BILIBILI -> bili
-        PlaybackAudioSource.LOCAL, PlaybackAudioSource.SUBSONIC -> null
+        PlaybackAudioSource.LOCAL, PlaybackAudioSource.SUBSONIC, PlaybackAudioSource.MOD -> null
     }
 }

@@ -12,7 +12,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -24,32 +23,31 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.net.Proxy
 import kotlinx.coroutines.launch
 import moe.ouom.neriplayer.common.R as CommonR
-import moe.ouom.neriplayer.data.settings.generated.AutoSettingsKeys
-import moe.ouom.neriplayer.data.settings.generated.AutoSettingsMetadata
 import moe.ouom.neriplayer.data.settings.AutoSettingsSchema
 import moe.ouom.neriplayer.data.settings.SettingsRepository
+import moe.ouom.neriplayer.data.settings.generated.AutoSettingsKeys
+import moe.ouom.neriplayer.data.settings.generated.AutoSettingsMetadata
 import moe.ouom.neriplayer.network.proxy.DnsProvider
 import moe.ouom.neriplayer.network.proxy.NetworkProxyEndpoint
 import moe.ouom.neriplayer.network.proxy.parseDohEndpoint
 import moe.ouom.neriplayer.ui.component.common.NeriChoiceChip
 import moe.ouom.neriplayer.ui.component.overlay.ScrollableDialogColumn
 import moe.ouom.neriplayer.ui.screen.tab.settings.component.AutoSettingSpecListItem
+import moe.ouom.neriplayer.ui.screen.tab.settings.component.SettingChevron
 import moe.ouom.neriplayer.ui.screen.tab.settings.miuix.MiuixSettingsDialog
 import moe.ouom.neriplayer.ui.screen.tab.settings.miuix.MiuixSettingsSwitch
 import moe.ouom.neriplayer.ui.screen.tab.settings.miuix.MiuixSettingsTextButton
 import moe.ouom.neriplayer.ui.screen.tab.settings.miuix.MiuixSettingsTextField
 import moe.ouom.neriplayer.ui.settings.AutoSettingsListItem
+import moe.ouom.neriplayer.ui.util.rememberStorageSafeScope
 
 @Composable
 internal fun NetworkSettingsSection(
     repository: SettingsRepository,
     bypassSystemProxy: Boolean,
-    onBypassSystemProxyChange: (Boolean) -> Unit,
-    highlightTargetId: String?,
-    highlightPulse: Int,
-    onHighlightFinished: () -> Unit
+    onBypassSystemProxyChange: (Boolean) -> Unit
 ) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberStorageSafeScope()
     val schema = AutoSettingsSchema.network
     val proxy by remember(repository) { repository.settingFlow(schema.proxyEndpoint) }
         .collectAsStateWithLifecycle(initialValue = null)
@@ -63,9 +61,7 @@ internal fun NetworkSettingsSection(
         setting = schema.proxyEndpoint,
         enabled = proxy != null,
         supportingContent = { Text(endpoint?.uri ?: stringResource(CommonR.string.network_proxy_disabled)) },
-        highlightTargetId = highlightTargetId,
-        highlightPulse = highlightPulse,
-        onHighlightFinished = onHighlightFinished,
+        trailingContent = { SettingChevron() },
         onClick = { showProxy = true }
     )
     AutoSettingsListItem(
@@ -81,9 +77,6 @@ internal fun NetworkSettingsSection(
                 enabled = endpoint == null
             )
         },
-        highlightTargetId = highlightTargetId,
-        highlightPulse = highlightPulse,
-        onHighlightFinished = onHighlightFinished,
         onClick = { onBypassSystemProxyChange(!bypassSystemProxy) }
     )
     AutoSettingSpecListItem(
@@ -94,9 +87,7 @@ internal fun NetworkSettingsSection(
                 ?: parseDohEndpoint(doh.orEmpty())?.host
                 ?: stringResource(CommonR.string.network_system_dns))
         },
-        highlightTargetId = highlightTargetId,
-        highlightPulse = highlightPulse,
-        onHighlightFinished = onHighlightFinished,
+        trailingContent = { SettingChevron() },
         onClick = { showDoh = true }
     )
 

@@ -16,15 +16,16 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.ouom.neriplayer.common.logging.NPLogger
+import moe.ouom.neriplayer.core.player.audio.output.SystemAudioOffload
 import moe.ouom.neriplayer.core.player.engine.datasource.ConditionalHttpDataSourceFactory
 import moe.ouom.neriplayer.core.player.lifecycle.PlaybackMediaCacheOwner
+import moe.ouom.neriplayer.core.player.lifecycle.fitsWithoutEviction
 import moe.ouom.neriplayer.core.player.lifecycle.initializationIgnoreReason
 import moe.ouom.neriplayer.core.player.lifecycle.migrateRetainedMediaCacheResources
 import moe.ouom.neriplayer.core.player.lifecycle.prepareStoredMediaCacheIdentities
 import moe.ouom.neriplayer.core.player.lifecycle.storedAudioDirectories
 import moe.ouom.neriplayer.core.player.lifecycle.withStoredAudioCaches
 import moe.ouom.neriplayer.data.local.storage.source.PlaybackMediaCacheStorage
-import moe.ouom.neriplayer.data.settings.storage.CacheSizePolicy
 
 /**
  * 播放引擎句柄：Application、ExoPlayer、媒体缓存与 HTTP 数据源工厂
@@ -81,10 +82,18 @@ internal class PlayerEngineHandles(
     var currentCacheSize: Long = 1024L * 1024 * 1024
         private set
 
+    val systemAudioOffload = SystemAudioOffload(requiresPcm = { lastRequiresPcmAudioProcessing != false })
+    @Volatile
     var lastRequiresPcmAudioProcessing: Boolean? = null
         private set
+    // 当前播放器上次下发的焦点处理方式，换播放器后失效
+    private var appliedAudioFocusHandling: Boolean? = null
     // 启动卡死证明本机 offload sink 不可靠后, 进程内不再恢复 offload
     var audioOffloadStallFallbackActive = false
+        private set
+    // 系统解码器跟不上播放后，进程内一直用内置 FFmpeg
+    @Volatile
+    var decoderStarvationFallbackActive = false
         private set
 
     /**
@@ -145,6 +154,7 @@ internal class PlayerEngineHandles(
 
     fun attachPlayer(player: ExoPlayer) {
         attachedPlayer = player
+        appliedAudioFocusHandling = null
     }
 
     fun releasePlayerAfterFailedInitialization() {
@@ -194,8 +204,19 @@ internal class PlayerEngineHandles(
         lastRequiresPcmAudioProcessing = null
     }
 
+    /** 返回 true 表示当前播放器的焦点处理方式有变化，调用方需要重新下发音频属性 */
+    fun recordAudioFocusHandling(handleFocus: Boolean): Boolean {
+        if (appliedAudioFocusHandling == handleFocus) return false
+        appliedAudioFocusHandling = handleFocus
+        return true
+    }
+
     fun activateAudioOffloadStallFallback() {
         audioOffloadStallFallbackActive = true
+    }
+
+    fun activateDecoderStarvationFallback() {
+        decoderStarvationFallbackActive = true
     }
 
     /**
@@ -261,12 +282,11 @@ internal class PlayerEngineHandles(
             withStoredAudioCaches(application, primary, activeDirectory) { legacy ->
                 if (legacy !== primary) {
                     val result = migrateRetainedMediaCacheResources(primary, legacy, canImportResource = { length ->
-                        val limit = owner.maxCacheSize
-                        limit == CacheSizePolicy.UNLIMITED_CACHE_SIZE_BYTES || (limit > 0L && length <= limit)
+                        fitsWithoutEviction(owner.maxCacheSize, primary.cacheSpace, length)
                     }) {
                         isActive && owner.canWriteCache && playbackMediaCacheOwner === owner && cache === primary
                     }
-                    NPLogger.d("NERI-PlayerCache", "retained audio import: resources=${result.copiedResources}, bytes=${result.copiedBytes}, deferred=${result.skippedResources + result.failedResources}")
+                    NPLogger.d("NERI-PlayerCache", "retained audio import: resources=${result.copiedResources}, bytes=${result.copiedBytes}, skipped=${result.skippedResources}, failed=${result.failedResources}")
                 }
             }
         }
@@ -319,6 +339,7 @@ internal class PlayerEngineHandles(
         audioOffloadStallFallbackActive: Boolean = this.audioOffloadStallFallbackActive
     ) {
         attachedApplication = application
+        if (attachedPlayer !== player) appliedAudioFocusHandling = null
         attachedPlayer = player
         this.cache = cache
         this.playbackMediaCacheOwner = playbackMediaCacheOwner

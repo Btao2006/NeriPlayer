@@ -1,6 +1,7 @@
 package moe.ouom.neriplayer.platform.netease.api.client
 
 import java.io.IOException
+import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.platform.netease.api.crypto.NeteaseAbroadCipher
 import org.json.JSONException
 import org.json.JSONObject
@@ -25,12 +26,8 @@ class NeteaseThrottledException(
     serverMessage: String?
 ) : NeteaseApiException(code, serverMessage)
 
-// 官方客户端 u42.a.B1() 按风控处理的业务码
-private val NETEASE_RISK_CONTROL_CODES = setOf(-462, -461, -460, -449, -448, -447, -446, -445, -444)
 private val NETEASE_THROTTLED_CODES = setOf(405, 406, 408, 415, 416)
 private const val NETEASE_SUCCESS_CODE = 200
-
-fun isNeteaseRiskControlCode(code: Int): Boolean = code in NETEASE_RISK_CONTROL_CODES
 
 /** 缺少 code 字段时沿用旧逻辑按成功处理，由调用方按结果结构判断 */
 fun neteaseApiFailureOrNull(root: JSONObject): NeteaseApiException? {
@@ -48,6 +45,31 @@ fun neteaseApiFailureOrNull(root: JSONObject): NeteaseApiException? {
     }
 }
 
+private const val MAX_NETEASE_ERROR_RESPONSE_CHARS = 4096
+
+/**
+ * HTTP 200 但业务码失败时留一行，原样返回响应
+ *
+ * 错误响应都很短，只解析短响应，避免给每个大歌单多做一次 JSON 解析
+ */
+internal fun logNeteaseRejection(path: String, response: String): String {
+    if (response.length > MAX_NETEASE_ERROR_RESPONSE_CHARS) return response
+    val failure = try {
+        neteaseApiFailureOrNull(JSONObject(response))
+    } catch (_: JSONException) {
+        null
+    }
+    if (failure != null) {
+        NPLogger.w(
+            "NERI-NeteaseClient",
+            "business code rejected: path=$path, code=${failure.code}, " +
+                "riskControl=${failure is NeteaseRiskControlException}, throttled=${failure is NeteaseThrottledException}, " +
+                "message=${failure.serverMessage?.take(160)}"
+        )
+    }
+    return response
+}
+
 /**
  * 海外出口拿到的搜索结果是加密字符串，解开后替换回 result，其他响应原样返回
  */
@@ -62,6 +84,7 @@ fun decodeNeteaseAbroadSearchResponse(raw: String): String {
     if (neteaseApiFailureOrNull(root) != null) return raw
     val encrypted = root.opt("result") as? String ?: return raw
     if (!root.optBoolean("abroad", false) && !encrypted.looksLikeHexPayload()) return raw
+    NPLogger.d("NERI-NeteaseClient", "abroad search result is encrypted, decrypting: chars=${encrypted.length}")
     val decrypted = NeteaseAbroadCipher.decryptSearchResult(encrypted)
     val result = try {
         JSONObject(decrypted)

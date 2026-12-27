@@ -82,6 +82,29 @@ class PlaybackAudioOffloadPolicyTest {
     }
 
     @Test
+    fun `compatible playback keeps local audio on pcm`() {
+        assertEquals(
+            setOf(PcmAudioRequirement.COMPATIBLE_PLAYBACK),
+            resolvePcmRequirements(compatiblePlaybackEnabled = true)
+        )
+    }
+
+    @Test
+    fun `karaoke keeps local audio on pcm`() {
+        assertEquals(setOf(PcmAudioRequirement.KARAOKE), resolvePcmRequirements(karaokeActive = true))
+    }
+
+    @Test
+    fun `an audio chain keeps local audio on pcm`() {
+        assertEquals(setOf(PcmAudioRequirement.AUDIO_CHAIN), resolvePcmRequirements(audioChainActive = true))
+    }
+
+    @Test
+    fun `listening to the live sound keeps it on pcm`() {
+        assertEquals(setOf(PcmAudioRequirement.LIVE_SOUND), resolvePcmRequirements(liveSoundActive = true))
+    }
+
+    @Test
     fun `default playback does not require pcm processing`() {
         assertTrue(resolvePcmRequirements().isEmpty())
     }
@@ -187,8 +210,16 @@ class PlaybackAudioOffloadPolicyTest {
         audioSource: PlaybackAudioSource? = null,
         listenTogetherPlaybackRate: Float = 1f,
         offloadStallFallbackActive: Boolean = false,
+        karaokeActive: Boolean = false,
+        audioChainActive: Boolean = false,
+        liveSoundActive: Boolean = false,
+        compatiblePlaybackEnabled: Boolean = false,
     ): Set<PcmAudioRequirement> {
         return pcmAudioRequirements(
+            liveSoundActive = liveSoundActive,
+            compatiblePlaybackEnabled = compatiblePlaybackEnabled,
+            karaokeActive = karaokeActive,
+            audioChainActive = audioChainActive,
             offloadStallFallbackActive = offloadStallFallbackActive,
             usbExclusivePlaybackEnabled = usbExclusivePlaybackEnabled,
             playbackSpeed = playbackSpeed,

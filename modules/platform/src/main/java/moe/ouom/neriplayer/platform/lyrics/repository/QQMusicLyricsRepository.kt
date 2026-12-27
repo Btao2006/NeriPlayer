@@ -38,8 +38,6 @@ class QQMusicLyricsRepository(
 
     override suspend fun getNativeSongInfo(id: String): SongDetails = api.getNativeSongInfo(id)
 
-    suspend fun getSongMetadataOnly(id: String): SongDetails = api.getSongMetadata(id).details
-
     private suspend fun fetchAmllWordLyricIfEnabled(metadata: QQMusicSongMetadata): String? {
         return try {
             if (amllLyricsEnabledProvider()) {
@@ -56,7 +54,7 @@ class QQMusicLyricsRepository(
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            NPLogger.d(TAG, "AMLL QQ lyric lookup failed: ${error.message}")
+            NPLogger.fallback(TAG, "AMLL QQ lyric lookup failed: song=${metadata.details.id}", error)
             null
         }
     }

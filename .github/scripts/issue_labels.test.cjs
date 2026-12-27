@@ -159,6 +159,15 @@ test('三个表单的分类字段与脚本协议一致，所有自动标签存�
   for (const rule of KEYWORD_RULES) assert.ok(names.has(rule.label), rule.label);
 });
 
+test('iOS 表单只留用得上的模块，选项仍与脚本协议一致', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'ISSUE_TEMPLATE', 'ios-bug-report.yml'), 'utf8');
+  const area = dropdownFields(source).filter(item => item.title === areaHeading);
+  assert.equal(area.length, 1);
+  for (const choice of area[0].choices) assert.ok(Object.hasOwn(FORM_FIELDS.area.options, choice), choice);
+  const body = `### 问题描述 / Problem description\n\n锁屏后没有声音\n\n### ${areaHeading}\n\n播放与音频 / Playback and audio`;
+  assert.deepEqual(collectIssueLabels({ body, labels: ['bug', 'ios', 'status: needs-triage'] }), ['area: playback']);
+});
+
 test('同一车载蓝牙报告在播放分类上补充两个设备子类', () => {
   const body = bugBody('播放与音频 / Playback and audio').replace('无法完成操作', 'Android Auto 车机蓝牙断开后无法恢复');
   assert.deepEqual(collectIssueLabels({ title: '[BUG] 车载连接问题', body, labels: [] }),
@@ -315,4 +324,9 @@ test('标签配置的额外属性不能改变同步目标仓库', async () => {
     core: { info() {} },
   }, [{ name: 'P1', color: 'b60205', description: 'high', owner: 'other', repo: 'other' }]);
   assert.deepEqual(writes, [{ owner: 'o', repo: 'r', name: 'P1', color: 'b60205', description: 'high' }]);
+});
+
+test('机器人开的 Issue 不参与分诊', async () => {
+  const issue = { number: 12, title: 'Dependency Dashboard', user: { login: 'renovate[bot]', type: 'Bot' } };
+  assert.deepEqual(await applyIssueLabels({ context: { payload: { action: 'opened', issue } }, github: {}, core: {} }), []);
 });

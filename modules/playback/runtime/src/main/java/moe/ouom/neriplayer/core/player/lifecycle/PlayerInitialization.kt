@@ -171,6 +171,8 @@ internal class PlayerInitialization(
         rollbackInitializationStep("unregistered audio device callback", "unregister audio callback") {
             runtimeSession.audioDeviceRouteOwner.release()
             runtimeSession.stopAudioOutputRouteMonitor()
+            runtimeSession.stopSystemMixedPlaybackGuard()
+            runtimeSession.stopStorageMonitor()
         }
         rollbackInitializationStep("closed conditional http factory", "close conditional factory") {
             engine.closeConditionalHttpFactory()
@@ -224,6 +226,6 @@ private fun rollbackInitializationStep(
         release()
         NPLogger.d("NERI-PlayerManager", "initialize(): rollback $successMessage")
     }.onFailure { error ->
-        NPLogger.w("NERI-PlayerManager", "initialize(): rollback $failureMessage failed: ${error.message}")
+        NPLogger.w("NERI-PlayerManager", "initialize(): rollback $failureMessage failed", error)
     }
 }

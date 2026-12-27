@@ -29,7 +29,7 @@ fun refresh() {
 - 票据按对象身份区分，不复用数字，不序列化到磁盘或网络。
 - 票据读取跨线程可见，但 `isCurrent` 检查与状态写入不是原子操作，状态提交须遵守主线程约束或加锁。
 - 它只做代次判断，不取消协程、不去重、不提交状态。
-- 按歌曲分组和手动优先级用 `SongMetadataRequestCoordinator`，搜索去重用 `ManualSearchRequestCoordinator`。
+- 搜索去重用 `ManualSearchRequestCoordinator`。
 
 调用示例见 [`CommentViewModel`](../app/src/main/java/moe/ouom/neriplayer/ui/viewmodel/CommentViewModel.kt) 和 [`NowPlayingViewModel`](../app/src/main/java/moe/ouom/neriplayer/ui/viewmodel/NowPlayingViewModel.kt)。
 
@@ -127,10 +127,11 @@ return runCatchingNonCancellation {
 2. 通过 `pcmAudioRequirements` 统一返回原因。
 3. 为该原因补测试。
 
-现有原因包括 `AUDIO_EFFECTS` 和 `OFFLOAD_STALL_FALLBACK`：
+现有原因包括 `AUDIO_EFFECTS`、`OFFLOAD_STALL_FALLBACK` 和 `COMPATIBLE_PLAYBACK`：
 
 - `AUDIO_EFFECTS`：由调用方传入的 `audioEffectsActive` 表示音效是否真正生效。
 - `OFFLOAD_STALL_FALLBACK`：本次播放会话发生卸载无声恢复后保持 PCM，不能只按用户设置重算来清除。
+- `COMPATIBLE_PLAYBACK`：用户打开兼容播放模式后一直保持 PCM；AAC、MP3、Opus 和 Vorbis 同时改由内置 FFmpeg 解码。
 
 ## JSON 对象数组映射 / JSON object array mapping
 

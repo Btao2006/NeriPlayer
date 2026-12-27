@@ -12,7 +12,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
@@ -20,6 +19,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import moe.ouom.neriplayer.common.logging.logFailure
 import moe.ouom.neriplayer.core.download.observability.DownloadOperationTrace
 import moe.ouom.neriplayer.core.download.observability.DownloadOperationTracePhase
 import moe.ouom.neriplayer.core.download.observability.DownloadOperationTraceToken
@@ -45,9 +45,8 @@ internal class AssetEnrichmentCoordinator(
     private val jobsByOperationId = ConcurrentHashMap<String, Entry>()
     private val jobRegistrationLock = Any()
     private var overflowOperationId: String? = null
-    private val _hasActiveJobs = MutableStateFlow(false)
-
-    val hasActiveJobs: StateFlow<Boolean> = _hasActiveJobs.asStateFlow()
+    val hasActiveJobs: StateFlow<Boolean>
+        field = MutableStateFlow(false)
 
     fun enqueue(
         operationId: String,
@@ -130,6 +129,7 @@ internal class AssetEnrichmentCoordinator(
                 if (!completionDelivered.compareAndSet(false, true)) return
                 try {
                     runCatching { onCompletion(error ?: terminalError.get()) }
+                        .logFailure("AssetEnrichment") { "资产增强完成回调失败: operationId=$normalizedId" }
                     runCatching {
                         DownloadOperationTrace.mark(
                             operationTraceToken,
@@ -165,6 +165,7 @@ internal class AssetEnrichmentCoordinator(
                     }
                 } catch (error: TimeoutCancellationException) {
                     runCatching { onTimeout(error) }
+                        .logFailure("AssetEnrichment") { "资产增强超时收尾失败: operationId=$normalizedId" }
                         .onFailure { callbackError ->
                             terminalError.compareAndSet(null, callbackError)
                         }
@@ -348,7 +349,7 @@ internal class AssetEnrichmentCoordinator(
     }
 
     private fun refreshActiveStateLocked() {
-        _hasActiveJobs.value = jobsByOperationId.isNotEmpty()
+        hasActiveJobs.value = jobsByOperationId.isNotEmpty()
     }
 
     private fun activeOverflowOperationIdLocked(): String? {

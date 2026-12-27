@@ -263,16 +263,16 @@ class LocalPlaylistReorderBlurSamplingTest {
                         AppNavigationScaffold(
                             bottomBar = AppBottomBarPresentation(
                                 items = listOf(Destinations.Home to Icons.Outlined.Home, Destinations.Library to Icons.Outlined.LibraryMusic),
-                                currentDestination = null,
-                                showNowPlaying = false,
+                                currentDestination = { null },
+                                showNowPlaying = { false },
                                 offlineMode = true,
                                 alwaysUseNewTabStyle = false,
                                 backgroundImageUri = null
                             ),
-                            miniPlayer = AppMiniPlayerPresentation(
+                            miniPlayer = { AppMiniPlayerPresentation(
                                 song = songs.first().takeIf { withMiniPlayer },
                                 coverUrl = null, visualCoverUrl = null, songVisualKey = null, visualCoverSongKey = null, enableBlur = true
-                            ),
+                            ) },
                             baseBlurRequested = true,
                             snackbarHostState = remember { SnackbarHostState() },
                             onMainTabSelected = { navigationActions++ },

@@ -7,6 +7,20 @@ import org.junit.Test
 class UnavailableSettingKeysTest {
 
     @Test
+    fun `only supported displays offer the tablet navigation switch`() {
+        val key = "hide_tablet_navigation_bar"
+        assertTrue(key in unavailableSettingKeysForDevice(tabletNavigationBarHidingSupported = false))
+        assertTrue(key !in unavailableSettingKeysForDevice(tabletNavigationBarHidingSupported = true))
+    }
+
+    @Test
+    fun `script conversion is only offered when the system has a Chinese language`() {
+        val key = "lyric_chinese_conversion_enabled"
+        assertTrue(key in unavailableSettingKeysForDevice(tabletNavigationBarHidingSupported = true, readsChinese = false))
+        assertTrue(key !in unavailableSettingKeysForDevice(tabletNavigationBarHidingSupported = true, readsChinese = true))
+    }
+
+    @Test
     fun `status bar lyrics stays available on devices that support it`() {
         assertTrue(
             resolveUnavailableSettingKeys(statusBarLyricsSupported = true).isEmpty()

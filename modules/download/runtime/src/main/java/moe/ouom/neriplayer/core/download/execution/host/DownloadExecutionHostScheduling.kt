@@ -10,6 +10,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import moe.ouom.neriplayer.common.logging.NPLogger
+import moe.ouom.neriplayer.common.logging.logFallback
 import moe.ouom.neriplayer.core.download.execution.clear.PersistentDownloadClearFenceStore
 import moe.ouom.neriplayer.core.download.execution.persistence.DownloadExecutionOperationStore
 import moe.ouom.neriplayer.core.download.execution.scheduling.queue.DeferredDownloadScheduleQueue
@@ -24,6 +26,8 @@ import moe.ouom.neriplayer.data.model.download.DownloadExecutionRequest
 import moe.ouom.neriplayer.data.model.download.DownloadExecutionResult
 import moe.ouom.neriplayer.data.model.download.DownloadExecutionSchedule
 import moe.ouom.neriplayer.data.model.stableKey
+
+private const val TAG = "DownloadExecutionHost"
 
 internal class DownloadExecutionHostScheduling(
     private val operationStore: DownloadExecutionOperationStore,
@@ -205,6 +209,7 @@ internal class DownloadExecutionHostScheduling(
                                     deferredRequests.remove(request)
                                 }
                                 deferredRetryCount = 0
+                                NPLogger.d(TAG, "暂缓的下载不再调度: operationId=${request.operationId}, reason=${result.reason}")
                             }
                         }
                     }
@@ -383,6 +388,7 @@ internal class DownloadExecutionHostScheduling(
                     ticket = attempt.ticket
                 )
             }
+            NPLogger.fallback(TAG, "调度下载宿主异常，转入暂缓队列: operationId=${request.operationId}", error)
             enqueueDeferredSchedule(
                 context = context,
                 request = request,
@@ -619,6 +625,7 @@ internal class DownloadExecutionHostScheduling(
             }
         }
         if (scheduledBackend == null) {
+            NPLogger.d(TAG, "下载宿主暂未接受任务，转入暂缓队列: operationId=${request.operationId}, backend=$selectedBackend")
             ownership.removeScheduleOwner(request.operationId, boundTicket)
             releaseHostAdmissionIfIdle(
                 context = context,
@@ -677,6 +684,7 @@ internal class DownloadExecutionHostScheduling(
         withDeferredSchedulingLock {
             deferredRequests.remove(request)
         }
+        NPLogger.d(TAG, "下载已交给后台宿主: operationId=${request.operationId}, backend=$scheduledBackend, song=${request.song.name}")
         return DownloadExecutionSchedule.Scheduled(scheduledBackend)
     }
 
@@ -733,8 +741,9 @@ internal class DownloadExecutionHostScheduling(
         if (persistedIdentityMatches) {
             runCatching {
                 operationStore.requestCancel(context, request.operationId)
-            }
+            }.logFallback(TAG) { "被清空取代的下载写入取消标记失败: operationId=${request.operationId}" }
         }
+        NPLogger.d(TAG, "下载调度被清空操作取代: operationId=${request.operationId}, cancelRequested=$persistedIdentityMatches")
         ticket?.let { tickets.cancelBackendIfOwned(context, request.operationId, it) }
         return DownloadExecutionSchedule.Rejected(
             reason = "download schedule superseded by clear",
@@ -832,13 +841,21 @@ internal class DownloadExecutionHostScheduling(
         )
     }
 
-    /** 失效 ticket 不再进入下载入口，并释放仍属于它的内存和持久准入 */
-    internal fun rejectStaleExecution(
+    /**
+     * 失效 ticket 不再进入下载入口，并释放仍属于它的内存和持久准入
+     *
+     * @param claimed 这次执行已经接管任务并写入 RUNNING
+     */
+    internal suspend fun rejectStaleExecution(
         context: Context,
         request: DownloadExecutionRequest,
-        ticket: ScheduleTicket
+        ticket: ScheduleTicket,
+        claimed: Boolean
     ): DownloadExecutionResult {
         val operationId = request.operationId
+        if (isScheduleTicketCurrent(context, ticket)) {
+            return requeueRacedExecution(context, operationId, claimed)
+        }
         ownership.removeScheduleOwner(operationId, ticket)
         synchronized(admission.executionAdmissionLock) {
             admission.finishExecution(operationId)
@@ -847,7 +864,13 @@ internal class DownloadExecutionHostScheduling(
         val persistedIdentityMatches = tickets.isPersistedScheduleTicketCurrent(context, ticket)
         if (persistedIdentityMatches) {
             runCatching { operationStore.requestCancel(context, operationId) }
+                .logFallback(TAG) { "过期执行写入取消标记失败: operationId=$operationId" }
         }
+        NPLogger.d(
+            TAG,
+            "下载执行票据已过期，放弃本次执行: operationId=$operationId, " +
+                "attemptId=${ticket.attemptId}, cancelRequested=$persistedIdentityMatches"
+        )
         if (backendOwned) {
             tickets.scheduledBackendCancellation(context, operationId)
         }
@@ -857,5 +880,29 @@ internal class DownloadExecutionHostScheduling(
             ticket = ticket
         )
         return DownloadExecutionResult.Cancelled
+    }
+
+    /**
+     * 没有清空，票据失效只说明别处刚更新了 attempt：任务退回队列等下一轮，绝不能请求取消，
+     * 否则批次里的这首歌既不下载也不算失败
+     */
+    private suspend fun requeueRacedExecution(
+        context: Context,
+        operationId: String,
+        claimed: Boolean
+    ): DownloadExecutionResult {
+        if (claimed && operationStore.currentStateSuspending(context, operationId) == "RUNNING") {
+            operationStore.updateStateSuspending(context, operationId, "RETRYABLE", "HOST_TRANSFER_ADMISSION_DEFERRED")
+        }
+        // 接管之后由执行的收尾归还名额，接管之前没有收尾，没人要的名额在这里归还
+        if (!claimed) releaseLostExecutionAdmissionIfUnowned(context, operationId)
+        val state = operationStore.currentStateSuspending(context, operationId)
+        val stopped = state == "STOPPED" || operationStore.isStoppedSuspending(context, operationId)
+        val result = when {
+            stopped -> DownloadExecutionResult.UserStopped
+            else -> resolvePreExecutionResult(state) ?: DownloadExecutionResult.Retry
+        }
+        NPLogger.d(TAG, "下载执行期间 attempt 被更新: operationId=$operationId, state=$state, claimed=$claimed, result=$result")
+        return result
     }
 }

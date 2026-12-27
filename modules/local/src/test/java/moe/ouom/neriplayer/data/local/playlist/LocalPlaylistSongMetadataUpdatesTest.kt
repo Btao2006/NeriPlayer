@@ -3,10 +3,13 @@ package moe.ouom.neriplayer.data.local.playlist
 import com.google.gson.Gson
 import java.io.File
 import kotlinx.coroutines.test.runTest
+import moe.ouom.neriplayer.data.local.playlist.editing.SongPositions
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.model.playlist.DISPLAY_ORDER_SONG_ORDER_VERSION
 import moe.ouom.neriplayer.data.model.playlist.LocalPlaylist
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LocalPlaylistSongMetadataUpdatesTest : LocalPlaylistRepositoryTestSupport() {
@@ -18,7 +21,7 @@ class LocalPlaylistSongMetadataUpdatesTest : LocalPlaylistRepositoryTestSupport(
         val (renamed, unchanged) = playlist(repository, 1L).songs
         val gym = playlist(repository, 2L)
 
-        repository.applySongMetadataUpdatesForTest(
+        repository.applySongMetadataUpdates(
             listOf(
                 SongMetadataUpdate(renamed, renamed.copy(name = "Night drive", coverUrl = "https://img.example/night.jpg")),
                 SongMetadataUpdate(unchanged, unchanged)
@@ -41,11 +44,91 @@ class LocalPlaylistSongMetadataUpdatesTest : LocalPlaylistRepositoryTestSupport(
         val song = playlist(repository, 1L).songs.single()
         val commits = storage.commitCount
 
-        repository.applySongMetadataUpdatesForTest(emptyList())
-        repository.applySongMetadataUpdatesForTest(listOf(SongMetadataUpdate(song, song)))
+        repository.applySongMetadataUpdates(emptyList())
+        repository.applySongMetadataUpdates(listOf(SongMetadataUpdate(song, song)))
 
         assertEquals(commits, storage.commitCount)
         assertEquals(listOf(song), playlist(repository, 1L).songs)
+    }
+
+    @Test
+    fun `edits made while tags were being read survive the update`() = runTest {
+        val repository = repository(storageWith(playlist(1L, "Road trip", 11L)))
+        val beforeEdit = playlist(repository, 1L).songs.single()
+        val edited = beforeEdit.copy(
+            customName = "my title",
+            customArtist = "my artist",
+            userLyricOffsetMs = 250L,
+            lyricSyncEdited = true,
+            matchedLyric = "typed by hand"
+        )
+        repository.updateSongMetadata(beforeEdit, edited)
+
+        repository.applySongMetadataUpdates(
+            listOf(SongMetadataUpdate(beforeEdit, beforeEdit.copy(name = "new tag", matchedLyric = "embedded")))
+        )
+
+        val updated = playlist(repository, 1L).songs.single()
+        assertEquals("new tag", updated.name)
+        assertEquals("my title", updated.customName)
+        assertEquals("my artist", updated.customArtist)
+        assertEquals(250L, updated.userLyricOffsetMs)
+        assertEquals("typed by hand", updated.matchedLyric)
+    }
+
+    @Test
+    fun `lyrics restored while tags were being read stay restored`() = runTest {
+        val saved = playlist(1L, "Road trip", 11L)
+        saved.songs[0] = saved.songs[0].copy(matchedLyric = "original", lyricSyncEdited = false, lyricSyncRevision = 2L)
+        val repository = repository(storageWith(saved))
+        val beforeRestore = playlist(repository, 1L).songs.single()
+            .copy(matchedLyric = "typed by hand", lyricSyncEdited = true, lyricSyncRevision = 1L)
+
+        repository.applySongMetadataUpdates(
+            listOf(SongMetadataUpdate(beforeRestore, beforeRestore.copy(name = "new tag")))
+        )
+
+        val updated = playlist(repository, 1L).songs.single()
+        assertEquals("new tag", updated.name)
+        assertEquals("original", updated.matchedLyric)
+        assertEquals(false, updated.lyricSyncEdited)
+    }
+
+    @Test
+    fun `songs edited together are stored once in every playlist that has them`() = runTest {
+        val storage = storageWith(playlist(1L, "Road trip", 11L, 12L), playlist(2L, "Gym", 12L, 21L), playlist(3L, "Sleep", 31L))
+        val repository = repository(storage)
+        val before = repository.playlists.value.associateBy { it.id }
+        val (first, second) = playlist(repository, 1L).songs
+        val commits = storage.commitCount
+
+        val elsewhere = remoteNeteaseSong(id = 99L)
+        repository.updateSongsMetadata(
+            listOf(first to first.copy(customName = "one"), elsewhere to elsewhere.copy(customName = "none"), second to second.copy(customName = "two")),
+            triggerSync = true
+        )
+
+        assertEquals(commits + 1, storage.commitCount)
+        val reopened = repository(storage)
+        assertEquals(listOf("one", "two"), playlist(reopened, 1L).songs.map { it.customName })
+        assertEquals(listOf("two", null), playlist(reopened, 2L).songs.map { it.customName })
+        assertTrue(playlist(repository, 1L).modifiedAt > before.getValue(1L).modifiedAt)
+        assertEquals(before[3L], playlist(repository, 3L))
+
+        repository.updateSongsMetadata(listOf(elsewhere to elsewhere.copy(customName = "still none")), triggerSync = true)
+        assertEquals("nothing to store", commits + 1, storage.commitCount)
+    }
+
+    @Test
+    fun `a local file is found under its other name and a repeated song keeps its first place`() {
+        val file = File(tempFolder.root, "song-1.mp3").absolutePath
+        val songs = listOf(remoteNeteaseSong(id = 11L), localSong(1), remoteNeteaseSong(id = 11L))
+        val positions = SongPositions(songs)
+
+        assertEquals(0, positions.of(songs[2]))
+        assertEquals(1, positions.of(localSong(1).copy(id = 500L, mediaUri = "file://$file")))
+        assertNull(positions.of(remoteNeteaseSong(id = 12L)))
+        assertNull(positions.of(localSong(2)))
     }
 
     private fun storageWith(vararg playlists: LocalPlaylist) =

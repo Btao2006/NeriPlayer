@@ -41,6 +41,7 @@ import moe.ouom.neriplayer.data.local.database.dao.DownloadBatchDao
 import moe.ouom.neriplayer.data.local.database.dao.ManagedLibraryItemDao
 import moe.ouom.neriplayer.data.local.database.dao.ManagedDownloadArtifactDao
 import moe.ouom.neriplayer.data.local.database.dao.PlatformPlaylistCacheDao
+import moe.ouom.neriplayer.data.local.database.dao.TrackInsightDao
 import moe.ouom.neriplayer.data.local.database.entity.FavoritePlaylistEntity
 import moe.ouom.neriplayer.data.local.database.entity.FavoritePlaylistSongEntity
 import moe.ouom.neriplayer.data.local.database.entity.stats.TrafficStatsBucketEntity
@@ -74,6 +75,7 @@ import moe.ouom.neriplayer.data.local.database.entity.ManagedLibraryItemEntity
 import moe.ouom.neriplayer.data.local.database.entity.PlatformPlaylistCacheEntity
 import moe.ouom.neriplayer.data.local.database.entity.PlatformPlaylistCacheTrackArtistEntity
 import moe.ouom.neriplayer.data.local.database.entity.PlatformPlaylistCacheTrackEntity
+import moe.ouom.neriplayer.data.local.database.entity.TrackInsightEntity
 
 import moe.ouom.neriplayer.data.local.database.migration.library.PlayHistoryMigration
 import moe.ouom.neriplayer.data.local.database.migration.library.LyricSyncPersistenceMigration
@@ -94,8 +96,9 @@ import moe.ouom.neriplayer.data.local.database.migration.download.DownloadRomani
 import moe.ouom.neriplayer.data.local.database.migration.download.DownloadFinalizationMigration
 import moe.ouom.neriplayer.data.local.database.migration.download.DownloadBatchMigration
 import moe.ouom.neriplayer.data.local.database.migration.download.DownloadRecoveryCursorMigration
+import moe.ouom.neriplayer.data.local.database.migration.library.TrackInsightMigration
 
-private const val NERI_USER_DATA_FINAL_VERSION = 24
+private const val NERI_USER_DATA_FINAL_VERSION = 25
 
 @TypeConverters(PlaybackHourTotalsCodec::class)
 @Database(
@@ -137,6 +140,7 @@ private const val NERI_USER_DATA_FINAL_VERSION = 24
         BiliVideoSkipIntervalEntity::class,
         BiliVideoSkipDraftEntity::class,
         CoverUrlMappingEntity::class,
+        TrackInsightEntity::class,
         DownloadOperationEntity::class,
         DownloadBatchEntity::class,
         DownloadBatchMemberEntity::class,
@@ -178,6 +182,8 @@ abstract class NeriUserDataDatabase : RoomDatabase() {
 
     abstract fun coverUrlMappingDao(): CoverUrlMappingDao
 
+    abstract fun trackInsightDao(): TrackInsightDao
+
     abstract fun managedDownloadArtifactDao(): ManagedDownloadArtifactDao
 
     abstract fun platformPlaylistCacheDao(): PlatformPlaylistCacheDao
@@ -205,7 +211,7 @@ abstract class NeriUserDataDatabase : RoomDatabase() {
         fun create(context: Context): NeriUserDataDatabase {
             checkMainProcess(context)
             val appContext = context.applicationContext
-            when (val state = checkVersion(appContext)) {
+            when (val state = checkVersion(appContext).also { UserDatabaseEvents.report("User database file: $it") }) {
                 DatabaseVersionState.Missing, is DatabaseVersionState.Compatible -> Unit
                 is DatabaseVersionState.NewerThanApp -> throw DatabaseOpenException(
                     state,
@@ -221,7 +227,9 @@ abstract class NeriUserDataDatabase : RoomDatabase() {
                 appContext,
                 NeriUserDataDatabase::class.java,
                 DATABASE_NAME
-            ).addMigrations(*allMigrations()).build()
+            ).addMigrations(*allMigrations().map(Migration::reported).toTypedArray())
+                .addCallback(ReportedDatabaseOpen)
+                .build()
         }
 
         /** 新版本只在这里登记，漏登会让旧版本用户升级时无法打开数据库 */
@@ -248,7 +256,8 @@ abstract class NeriUserDataDatabase : RoomDatabase() {
             MIGRATION_20_21,
             MIGRATION_21_22,
             MIGRATION_22_23,
-            MIGRATION_23_24
+            MIGRATION_23_24,
+            MIGRATION_24_25
         )
 
         private fun checkMainProcess(context: Context) {
@@ -283,6 +292,7 @@ abstract class NeriUserDataDatabase : RoomDatabase() {
         val MIGRATION_21_22: Migration = PlaybackStatHourMigration
         val MIGRATION_22_23: Migration = PlaybackListeningIntervalMigration
         val MIGRATION_23_24: Migration = PlaybackHourTotalsMigration
+        val MIGRATION_24_25: Migration = TrackInsightMigration
 
         const val FINAL_DB_VERSION = NERI_USER_DATA_FINAL_VERSION
     }

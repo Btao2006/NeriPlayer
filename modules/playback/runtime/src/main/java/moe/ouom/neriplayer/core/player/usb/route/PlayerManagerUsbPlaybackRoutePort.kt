@@ -11,6 +11,7 @@ import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.core.player.PlayerManager
 import moe.ouom.neriplayer.core.player.debug.UsbExclusiveDebugLogger
 import moe.ouom.neriplayer.core.player.debug.UsbExclusiveDiagnostics
+import moe.ouom.neriplayer.core.player.debug.usbExclusiveNativeFailureMessageResId
 import moe.ouom.neriplayer.data.model.playback.PlaybackCommandSource
 import moe.ouom.neriplayer.core.player.policy.usb.shouldSkipUsbExclusiveRouteRebuildForManualPlayback
 import moe.ouom.neriplayer.data.model.playback.PlayerEvent
@@ -165,7 +166,7 @@ internal object PlayerManagerUsbPlaybackRoutePort : UsbPlaybackRoutePort {
         val keepIntent = PlayerManager.usbInterruptedPlaybackOwner.rememberAfterNativeFailure(reason, positionMs)
         cancelPendingNativePlayback(reason)
         stopNativePlayerAfterFailure(reason)
-        publishNativeFailure(positionMs, keepIntent)
+        publishNativeFailure(reason, positionMs, keepIntent)
     }
 
     private fun cancelPendingNativePlayback(reason: String) {
@@ -189,15 +190,14 @@ internal object PlayerManagerUsbPlaybackRoutePort : UsbPlaybackRoutePort {
         }.onFailure { NPLogger.w("NERI-UsbExclusive", "failed to stop player after native USB failure: reason=$reason", it) }
     }
 
-    private fun publishNativeFailure(positionMs: Long, keepIntent: Boolean) {
+    private fun publishNativeFailure(reason: String, positionMs: Long, keepIntent: Boolean) {
         PlayerManager.playbackStatus.publishPlaying(PlaybackStatusWriter.USB_ROUTE, false)
         PlayerManager.nowPlaying.publishPlayWhenReady(false)
         PlayerManager.playbackStatus.publishPosition(PlaybackStatusWriter.USB_ROUTE, positionMs)
         PlayerManager.progressUpdates.stopProgressUpdatesImpl()
         PlayerManager.statePersistence.scheduleStatePersist(positionMs = positionMs, shouldResumePlayback = keepIntent)
-        PlayerManager.postPlayerEvent(
-            PlayerEvent.ShowError(PlayerManager.getLocalizedString(CoreCommonR.string.settings_usb_exclusive_issue_transport))
-        )
+        val message = PlayerManager.getLocalizedString(usbExclusiveNativeFailureMessageResId(reason))
+        PlayerManager.postPlayerEvent(usbExclusiveFailureEvent(message, playbackInterrupted = keepIntent))
     }
 
     override fun manualRouteAvailable(): Boolean {
@@ -224,7 +224,9 @@ internal object PlayerManagerUsbPlaybackRoutePort : UsbPlaybackRoutePort {
         PlayerManager.nowPlaying.publishPlayWhenReady(false)
         PlayerManager.statePersistence.scheduleStatePersist(player.currentPosition.coerceAtLeast(0L), true)
         PlayerManager.postPlayerEvent(
-            PlayerEvent.ShowError(PlayerManager.getLocalizedString(CoreCommonR.string.settings_usb_exclusive_issue_device))
+            PlayerEvent.UsbExclusivePlaybackBlocked(
+                PlayerManager.getLocalizedString(CoreCommonR.string.settings_usb_exclusive_issue_device)
+            )
         )
     }
 
@@ -269,3 +271,7 @@ internal object PlayerManagerUsbPlaybackRoutePort : UsbPlaybackRoutePort {
 
     override fun application(): android.app.Application = PlayerManager.application
 }
+
+/** 没有正在播或等着播的歌时，「继续播放」无从谈起，只报错 */
+internal fun usbExclusiveFailureEvent(message: String, playbackInterrupted: Boolean): PlayerEvent =
+    if (playbackInterrupted) PlayerEvent.UsbExclusivePlaybackBlocked(message) else PlayerEvent.ShowError(message)

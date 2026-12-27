@@ -6,17 +6,38 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.model.server.ServerSongRef
 
 enum class ServerLibraryCategory {
-    ALBUMS, SONGS, ARTISTS;
+    ALBUMS, SONGS, ARTISTS, PLAYLISTS, FAVORITES, GENRES, RADIO, FAVORITE_ALBUMS, FAVORITE_ARTISTS;
+
+    /** 所在的标签页；喜欢的专辑和歌手没有单独的标签页，放在「喜欢」里切换 */
+    val tab: ServerLibraryCategory get() = if (this in favorites) FAVORITES else this
 
     fun browseKind(query: String): String = when (this) {
         ALBUMS -> if (query.isBlank()) "albums" else "search-albums"
         SONGS -> if (query.isBlank()) "songs" else "search"
         ARTISTS -> if (query.isBlank()) "artists" else "search-artists"
+        PLAYLISTS -> if (query.isBlank()) "playlists" else "search-playlists"
+        FAVORITES -> if (query.isBlank()) "favorites" else "search-favorites"
+        GENRES -> if (query.isBlank()) "genres" else "search-genres"
+        RADIO -> if (query.isBlank()) "radio" else "search-radio"
+        FAVORITE_ALBUMS -> if (query.isBlank()) "favorite-albums" else "search-favorite-albums"
+        FAVORITE_ARTISTS -> if (query.isBlank()) "favorite-artists" else "search-favorite-artists"
     }
+
+    companion object {
+        val favorites = listOf(FAVORITES, FAVORITE_ALBUMS, FAVORITE_ARTISTS)
+        val tabs = entries.filter { it.tab == it }
+    }
+}
+
+enum class ServerAlbumDiscovery(val apiType: String) {
+    NEWEST("newest"), RECENT("recent"), FREQUENT("frequent"), HIGHEST("highest"), RANDOM("random");
+
+    val cacheKind: String get() = "discover-$apiType"
 }
 
 /** Include category, page and configuration revision; album/song searches never share a page. */
@@ -25,13 +46,30 @@ data class ServerBrowseKey(
     val value: String = "", val offset: Int = 0, val size: Int = 30
 ) {
     val cacheKey: String get() = "$profileId:$revision:$kind:${ServerSongRef.encode(value)}:$offset:$size"
-    val persistent: Boolean get() = !kind.startsWith("search")
+    val persistent: Boolean get() = !kind.startsWith("search") && !kind.startsWith("discover-")
     val isCatalog: Boolean get() = kind in SERVER_CATALOG_KINDS
-    val freshnessMs: Long get() = if (isCatalog || kind == "artist") 86_400_000L else 60_000L
+    val freshnessMs: Long get() = when {
+        // 歌单、收藏和电台随时会在其他客户端改动，整份只需一次请求，不沿用曲库的一天有效期
+        kind == PLAYLIST_CATALOG_KIND || kind == RADIO_CATALOG_KIND || kind in FAVORITE_CATALOG_KINDS -> 60_000L
+        isCatalog || kind == "artist" -> 86_400_000L
+        else -> 60_000L
+    }
 }
 
-internal val SERVER_CATALOG_KINDS = setOf("catalog-albums", "catalog-songs", "catalog-artists")
+internal const val PLAYLIST_CATALOG_KIND = "catalog-playlists"
+internal const val FAVORITE_CATALOG_KIND = "catalog-favorites"
+internal const val FAVORITE_ALBUM_CATALOG_KIND = "catalog-favorite-albums"
+internal const val FAVORITE_ARTIST_CATALOG_KIND = "catalog-favorite-artists"
+internal const val GENRE_CATALOG_KIND = "catalog-genres"
+internal const val RADIO_CATALOG_KIND = "catalog-radio"
 
+private val FAVORITE_CATALOG_KINDS = setOf(FAVORITE_CATALOG_KIND, FAVORITE_ALBUM_CATALOG_KIND, FAVORITE_ARTIST_CATALOG_KIND)
+
+internal val SERVER_CATALOG_KINDS = setOf(
+    "catalog-albums", "catalog-songs", "catalog-artists", PLAYLIST_CATALOG_KIND, GENRE_CATALOG_KIND, RADIO_CATALOG_KIND
+) + FAVORITE_CATALOG_KINDS
+
+/** [albums] 在歌单和流派目录中存放对应的摘要，[songs] 在电台目录中存放电台 */
 data class ServerBrowsePage(
     val albums: List<ServerAlbum> = emptyList(),
     val songs: List<SongItem> = emptyList(),
@@ -51,6 +89,8 @@ interface ServerBrowseStore {
     suspend fun artistHeaders(profileId: String, revision: Long): Map<String, ServerArtist> = emptyMap()
 }
 
+private const val TAG = "NERI-SubsonicCache"
+
 /** Shared requests keep running while any subscriber remains. Failed refreshes never replace snapshots. */
 class SubsonicBrowseCache(
     private val store: ServerBrowseStore? = null,
@@ -64,6 +104,7 @@ class SubsonicBrowseCache(
     private val pages = LinkedHashMap<ServerBrowseKey, ServerBrowsePage>(16, .75f, true)
     private class Flight(val result: Deferred<ServerBrowsePage>, var readers: Int = 0)
     private val flights = mutableMapOf<ServerBrowseKey, Flight>()
+    private val outdated = mutableSetOf<ServerBrowseKey>()
     private class ArtistHeaders(val values: MutableMap<String, ServerArtist> = mutableMapOf(), var loaded: Boolean = false)
     private val savedArtistHeaders = mutableMapOf<Pair<String, Long>, ArtistHeaders>()
     private var generation = 0L
@@ -74,7 +115,7 @@ class SubsonicBrowseCache(
         pages[key] ?: if (key.persistent) {
             try { store?.read(key)?.also { remember(key, it) } }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { null } // Cache storage must not prevent an online fetch.
+            catch (error: Exception) { NPLogger.fallback(TAG, "读取浏览缓存失败: kind=${key.kind}", error); null } // Cache storage must not prevent an online fetch.
         } else null
     }
 
@@ -88,7 +129,10 @@ class SubsonicBrowseCache(
                 saved.values.putAll(changed)
                 saved.loaded = true
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { /* Cached artwork remains useful if header storage is unavailable. */ }
+            catch (error: Exception) {
+                /* Cached artwork remains useful if header storage is unavailable. */
+                NPLogger.fallback(TAG, "读取歌手缓存失败: profile=$profileId", error)
+            }
         }
         val result = saved.values.toMutableMap()
         pages.entries.asSequence().filter { (key, _) ->
@@ -101,20 +145,25 @@ class SubsonicBrowseCache(
 
     suspend fun fetch(key: ServerBrowseKey, force: Boolean = false,
                       loader: suspend () -> ServerBrowsePage): ServerBrowsePage {
-        if (!force) snapshot(key)?.takeIf { it.isFresh(now(), key.freshnessMs) }?.let { return it }
+        if (!force) snapshot(key)
         val flight = mutex.withLock {
-            if (!force) pages[key]?.takeIf { it.isFresh(now(), key.freshnessMs) }?.let { return it }
+            if (!force && key !in outdated) pages[key]?.takeIf { it.isFresh(now(), key.freshnessMs) }?.let { return it }
             (flights[key]?.takeUnless { it.result.isCancelled } ?: run {
                 val startedGeneration = generation
                 Flight(requestScope.async(start = CoroutineStart.LAZY) {
                     val page = loader().copy(savedAtMs = now())
                     currentCoroutineContext().ensureActive()
                     mutex.withLock {
-                        if (generation == startedGeneration) {
+                        // 不在 flights 里说明途中服务器内容被改过，这份结果只交给等它的人
+                        if (generation == startedGeneration && flights[key]?.result === currentCoroutineContext()[Job]) {
+                            outdated.remove(key)
                             if (key.persistent) {
                                 try { store?.write(key, page) }
                                 catch (cancelled: CancellationException) { throw cancelled }
-                                catch (_: Exception) { /* In-memory snapshot remains useful. */ }
+                                catch (error: Exception) {
+                                    /* In-memory snapshot remains useful. */
+                                    NPLogger.fallback(TAG, "写入浏览缓存失败: kind=${key.kind}", error)
+                                }
                             }
                             remember(key, page)
                         }
@@ -137,7 +186,14 @@ class SubsonicBrowseCache(
         }
     }
 
+    /** 刚改过服务器上的这份内容：快照只留作离线浏览，下次一定重新请求；还没返回的读取可能是改动前的，不再存下 */
+    suspend fun outdate(key: ServerBrowseKey) = mutex.withLock {
+        flights.remove(key)
+        outdated += key
+    }
+
     suspend fun retainProfiles(revisions: Map<String, Long>) = mutex.withLock {
+        outdated.removeAll { revisions[it.profileId] != it.revision }
         val removedPages = pages.keys.removeAll { revisions[it.profileId] != it.revision }
         val removedFlights = flights.keys.filter { revisions[it.profileId] != it.revision }
         removedFlights.forEach {
@@ -152,6 +208,7 @@ class SubsonicBrowseCache(
         generation++
         flights.values.forEach { it.result.cancel() }
         flights.clear()
+        outdated.clear()
         pages.clear()
         savedArtistHeaders.clear()
         if (clearStore) store?.clear()

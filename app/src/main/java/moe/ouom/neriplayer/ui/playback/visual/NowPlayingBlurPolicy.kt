@@ -1,9 +1,9 @@
 package moe.ouom.neriplayer.ui.playback.visual
 
+import kotlinx.coroutines.Job
 import moe.ouom.neriplayer.data.identity.playbackVisualKey
-
 import moe.ouom.neriplayer.data.model.SongItem
-import moe.ouom.neriplayer.ui.screen.playlist.indexOfPlayingSong
+import moe.ouom.neriplayer.ui.playback.SongIdentityLookup
 import moe.ouom.neriplayer.util.media.isRemoteImageSource
 
 /**
@@ -27,8 +27,12 @@ internal data class NowPlayingCoverAssetRefresh(
     val foregroundToken: Int,
     val rootGeneration: Long
 ) {
-    fun key(songRevision: Long): Int {
-        var result = foregroundToken
+    /**
+     * 本地封面可能在切到别的应用时被改掉，回到前台要重新读；
+     * 网络封面同一个地址内容不变，跟着前台次数换键只会让每次切回来都重新解码、模糊
+     */
+    fun key(coverUrl: String?, songRevision: Long): Int {
+        var result = if (isRemoteImageSource(coverUrl)) 0 else foregroundToken
         result = 31 * result + rootGeneration.hashCode()
         return 31 * result + songRevision.hashCode()
     }
@@ -37,10 +41,11 @@ internal data class NowPlayingCoverAssetRefresh(
 internal fun nowPlayingBlurNeighborSongs(
     queue: List<SongItem>,
     currentSong: SongItem?,
-    coverUrl: String?
+    coverUrl: String?,
+    job: Job? = null
 ): List<SongItem> {
     if (currentSong == null || !isRemoteImageSource(coverUrl)) return emptyList()
-    val currentIndex = indexOfPlayingSong(queue, currentSong)
+    val currentIndex = SongIdentityLookup.forSong(currentSong).firstIndexIn(queue, job)
     if (currentIndex < 0) return emptyList()
     return listOfNotNull(
         queue.getOrNull(currentIndex - 1),
@@ -57,7 +62,7 @@ internal fun nowPlayingBlurNeighborCover(
     url = coverUrl,
     songKey = song.playbackVisualKey(),
     song = song,
-    assetRefreshKey = currentCover.assetRefresh?.key(songRevision) ?: currentCover.assetRefreshKey,
+    assetRefreshKey = currentCover.assetRefresh?.key(coverUrl, songRevision) ?: currentCover.assetRefreshKey,
     assetRefresh = currentCover.assetRefresh
 )
 

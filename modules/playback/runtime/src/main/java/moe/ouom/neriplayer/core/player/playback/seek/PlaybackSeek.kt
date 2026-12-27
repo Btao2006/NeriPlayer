@@ -2,12 +2,14 @@
 
 package moe.ouom.neriplayer.core.player.playback.seek
 
+import moe.ouom.neriplayer.common.logging.playbackLogReference
 import moe.ouom.neriplayer.core.player.playback.canSeekWithinBufferedMedia
 import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.core.player.dlna.playback.DlnaPlaybackBridge
 import moe.ouom.neriplayer.core.player.lan.LanPlaybackBinding
 import moe.ouom.neriplayer.core.player.lifecycle.runtime.PlayerEngineHandles
 import moe.ouom.neriplayer.core.player.lifecycle.runtime.PlayerRuntimeSession
+import moe.ouom.neriplayer.core.player.lyrics.FloatingLyricsOverlayManager
 import moe.ouom.neriplayer.core.player.lyrics.output.ExternalLyricOutputOwner
 import moe.ouom.neriplayer.core.player.persistence.PlayerStatePersistence
 import moe.ouom.neriplayer.core.player.playback.attempt.PlaybackAttemptOwner
@@ -54,6 +56,7 @@ internal class PlaybackSeek(
         if (!acceptSeekCommand(commandSource)) return
         val resolvedPositionMs = positionMs.coerceAtLeast(0L)
         playbackAttempt.advancePositionGeneration()
+        nowPlaying.currentSong.value?.let { song -> port.moveRetryPosition(song, resolvedPositionMs) }
         logSeekRequested(resolvedPositionMs, commandSource)
         if (dlnaPlayback.tryInterceptSeek(
                 resolvedPositionMs, commandSource, ::syncSeekOutputs
@@ -85,7 +88,7 @@ internal class PlaybackSeek(
     private fun logSeekRequested(positionMs: Long, commandSource: PlaybackCommandSource) {
         NPLogger.d(
             "NERI-PlayerManager",
-            "seekTo requested: positionMs=$positionMs, source=$commandSource, currentSong=${nowPlaying.currentSong.value?.name}, currentUrl=${currentMedia.mediaUrl.value}, stack=[${port.debugStackHint()}]"
+            "seekTo requested: positionMs=$positionMs, source=$commandSource, currentSong=${nowPlaying.currentSong.value?.name}, currentUrl=${playbackLogReference(currentMedia.mediaUrl.value)}, stack=[${port.debugStackHint()}]"
         )
     }
 
@@ -225,7 +228,8 @@ internal class PlaybackSeek(
         if (playerPreferences.lyricOutput.lyriconEnabled) {
             LyriconManager.setPosition(positionMs)
         }
-        externalLyricOutput.updateLine(positionMs)
+        externalLyricOutput.updateLine(positionMs, fromSeek = true)
+        FloatingLyricsOverlayManager.seekLyricClock(positionMs)
         runtimeSession.playbackStatsOwner.onManualSeek(positionMs)
         playbackStatus.publishPosition(PlaybackStatusWriter.PLAYBACK_CONTROL, positionMs)
     }
@@ -256,6 +260,7 @@ internal interface PlaybackSeekPort {
     fun ensureInitialized()
     fun shouldBlockLocalRoomControl(commandSource: PlaybackCommandSource): Boolean
     fun debugStackHint(): String
+    fun moveRetryPosition(song: SongItem, positionMs: Long)
     fun persistLongFormPlaybackProgress(song: SongItem?, positionMs: Long, durationMs: Long)
     fun emitPlaybackCommand(type: String, source: PlaybackCommandSource, queue: List<SongItem>? = null, currentIndex: Int? = null, positionMs: Long? = null, shouldPlay: Boolean? = null)
     fun refreshCurrentSongUrl(resumePositionMs: Long, allowFallback: Boolean, reason: String, bypassCooldown: Boolean, resumePlaybackAfterRefresh: Boolean, resumedPlaybackCommandSource: PlaybackCommandSource?, youtubeRecoveryStrategy: YouTubePlaybackRecoveryStrategy?)

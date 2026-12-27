@@ -23,6 +23,8 @@ package moe.ouom.neriplayer.ui.screen.history
  * Updated: 2026/3/23
  */
 
+import moe.ouom.neriplayer.ui.component.overlay.DialogMessage
+import moe.ouom.neriplayer.ui.theme.NeriMotion.spring
 import moe.ouom.neriplayer.ui.theme.neriRoundedShape
 import moe.ouom.neriplayer.ui.animation.PlayingBarSpec
 import moe.ouom.neriplayer.ui.animation.rememberPlayingBarsState
@@ -31,7 +33,6 @@ import moe.ouom.neriplayer.data.identity.stableKey
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
@@ -64,14 +65,14 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import moe.ouom.neriplayer.ui.component.overlay.DensityScaledAlertDialog as AlertDialog
-import androidx.compose.material3.Checkbox
+import moe.ouom.neriplayer.ui.component.control.Checkbox
 import moe.ouom.neriplayer.ui.component.overlay.DropdownMenu
 import moe.ouom.neriplayer.ui.component.overlay.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import moe.ouom.neriplayer.ui.component.control.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import moe.ouom.neriplayer.ui.component.control.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -82,7 +83,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -124,18 +124,25 @@ import moe.ouom.neriplayer.ui.navigation.NavigationHostPageContentWindowInsets
 import moe.ouom.neriplayer.ui.navigation.scrollToTopForReselect
 import moe.ouom.neriplayer.ui.navigation.scrollToTopOnTitleBarTap
 import moe.ouom.neriplayer.ui.component.download.SongDownloadSubtitle
+import moe.ouom.neriplayer.ui.component.download.rememberSongDownloaded
 import moe.ouom.neriplayer.ui.feedback.NeriSnackbarHost
 import moe.ouom.neriplayer.ui.feedback.showNeriSnackbar
 import moe.ouom.neriplayer.ui.haptic.HapticIconButton
 import moe.ouom.neriplayer.ui.haptic.HapticTextButton
 import moe.ouom.neriplayer.ui.haptic.performHapticFeedback
+import moe.ouom.neriplayer.ui.screen.mod.ModMenuItems
 import moe.ouom.neriplayer.ui.util.rememberSongDisplayCoverUrl
 import moe.ouom.neriplayer.util.format.formatDuration
 import moe.ouom.neriplayer.util.media.offlineCachedImageRequest
 import moe.ouom.neriplayer.ui.screen.playlist.shouldRequestPlaylistSearchFocus
+import moe.ouom.neriplayer.ui.screen.tab.explore.ExploreSearchContentMaxWidth
+import moe.ouom.neriplayer.ui.screen.tab.explore.exploreCenteredMaxWidth
 import kotlin.random.Random
 import kotlin.time.Duration.Companion.milliseconds
 import moe.ouom.neriplayer.R as AppR
+import moe.ouom.neriplayer.mod.manifest.ModSubject
+import moe.ouom.neriplayer.ui.screen.mod.place.ModMoreButton
+import moe.ouom.neriplayer.ui.util.rememberStorageSafeScope
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -152,7 +159,7 @@ fun RecentScreen(
 
     val context = LocalContext.current
     val mini = LocalMiniPlayerHeight.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberStorageSafeScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val localPlaylistRepo = remember(context) {
         LocalPlaylistRepository.getInstance(context)
@@ -291,8 +298,8 @@ fun RecentScreen(
 
             Column(
                 Modifier
-                    .fillMaxSize()
                     .padding(padding)
+                    .exploreCenteredMaxWidth(ExploreSearchContentMaxWidth)
             ) {
                 AnimatedVisibility(showSearch && !selectionMode) {
                     OutlinedTextField(
@@ -393,11 +400,8 @@ fun RecentScreen(
                                             text = {
                                                 Text(
                                                     stringResource(
-                                                        if (isFavoriteSong) {
-                                                            CoreCommonR.string.favorite_remove
-                                                        } else {
-                                                            CoreCommonR.string.favorite_add
-                                                        }
+                                                        if (isFavoriteSong) CoreCommonR.string.favorite_remove
+                                                        else CoreCommonR.string.favorite_add
                                                     )
                                                 )
                                             },
@@ -416,6 +420,7 @@ fun RecentScreen(
                                                 showMenu = false
                                             }
                                         )
+                                        ModMenuItems(song) { showMenu = false }
                                     }
                                 }
                             },
@@ -432,7 +437,7 @@ fun RecentScreen(
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
             title = { Text(stringResource(CoreCommonR.string.recent_clear)) },
-            text = { Text(stringResource(CoreCommonR.string.recent_clear_confirm)) },
+            text = { DialogMessage(stringResource(CoreCommonR.string.recent_clear_confirm)) },
             confirmButton = {
                 HapticTextButton(onClick = {
                     repo.clear()
@@ -461,7 +466,7 @@ fun RecentScreen(
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             title = { Text(stringResource(AppR.string.dialog_confirm_delete)) },
-            text = { Text(deleteMessage) },
+            text = { DialogMessage(deleteMessage) },
             confirmButton = {
                 HapticTextButton(onClick = {
                     if (pendingDeleteSongs.isNotEmpty()) {
@@ -651,6 +656,7 @@ internal fun RecentSelectionTopBar(
                     if (list.isNotEmpty()) onPlaySelected(list)
                 }
             ) { Text(stringResource(CoreCommonR.string.player_play_selected)) }
+            ModMoreButton { ModSubject.Songs(displayedSongs.filter { it.stableKey() in selectedKeys }) }
         },
         windowInsets = WindowInsets.statusBars,
         colors = TopAppBarDefaults.topAppBarColors(
@@ -814,9 +820,7 @@ private fun RecentRowText(
     modifier: Modifier
 ) {
     Column(modifier) {
-        val downloaded = remember(downloadPresenceVersion, song) {
-            GlobalDownloadManager.hasDownloadedSongCached(song)
-        }
+        val downloaded = rememberSongDownloaded(song, downloadPresenceVersion)
         Text(
             primaryTitle,
             maxLines = 1,

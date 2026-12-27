@@ -2,6 +2,7 @@
 
 package moe.ouom.neriplayer.core.player.lan
 
+import androidx.annotation.VisibleForTesting
 import android.content.Context
 import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
@@ -16,7 +17,6 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
-import androidx.media3.extractor.DefaultExtractorsFactory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +28,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import moe.ouom.neriplayer.common.logging.NPLogger
+import moe.ouom.neriplayer.core.player.engine.PlaybackExtractorsFactory
 import moe.ouom.neriplayer.core.player.lan.timing.LanHardwareRenderersFactory
 import moe.ouom.neriplayer.core.player.lan.timing.LanPrerollMediaAnchor
 import moe.ouom.neriplayer.core.player.lan.timing.LanRoomOutputTiming
@@ -43,6 +44,7 @@ import android.net.Uri
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.roundToLong
+import moe.ouom.neriplayer.network.http.logHttpDiagnostics
 
 internal class LanMedia3AudioEngine(
     context: Context,
@@ -57,7 +59,7 @@ internal class LanMedia3AudioEngine(
     private val resumeUnseekableLocally: Boolean = false,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val http = OkHttpClient.Builder().proxy(Proxy.NO_PROXY)
+    private val http = OkHttpClient.Builder().logHttpDiagnostics("lan-audio").proxy(Proxy.NO_PROXY)
         .followRedirects(false).followSslRedirects(false)
         .connectTimeout(10, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
     private val calls = LanProgressiveCalls(http)
@@ -79,6 +81,15 @@ internal class LanMedia3AudioEngine(
     )
     private var armedPlayback: ArmedPlayback? = null
     private var prerollOutputUsed = false
+
+    @VisibleForTesting
+    internal val outputTimingForTest: LanRoomOutputTiming get() = timing
+
+    @VisibleForTesting
+    internal fun markPrerollOutputUsedForTest() {
+        prerollOutputUsed = true
+    }
+
     private var committedOutputGeneration: Long? = null
     private var reportedErrorGeneration = Long.MIN_VALUE
     private var sleepMuted = false
@@ -132,11 +143,13 @@ internal class LanMedia3AudioEngine(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                NPLogger.w(LOG_TAG, "room audio error code=${error.errorCodeName} preparing=$preparing ${diagnostics()}", error)
                 if (!preparing && activeSource != null) reportError()
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (activeSource != null && !playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) {
+                    NPLogger.i(LOG_TAG, "audio focus lost, room audio interrupted")
                     onInterrupted()
                 }
             }
@@ -144,6 +157,7 @@ internal class LanMedia3AudioEngine(
             override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
                 if (activeSource != null && player.playWhenReady &&
                     playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS) {
+                    NPLogger.i(LOG_TAG, "transient audio focus loss, room audio interrupted")
                     player.pause()
                     onInterrupted()
                 }
@@ -252,8 +266,7 @@ internal class LanMedia3AudioEngine(
                 reportedAudioFormat = null
                 val item = MediaItem.Builder().setMediaId(id).setUri(uri).setMimeType(mime).build()
                 calls.replaceLoading {
-                    val extractors = DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true)
-                    val source = ProgressiveMediaSource.Factory(sourceFactory, extractors).createMediaSource(item)
+                    val source = ProgressiveMediaSource.Factory(sourceFactory, PlaybackExtractorsFactory()).createMediaSource(item)
                     player.setMediaSource(source, positionMs)
                     player.prepare()
                 }
@@ -392,7 +405,10 @@ internal class LanMedia3AudioEngine(
                 onSeekUnavailable()
                 return false
             }
-            if (withTimeoutOrNull(loadDeadlineMs - now()) { awaitReady(id, ticket) } != true) return false
+            if (withTimeoutOrNull(loadDeadlineMs - now()) { awaitReady(id, ticket) } != true) {
+                if (generation == ticket) NPLogger.w(LOG_TAG, "scheduled start rejected: media not ready expectedGeneration=$ticket ${diagnostics()}")
+                return false
+            }
             if (now() <= plan.deadlineMs) return playAtDeadline(id, ticket, plan, offsetMs, nudgeMs)
             missedDeadline = true
         }

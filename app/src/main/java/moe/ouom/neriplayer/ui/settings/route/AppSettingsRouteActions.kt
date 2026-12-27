@@ -9,13 +9,14 @@ import androidx.compose.runtime.State
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import moe.ouom.neriplayer.common.R as CoreCommonR
-import moe.ouom.neriplayer.core.download.ManagedDownloadStorage
 import moe.ouom.neriplayer.core.player.PlayerManager
+import moe.ouom.neriplayer.data.model.settings.home.ContentRegion
 import moe.ouom.neriplayer.data.model.settings.appearance.AdvancedBlurQuality
 import moe.ouom.neriplayer.data.model.settings.lyrics.FloatingLyricsPreferences
 import moe.ouom.neriplayer.data.model.settings.lyrics.LyricFontScaleTarget
 import moe.ouom.neriplayer.data.model.settings.home.HomeMajorSectionIds
 import moe.ouom.neriplayer.data.model.settings.home.InternationalHomeSectionIds
+import moe.ouom.neriplayer.data.model.settings.home.isModHomeKey
 import moe.ouom.neriplayer.data.settings.SettingsRepository
 import moe.ouom.neriplayer.data.model.storage.StorageCacheClearOptions
 import moe.ouom.neriplayer.data.model.storage.PlayerCacheClearEstimate
@@ -31,8 +32,8 @@ internal class AppAppearanceSettingsActions(
 ) {
     val onDynamicColorChange: (Boolean) -> Unit = { scope.launch { repo.setDynamicColor(it) } }
 
-    val onInternationalizationEnabledChange: (Boolean) -> Unit = { enabled ->
-        scope.launch { repo.setInternationalizationEnabled(enabled) }
+    val onContentRegionChange: (ContentRegion) -> Unit = { region ->
+        scope.launch { repo.setContentRegion(region) }
     }
 
     val onSeedColorChange: (String) -> Unit = { hex ->
@@ -199,6 +200,10 @@ internal class AppLyricSettingsActions(
     val onLyricFontScaleChange: (LyricFontScaleTarget, Float) -> Unit = { target: LyricFontScaleTarget, scale ->
             scope.launch { repo.setLyricFontScale(target, scale) }
         }
+
+    val onLyricLineSpacingScaleChange: (Float) -> Unit = { scale ->
+            scope.launch { repo.setLyricLineSpacingScale(scale) }
+        }
 }
 
 internal class AppAudioQualitySettingsActions(
@@ -353,22 +358,25 @@ internal class AppHomeSettingsActions(
         HomeMajorSectionIds.TRENDING to repo::setHomeCardTrending,
         HomeMajorSectionIds.RADAR to repo::setHomeCardRadar,
         HomeMajorSectionIds.RECOMMENDED to repo::setHomeCardRecommended,
+        HomeMajorSectionIds.PODCAST to repo::setHomeCardPodcast,
         HomeMajorSectionIds.BILIBILI to repo::setHomeCardBilibili
     )
     private val subVisibility = mapOf(
         HomeMajorSectionIds.TRENDING to repo::setHomeTrendingSubSectionVisible,
         HomeMajorSectionIds.RADAR to repo::setHomeRadarSubSectionVisible,
         HomeMajorSectionIds.RECOMMENDED to repo::setHomeRecommendedSubSectionVisible,
+        HomeMajorSectionIds.PODCAST to repo::setHomePodcastSubSectionVisible,
         InternationalHomeSectionIds.FEED to repo::setInternationalHomeFeedKindVisible
     )
     private val subOrder = mapOf(
         HomeMajorSectionIds.TRENDING to repo::setHomeTrendingOrder,
         HomeMajorSectionIds.RADAR to repo::setHomeRadarOrder,
-        HomeMajorSectionIds.RECOMMENDED to repo::setHomeRecommendedOrder
+        HomeMajorSectionIds.RECOMMENDED to repo::setHomeRecommendedOrder,
+        HomeMajorSectionIds.PODCAST to repo::setHomePodcastOrder
     )
 
     override fun setMajorVisible(id: String, visible: Boolean) {
-        scope.launch { majorVisibility.getValue(id)(visible) }
+        scope.launch { if (isModHomeKey(id)) repo.sourceOrders.setModHomeVisible(id, visible) else majorVisibility.getValue(id)(visible) }
     }
 
     override fun reorderMajor(order: List<String>) {
@@ -376,7 +384,7 @@ internal class AppHomeSettingsActions(
     }
 
     override fun setInternationalVisible(id: String, visible: Boolean) {
-        scope.launch { repo.setInternationalHomeSectionVisible(id, visible) }
+        if (isModHomeKey(id)) setMajorVisible(id, visible) else scope.launch { repo.setInternationalHomeSectionVisible(id, visible) }
     }
 
     override fun reorderInternational(order: List<String>) {
@@ -404,13 +412,8 @@ internal class AppStorageSettingsActions(
             scope.launch { repo.setBypassProxy(enabled) }
         }
 
-    val onDownloadDirectoryUriChange: (String?, String?) -> Unit = { uri, label ->
-            scope.launch {
-                repo.setDownloadDirectory(uri, label)
-                ManagedDownloadStorage.updateConfiguredTreeUri(uri)
-                ManagedDownloadStorage.updateCustomDirectoryLabel(label)
-            }
-        }
+    /** 存好才返回，存不下会抛出：换目录的收尾要等它 */
+    val saveDownloadDirectory: suspend (String?, String?) -> Unit = repo::setDownloadDirectory
 
     val onDownloadFileNameTemplateChange: (String?) -> Unit = { template ->
             scope.launch { repo.setDownloadFileNameTemplate(template) }

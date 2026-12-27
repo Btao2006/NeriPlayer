@@ -2,6 +2,7 @@ package moe.ouom.neriplayer.platform.youtube.api.client
 
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.data.model.youtube.auth.YOUTUBE_MUSIC_ORIGIN
 import moe.ouom.neriplayer.data.model.youtube.auth.YouTubeAccountProfile
 import moe.ouom.neriplayer.data.model.youtube.auth.YouTubeAuthBundle
@@ -14,6 +15,9 @@ import moe.ouom.neriplayer.platform.youtube.api.parser.YouTubeMusicParser
 import moe.ouom.neriplayer.platform.youtube.api.parser.parseYouTubeAccountProfile
 import moe.ouom.neriplayer.platform.youtube.api.protocol.YouTubeMusicLocaleResolver
 import moe.ouom.neriplayer.platform.youtube.api.transport.YOUTUBE_TEXT_RESPONSE_MAX_BYTES
+import moe.ouom.neriplayer.platform.youtube.api.transport.YOUTUBE_WEB_ORIGIN
+import moe.ouom.neriplayer.platform.youtube.api.transport.YouTubePageRedirectException
+import moe.ouom.neriplayer.platform.youtube.api.transport.awaitYouTubePage
 import moe.ouom.neriplayer.platform.youtube.api.transport.buildYouTubeInnertubeRequestHeaders
 import moe.ouom.neriplayer.platform.youtube.api.transport.buildYouTubePageRequestHeaders
 import moe.ouom.neriplayer.platform.youtube.api.transport.effectiveCookieHeader
@@ -24,6 +28,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -46,38 +51,57 @@ class YouTubeAccountProfileClient(private val okHttpClient: OkHttpClient) {
         if (!snapshot.hasEffectiveAuth()) return YouTubeAccountProfileResult.Unavailable
         val locale = YouTubeMusicLocaleResolver.preferred()
         val userAgent = snapshot.resolveBootstrapUserAgent()
-        val html = executeText(
-            Request.Builder()
-                .url("$YOUTUBE_MUSIC_ORIGIN/")
-                .apply {
-                    snapshot.buildYouTubePageRequestHeaders(
-                        original = mapOf("Accept-Language" to locale.acceptLanguage),
-                        userAgent = userAgent,
-                        includeAuthUser = true
-                    ).forEach { (name, value) -> header(name, value) }
-                }
-                .build()
+        val headers = snapshot.buildYouTubePageRequestHeaders(
+            original = mapOf("Accept-Language" to locale.acceptLanguage),
+            userAgent = userAgent,
+            includeAuthUser = true
         )
+        var musicPageError: YouTubePageRedirectException? = null
+        val html = try {
+            fetchPage(YOUTUBE_MUSIC_ORIGIN, headers)
+        } catch (error: YouTubePageRedirectException) {
+            musicPageError = error
+            NPLogger.w("YouTubeAccountProfile", "music page keeps redirecting, read the login state from YouTube", error)
+            fetchPage(YOUTUBE_WEB_ORIGIN, headers)
+        }
         currentCoroutineContext().ensureActive()
         val bootstrap = YouTubeMusicParser.parseBootstrapConfig(html, snapshot.effectiveCookieHeader(), userAgent)
         // 不完整的页面没有登录标志, 按读取失败交给调用方重试, 不能当成被登出
         val loggedIn = YouTubeMusicParser.parseBootstrapLoggedInFlag(html)
             ?: throw IOException("YouTube account profile bootstrap has no LOGGED_IN flag")
-        if (!loggedIn) return YouTubeAccountProfileResult.SignedOut
+        if (!loggedIn) {
+            // 音乐页没能给出答案时, 只凭 YouTube 首页的游客态不足以判定账号失效
+            musicPageError?.let { throw it }
+            NPLogger.w("YouTubeAccountProfile", "page answered as guest, saved session is no longer accepted: cookieKeys=${snapshot.cookies.keys}")
+            return YouTubeAccountProfileResult.SignedOut
+        }
         val root = JSONObject(executeText(accountMenuRequest(snapshot, bootstrap, locale)))
         currentCoroutineContext().ensureActive()
         return parseYouTubeAccountProfile(root)
             ?.let(YouTubeAccountProfileResult::Loaded)
-            ?: YouTubeAccountProfileResult.Unavailable
+            ?: YouTubeAccountProfileResult.Unavailable.also {
+                NPLogger.w("YouTubeAccountProfile", "account menu has no active account")
+            }
     }
 
+    private suspend fun fetchPage(origin: String, headers: Map<String, String>): String =
+        okHttpClient.awaitYouTubePage(
+            Request.Builder()
+                .url("$origin/")
+                .apply { headers.forEach { (name, value) -> header(name, value) } }
+                .build(),
+            ::readText
+        )
+
     private suspend fun executeText(request: Request): String =
-        okHttpClient.newCall(request).awaitResponse { response ->
-            if (!response.isSuccessful) {
-                throw IOException("YouTube account profile request failed: HTTP ${response.code}")
-            }
-            response.body.readTextWithLimit(YOUTUBE_TEXT_RESPONSE_MAX_BYTES)
+        okHttpClient.newCall(request).awaitResponse(::readText)
+
+    private fun readText(response: Response): String {
+        if (!response.isSuccessful) {
+            throw IOException("YouTube account profile request failed: HTTP ${response.code}")
         }
+        return response.body.readTextWithLimit(YOUTUBE_TEXT_RESPONSE_MAX_BYTES)
+    }
 }
 
 private fun accountMenuRequest(

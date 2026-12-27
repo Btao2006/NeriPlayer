@@ -216,6 +216,7 @@ enum class AutoSettingIcon {
     Colorize,
     Download,
     Error,
+    FormatLineSpacing,
     FormatSize,
     Home,
     Info,
@@ -223,10 +224,12 @@ enum class AutoSettingIcon {
     Layers,
     LibraryMusic,
     Palette,
+    PlaylistFavorite,
     PlaylistPlay,
     Public,
     RecordVoiceOver,
     Router,
+    Share,
     Settings,
     Storage,
     Subtitles,
@@ -255,6 +258,12 @@ enum class SettingUiType {
 }
 
 enum class SettingAccessMode {
+    /** 只生成键名，读写都由业务自己写 */
     KeyOnly,
+
+    /** 读写函数只留在 AutoSettingsRepository 里，业务会换成自己的类型，或者写入时还要做别的事 */
+    Wrapped,
+
+    /** 读写函数直接出现在 SettingsRepository 上，不用再转一遍 */
     ReadWrite
 }

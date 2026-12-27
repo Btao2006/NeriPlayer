@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_app_update">Actualizaciones de la app</string>
+    <string name="settings_app_update_desc">Búsqueda automática, canales y actualizaciones delta</string>
+    <string name="settings_app_update_check">Buscar automáticamente</string>
+    <string name="settings_app_update_check_desc">Buscar versiones nuevas al abrir</string>
+    <string name="settings_app_update_channel">Canal de actualización</string>
+    <string name="settings_app_update_channel_desc">Qué compilaciones recibes</string>
+    <string name="settings_app_update_delta">Actualizaciones delta</string>
+    <string name="settings_app_update_delta_desc">Descargar solo lo que cambió</string>
+    <string name="settings_app_update_github_proxy">Proxy de GitHub</string>
+    <string name="settings_app_update_github_proxy_desc">Las búsquedas de actualizaciones y las descargas pasan por proxies de terceros. Para redes que no llegan a GitHub</string>
+    <string name="settings_app_update_github_proxy_address">Dirección del proxy</string>
+</resources>

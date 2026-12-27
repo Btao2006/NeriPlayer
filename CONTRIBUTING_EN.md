@@ -10,10 +10,13 @@ Thank you for contributing to NeriPlayer. This document describes the current An
 
 - NeriPlayer is a native Android audio player, not a public cloud music library.
 - Online content comes from NetEase Cloud Music, Bilibili, and YouTube Music.
+- **Support for new platforms is no longer accepted.** Please do not open pull requests that add another music platform. Improvements to the current ones are welcome.
+- Users can install [mods](docs/mod/README_EN.md) themselves to add sources, change the look, and change how the app behaves. The app does not ship, recommend, or review any source.
 - Playback metadata and lyrics completion use NetEase and QQ Music, with LRCLIB, Kugou, and AMLL TTML as external lyrics sources.
 - Data is stored locally by default.
 - GitHub / WebDAV sync is optional. It syncs metadata such as playlists, favorites, recent plays, and playback stats, not media files.
 - The Listen Together server lives in `np-submodule/NeriPlayer-LTW`, built on Cloudflare Workers and Durable Objects.
+- What the desktop app shares is in [NeriPlayer-Core](https://github.com/cwuom/NeriPlayer-Core), included here as the submodule `np-submodule/NeriPlayer-Core`: the sound engine, lyric alignment, the spectrogram part of vocal separation, mod runtime scripts and examples, the YouTube solver scripts, the field numbers of sync, and the test vectors.
 
 ---
 
@@ -21,12 +24,15 @@ Thank you for contributing to NeriPlayer. This document describes the current An
 
 | Document | Purpose |
 | --- | --- |
-| [README](README_EN.md) | For users and new contributors: scope, key features, feature boundaries, installation and builds, sync, privacy. |
-| [Implementation notes](docs/implementation_EN.md) | Build versions, the 15 owned libraries, entry points and navigation, playback and caching, data sources, downloads and backup. |
+| [README](README_EN.md) | The home page for everyday users: installing, first steps, main features, and common questions. Write it for people without a technical background and keep details in the user guide. |
+| [User guide](docs/user-guide_EN.md) | Every feature in detail: platform support, music servers, sync, known issues, privacy, and other ways to install. |
+| [Implementation notes](docs/implementation_EN.md) | Build versions, the 16 owned libraries, entry points and navigation, playback and caching, data sources, downloads and backup. |
 | [Architecture quick reference](docs/architecture/README_EN.md) | One page for maintainers and AI agents: where a change goes, checks from fastest to slowest, merge-conflict conventions. Generated [module graph](docs/architecture/module-graph.md). |
+| [Writing mods](docs/mod/README_EN.md) | Mod scripts: API, examples, security template and compatibility rules. The [design notes](docs/architecture/mod-system_EN.md) are for changing the mod system itself. |
 | [Contribution guide](CONTRIBUTING_EN.md) | For developers: module boundaries, extension paths, tests, PR requirements. |
 | [Kotlin helpers](docs/kotlin-helpers_EN.md) | Usage and boundaries of helpers for request generations, units, player reads, and coroutine results. |
 | [Music server API](docs/music-server-api.md) | **Preview feature, not sufficiently tested.** HTTP endpoints, authentication, source identity, and cache contracts (Chinese). |
+| [Heartbeat dislike list](docs/heartbeat-dislike-management_EN.md) | Data contract, matching, expiry and purge, sync and backup boundaries of the dislike list. |
 | [Quality gates](tools_pub/quality/README_EN.md) | Scope, commands, and verification limits of the CRAP, source ownership, and dependency checks. |
 | [Native source licensing](modules/native/src/main/cpp/README.md) | Alternative-license scope of NeriPlayer-owned native source, third-party exclusions, and the dual-license statement for external contributions. |
 | [Native USB host gate](modules/native/src/main/cpp/tests/usb/config/host-gate-contract.md) | USB host gate, CI coverage, and real-device verification boundary. |
@@ -35,7 +41,7 @@ Thank you for contributing to NeriPlayer. This document describes the current An
 
 Documentation conventions:
 
-- Update the README when a behavior change affects what users see.
+- Update the [user guide](docs/user-guide_EN.md) when a behavior change affects what users see, and the README as well when the home page mentions it.
 - Update this guide when a change affects extension paths, testing, or module boundaries.
 
 ---
@@ -59,12 +65,14 @@ Documentation conventions:
 Environment notes:
 
 - The repository uses Git submodules. Clone with `--recursive`, or run `git submodule update --init --recursive`.
+- Changes to `np-submodule/NeriPlayer-Core` start as a pull request in [NeriPlayer-Core](https://github.com/cwuom/NeriPlayer-Core). After the merge, move the submodule to the new commit on its `main`. A pull request here must not point to a commit on a Core branch. When a file linked from `docs/mod` has changed, CI says so; run `python3 -B docs/mod/tools/core_links.py --write` to update the links.
 - The build script reads the Git short commit hash for the version name, so Git must be installed.
 - `build-logic` targets Java / Kotlin 17. `ksp-annotations` and `ksp-processor` use JDK 17 toolchains, so keep JDK 17 installed.
 - The Android 16 Robolectric sandbox in `:app` and `:playback:runtime` needs JDK 21.
 - For the full test suite or `verifyModularization`, set the Gradle JDK / `JAVA_HOME` to 21 and keep a Gradle-discoverable JDK 17. Production bytecode still targets 17.
 - Dependency versions are managed in `gradle/libs.versions.toml` and each module's `build.gradle.kts`.
-- The app keeps only `zh` and `en` resources, via the locale filter in `build-logic`.
+- Renovate proposes dependency updates. The rules are in `.github/renovate.json5`; the part shared by the three repositories and how to use it are described in [NeriPlayer-Core](https://github.com/cwuom/NeriPlayer-Core/blob/main/renovate/README.md). When a new dependency has to stay on the same version as another library, say so in the rules.
+- The app keeps resources for 15 languages, via the locale filter in `build-logic`. `values/` is English and Simplified Chinese is in `values-zh/`.
 
 ---
 
@@ -83,6 +91,7 @@ NeriPlayer covers a broad feature surface. Protect these paths first before subm
 - **Storage and cache UI**: `StorageUsageAnalyzer`, cache cleanup options, download directory indexes, SAF snapshots.
 - **Listen Together**: Android client, Worker protocol fields, role permissions, queues, version-gated updates, session-candidate sharing toggle, controller-offline recovery.
 - **Diagnostics**: safe mode, JVM / native crash logs, ANR capture, Debug probes.
+- **Mods**: permission checks, the isolated process, network requests made on behalf of mods, the activity record, LX script compatibility, the 41 examples and the 11 built-in mods. The public API only grows, so read the [checklist for changes](docs/architecture/mod-system_EN.md#7-checklist-for-changes) first.
 - **Local persistence**: batched playback and traffic stat writes, lifecycle flushes, atomic file replacement, local-playlist / SAF initialization readiness.
 
 Tests live in the `src/test/` and `src/androidTest/` directories of app and library modules. When changing these paths, search for neighboring tests first, then add coverage.
@@ -197,7 +206,7 @@ In-app updates read GitHub Releases only: Release uses `releases/latest`, Nightl
 
 The [implementation notes](docs/implementation_EN.md#module-layout) hold the complete module map.
 
-- `gradle/owned-modules.txt` registers all 15 owned libraries. Builds, lint, and structure checks read the same registry.
+- `gradle/owned-modules.txt` registers all 16 owned libraries. Builds, lint, and structure checks read the same registry.
 - Coverage is collected only for libraries with Kotlin / Java production sources.
 - `:native` uses independent host tests and four-ABI compilation.
 - Top-level directories express business domains, and remote sources are consolidated in `:platform`.
@@ -237,7 +246,7 @@ Library responsibilities:
   - Host interfaces provide playback, resources, and Android services.
 - **LAN Listen Together**: `:ltwlan` owns room discovery, audio sharing, and BeatSync scheduling.
 - **App and tooling**: `:app` owns Android entry points, Compose screens, and dependency assembly.
-  - KSP tools, the upstream lyrics submodule, `build-logic`, and the Listen Together server are outside the 15-library count.
+  - KSP tools, the upstream lyrics submodule, `build-logic`, and the Listen Together server are outside the 16-library count.
   - The vendored Miuix source and docs tree is outside the app build.
   - `:baselineprofile`, the test module for Baseline Profile generation and startup benchmarks, is outside the count as well.
 
@@ -277,7 +286,9 @@ Package-level calculation domains are isolated by the compiled-bytecode gate.
 
 - `MainActivity.kt` is the main UI and the audio-share / deep-link entry. It handles safe mode, startup, the disclaimer, onboarding, external audio import, Listen Together deep links, and the top-level Compose host.
 - `activity/car/BluetoothMediaValidationActivity.kt` is the system Bluetooth media-capability validation entry.
-- USB attach goes through an Activity alias to `MainActivity`.
+- The main screen registered in the manifest is `AppHostActivity`, a direct subclass of `MainActivity`. The component name `MainActivity` is now the launcher entry (an activity-alias) of the default icon and is disabled once the user picks another icon, so in-app navigation, shortcuts and notifications must target `AppHostActivity`.
+- Selectable app icons are listed in `AppIconPreset`; launcher entries are switched in `core/appicon/LauncherIconEntries.kt`. Anything that shows the app icon should read it from `AppIconArtwork` or `AppIconStore` instead of referencing `R.mipmap.ic_launcher`.
+- USB attach goes through an Activity alias to `AppHostActivity`.
 - The car browser service and artwork provider are declared in the playback runtime Manifest. Each entry point maintains its own permissions and caller boundaries.
 - Platform login activities live in `activity/auth/` and run in a separate secondary process.
 - `activity/sync/` stores Activity-side sync warning state.
@@ -299,14 +310,19 @@ Package-level calculation domains are isolated by the compiled-bytecode gate.
 - `LyricShareSheet.kt` handles lyric line selection, copy, song sharing, and lyric card generation.
 - LRC / YRC / TTML parsing and translation alignment live in the `lyrics.parser` package of `modules/lyrics`.
 - Shared lyric data lives in the `lyrics` package of `:model`.
-- The old `AppleMusicLyric` name exists only as an `@Deprecated` wrapper in `ui/component/LyricsCompatibility.kt`. New code uses `SyncedLyricsView`.
+
+**`app/src/main/java/moe/ouom/neriplayer/ui/component/control/`**
+
+- Basic controls: buttons, switches, sliders, check marks, chips, text fields, progress and pull-to-refresh. Names and parameters match Material 3. The Material You style passes straight through to the stock control, and the clean style draws and animates its own.
+- Screens import controls from this package, never the same-named control from `androidx.compose.material3`, or Material looks leak into the clean style. `StyleAwareControlUsageTest` rejects such imports.
+- Use `ui/component/common/NeriSearchField.kt` for search fields and `NeriSegmentedTabs.kt` for equal-width choices.
 
 **`app/src/main/java/moe/ouom/neriplayer/ui/component/playback/`**
 
 - `NeriMiniPlayer.kt` handles the bottom Mini Player, play / pause, and horizontal swipe to change tracks.
 - The sleep-timer sheet lives in the same directory.
 - The audio effects and speed settings page is in `ui/screen/tab/settings/audio/`.
-- Same-named files in the `ui/component/` root are legacy package entry points. Put new implementations in responsibility subpackages such as `lyrics/`, `playback/`, `download/`, and `navigation/`.
+- Put new UI components in responsibility subpackages of `ui/component/` such as `lyrics/`, `playback/`, `download/`, and `navigation/`, not in its root.
 
 **`app/src/main/java/moe/ouom/neriplayer/ui/screen/tab/library/`**
 
@@ -314,7 +330,7 @@ Package-level calculation domains are isolated by the compiled-bytecode gate.
   - Local content switches between playlists and artists.
   - Favorites shows playlists, followed artists, and Hot playlists.
   - It provides the self-hosted music server entry (preview).
-- `LocalArtistLibraryGrid.kt` shows the local artist grid, empty state, and artist cards.
+- `LocalArtistLibrarySection.kt` shows the local artist section, and `LocalArtistGridCard.kt` is the artist card.
 
 **`app/src/main/java/moe/ouom/neriplayer/ui/screen/playlist/`**
 
@@ -325,6 +341,12 @@ Package-level calculation domains are isolated by the compiled-bytecode gate.
   - File writes run in parallel outside the global metadata lock, and writes to the same file are queued per target by the local media layer.
   - Under the lock, lyric and artwork fields are merged into the latest copy only.
   - `LocalCurationPolicy` holds the unit-tested planning, auto-selection, and size estimation rules.
+- `completion/` fills in titles, covers, and lyrics of online songs in batches, mainly for Bilibili songs.
+  - `SongCompletionCoordinator` owns the process-wide session and reaches the network, word timing, and saving through `SongCompletionPorts`. Nothing is written before the user confirms.
+  - `SongCompletionPolicy` holds the unit-tested rules for scope, missing parts, and auto-selection.
+  - Video title reading and candidate lookup live in `platform/completion/` of `:platform`.
+  - Platform playlists have no local copy, so `OnlineSongInfoStore` in `:local` keeps the chosen titles and covers on the device.
+  - `PlaylistCurationEntry` is the entry shared by all playlist pages: local files go to `curation/`, online songs go to `completion/`, and a chooser appears when a list has both.
 - File-side embedded asset inspection, artwork compression, folder artwork lookup, and media write consent live in `data/local/media/curation/` of `modules/local`.
 - Timeline, live-version, and LRC tag weighting live in `LyricMatchSupplementalSignals.kt` of `:platform`.
 
@@ -341,7 +363,7 @@ Package-level calculation domains are isolated by the compiled-bytecode gate.
 - First-run onboarding, in order: language, UI style, a motion preset recommended for the device, terms and privacy, platform accounts, playback-source fallback, permission guidance, playback controls, lyrics, personalization, GitHub / WebDAV sync, and a feature guide.
 - Platform account and sync sessions are created only after the terms are accepted; sign-in state is not read before that.
 - The live previews in the playback-controls and lyrics steps reuse the real `AppNowPlayingOverlay`, `NowPlayingScreen`, and `LyricsScreen`. `StartupPreviewPlaybackSource` plays an in-memory demo song and never touches the real player, queue, history, or audio focus.
-- The Now Playing and lyrics screens read and drive playback through `LocalNowPlayingPlaybackSource`; the default implementation forwards to `PlayerManager`. Add new playback reads or actions for these screens to that interface instead of calling `PlayerManager` from the screen. Entry points that change real data (queue, sleep timer, volume, add to playlist, comments, more options, lyric sharing) are gated by `secondaryActionsEnabled`.
+- The Now Playing and lyrics screens read and drive playback through `LocalNowPlayingPlaybackSource`; the default implementation forwards to `PlayerManager`. Add new playback reads or actions for these screens to that interface instead of calling `PlayerManager` from the screen. Entry points that change real data (queue, sleep timer, volume, add to playlist, comments, more options, lyric sharing) are gated by `secondaryActionsEnabled`. Every button of the demo player still responds to taps: the lyrics button switches pages as usual, the heart toggles in memory only, and the others use `rememberPreviewNotice` to say that they work once setup is finished.
 
 **`modules/platform/src/main/java/moe/ouom/neriplayer/platform/`**
 
@@ -380,7 +402,7 @@ Package-level calculation domains are isolated by the compiled-bytecode gate.
 - `AudioEffectsAudioSink` sits in front of the USB / system output sink and runs the `dsp/` engine of `:native` on 16 / 24 / 32-bit integer and float PCM.
 - When neutral or off, audio passes through unchanged and offload stays allowed.
 - USB exclusive output bypasses it by default to stay bit-perfect.
-- Effect configuration, built-in presets, codecs, and DSP parameter mapping live in `playback/effects` of `:model`. Parameter indices match `dsp/neri_dsp_params.h`.
+- Effect configuration, built-in presets, codecs, and DSP parameter mapping live in `playback/effects` of `:model`. Parameter indices match `native/dsp/neri_dsp_params.h` of NeriPlayer-Core, and `NeriDspParamsTest` compares them one by one.
 
 **Runtime and audio processing in `:playback:logic`**
 
@@ -517,8 +539,9 @@ Package-level calculation domains are isolated by the compiled-bytecode gate.
 **`modules/native/src/main/cpp/`**
 
 - `crash/`: native crash handling.
-- `dsp/`: PCM effects engine. Its host tests live in `tests/dsp/` and run separately from the USB host gate.
-- `cmake/`: shared compile options.
+- `dsp/`, `vocalsep/`, `lyricalign/`: JNI only. The effects engine, the transforms of vocal separation and lyric alignment are implemented in `np-submodule/NeriPlayer-Core/native`.
+- `tests/dsp/`: runs the host tests of Core and the crash signal test, separately from the USB host gate.
+- `cmake/`: shared compile options, and `NeriCoreSources.cmake`, which brings in Core.
 - `usb/` is split into `control/`, `exclusive/`, `feedback/`, `iso/`, `pcm/`, `uac1/`, and `uac2/`, with host tests in `tests/usb/`.
 - `third_party/libusb/`: third-party libusb and its Android configuration.
 - CMake targets link by responsibility, and the `:native` AAR supplies `lib_neri.so`.
@@ -543,7 +566,7 @@ Package-level calculation domains are isolated by the compiled-bytecode gate.
 #### Home, search, and platforms
 
 - `Explore` combines NetEase curated playlists, YouTube Music playlists, and platform-specific NetEase / Bilibili / YouTube Music search. It does not do mixed search.
-- In the default Chinese mode, `Home` shows local continue-listening, all available NetEase recommendation sources, and Radar playlists. International mode prioritizes YouTube Music home shelves.
+- With the region set to mainland China, `Home` shows local continue-listening, all available NetEase recommendation sources, and Radar playlists. With the International region it prioritizes YouTube Music home shelves.
 - The QQ Music entry in `Library` is still a placeholder.
 - Local artist categories are aggregated from the display artists of imported or saved local songs. They are not an online artist directory.
 - NetEase artist detail depends on NetEase artist metadata and endpoints.
@@ -571,6 +594,11 @@ Package-level calculation domains are isolated by the compiled-bytecode gate.
 
 - NetEase playback automatically tries lower qualities when the current one is unavailable.
 - Bilibili and local-audio fallbacks are off by default. Once the user enables them in onboarding or settings, they are tried when a track is restricted, has no playable result, or returns only a preview.
+- A local copy of a NetEase song is used before the online source, with no switch (#907):
+  - `LocalPlaybackUrls.checkLocalCache` checks the download index first, then `NeteaseLocalCopyIndex` (local files in local playlists whose `sourceStableKey` is `<song id>|netease|`, with the Local Files playlist taking priority).
+  - Matching is exact, by source tag only. Fuzzy matching on title, artist, and duration belongs to the opt-in local-audio fallback and must not move onto this path, or the wrong version could play even when the online source works.
+  - A copy that cannot be read (file deleted, grant lost) counts as no copy: the online source is used and no error is shown.
+  - The source tag comes from two places: `NERI_STABLE_KEY`, written by NeriPlayer when downloading, and the `musicId` decoded during scanning from the official client's `163 key(Don't modify):` comment (`NeteaseClientSongKey.kt`; only `music:` songs, not `dj:` podcast episodes).
 - The NetEase playlist detail cache serves fast display and failure fallback on the playlist detail page. Album details always refresh live.
 - Local "My Favorite Music" can sync recognizable NetEase songs to NetEase Liked Songs. It requires NetEase login and skips unsupported or existing songs.
 - The streaming cache uses `SimpleCache`.
@@ -643,6 +671,7 @@ Package-level calculation domains are isolated by the compiled-bytecode gate.
   - It only observes `currentSongFlow`, `isPlayingFlow`, and `playbackPositionFlow`; do not add report calls inside the playback core.
   - NetEase uploads desktop-client NCBL logs (`_plv` / `_pld`, Zstandard frame) named after the phone (`Settings.Global.DEVICE_NAME`, or maker + model when unset), with a device ID derived from the login and that name, so one account on two phones shows two devices and renaming the phone starts a new one. A test-account run on 2026-12-05 showed the old eapi weblog (`os=osx`, random device ID) listed as an unknown device in the full listening device history and missing from the weekly ranking, and the web weapi weblog listed as web and also missing from the weekly ranking, so do not switch back to either (#858).
   - Bilibili heartbeats use the same parameters as PiliPlus and are skipped while the account has history paused.
+  - The report target follows the song's identity, not the audio actually played: an online NetEase song that plays from a local copy is still that song, and a local file tagged with a NetEase source (`neteaseSongIdOfLocalCopyOrNull`) is reported to the matching song when played directly. Local files without a source tag are never reported.
   - Failed reports are only logged, never retried, and must not be treated as an expired login.
 - 32-bit high-resolution system output keeps the high-precision pipeline of regular system output and bypasses loudness normalization, channel balance, audio visualization, and in-app speed. When changing it, check the settings copy and tests together.
 - Local scans first return quick metadata, then a background task fills in title, artist, album, and cover. The first scan result is not the final form.
@@ -683,15 +712,15 @@ Package-level calculation domains are isolated by the compiled-bytecode gate.
 
 ### Extension Paths
 
-#### 1. Add an Explore search source
+#### 1. Modify Explore search for an existing platform
 
-Use this to bring a new platform into `Explore` search or discovery.
+Use this to change `Explore` search or discovery for NetEase Cloud Music, Bilibili, or YouTube Music.
 
-1. Implement the client in the `platform/<platform>/api` package of `:platform`. Put caching and business orchestration in the matching responsibility packages of the same library, and keep the package-level dependency rules between protocol and business.
-2. Add request, pagination, and state mapping in `ExploreViewModel`.
-3. Add the platform tab and result UI in `ExploreScreen` / host screens.
-4. For playback, connect to the `PlayerManager` source resolution chain.
-5. For downloads, complete `AudioDownloadManager` and the download metadata mapping.
+1. The client is in the `platform/<platform>/api` package of `:platform`. Caching and business orchestration are in the matching responsibility packages of the same library. Keep the package-level dependency rules between protocol and business.
+2. Request, pagination, and state mapping are in `ExploreViewModel`.
+3. The platform tabs and result UI are in `ExploreScreen` / host screens.
+4. If playback is affected, also check the `PlayerManager` source resolution chain.
+5. If downloads are affected, also check `AudioDownloadManager` and the download metadata mapping.
 
 #### 2. Add a playback metadata completion source
 
@@ -702,11 +731,11 @@ Use this for cover, lyrics, and track info completion.
 3. Register the route in the `AppContainer.searchManager` provider. Maintain and test matching and fallback rules in the `platform/lyrics` package of `:platform`.
 4. Add `MusicPlatform`, string resources, and debug probes as needed.
 
-#### 3. Add an online playback platform
+#### 3. Modify online playback for an existing platform
 
-1. Use `platform/bilibili/` or `platform/youtube/` in `:platform` as a reference for the client and playback repository design.
+1. The client and playback repository are in that platform's package in `:platform`, such as `platform/bilibili/` and `platform/youtube/`.
 2. For special headers, extend `core/player/engine/datasource/ConditionalHttpDataSourceFactory.kt`.
-3. Hook the platform into the URL resolution chain in `core/player/url/` and the matching `resolver/`.
+3. The URL resolution chain is in `core/player/url/` and the matching `resolver/`.
 4. Keep downloads, lyrics, covers, and playback stats clearly bounded. Cache and permanent downloads use separate implementations.
 5. To sync to NetEase Liked Songs, provide a stable NetEase song ID or a verifiable mapping, and reuse the candidate validation in `LocalPlaylistRepository`.
 
@@ -720,8 +749,8 @@ Use this for cover, lyrics, and track info completion.
 #### 5. Add a setting
 
 1. Register the key, default value, type, and UI metadata in `data/settings/AutoSettingsSchema.kt`.
-2. Simple switches use the KSP-generated `AutoSettingsRepository` and `AutoSettingsSwitchItems`.
-3. Settings with side effects, mutual exclusion, permissions, or startup snapshot needs use a handwritten setter.
+2. A plain setting is ready to use as `SettingsRepository.xxxFlow` and `setXxx(value)` once it is registered. KSP generates both, so do not write functions that only pass the call on. The UI of simple switches uses `AutoSettingsSwitchItems`.
+3. Settings with side effects, mutual exclusion, permissions, or startup snapshot needs use a handwritten setter. Register a setting with `access = SettingAccessMode.Wrapped` and wrap it in `SettingsRepository` when the app uses its own type for it or does more on save. Use `KeyOnly` when all reading and writing is handwritten.
 4. When a setting affects early startup, update the matching snapshot: `BootstrapSettingsSnapshot`, `ThemePreferenceSnapshot`, or `PlaybackPreferenceSnapshot`.
 5. Put the UI entry in the matching `SettingsPage` in `SettingsScreen.kt` or under `ui/screen/tab/settings/component/`.
 6. Settings page responsibilities:
@@ -731,7 +760,7 @@ Use this for cover, lyrics, and track info completion.
    - `SettingsPlaybackControlLayout.kt`: dialog state and preference change decisions for playback control position and size.
    - `SettingsPersonalizationContent.kt`: personalization and lyric appearance cards, each subscribing to the settings flow independently.
 7. When adding or renaming a setting, also update:
-   - localized strings
+   - strings in all 15 languages. `values/` is English, Simplified Chinese is in `values-zh/`, and lint fails when any language is missing one. Text shown only in debug builds goes into resource files with `debug` in the name, in English and Chinese only
    - `SettingsSearchIndex.kt` keywords
    - Settings page visibility / filter tests
    - `AutoSettingsGeneratedTest`
@@ -832,6 +861,9 @@ Verification commands:
 4. Japanese translation spacing separates kana from ordinary CJK text. When changing it, check both the app-side `resolveLyricTranslationExtraGap` and `resolveJapaneseLyricTranslationTopPadding` in the `:accompanist-lyrics-ui` submodule.
 5. Long-press on lyrics opens the share sheet. When changing gestures, also check tap-to-seek, manual lyric offset, and advanced lyric viewport scrolling.
 6. Lyric cards are shared as `FileProvider` cache files. When changing the output location, update `file_paths.xml` and cache cleanup too.
+7. Simplified/Traditional conversion is controlled by the `lyric_chinese_conversion_enabled` setting and happens only when lyrics are shown: the playback page goes through `LoadedLyricsState.inScript`, floating, Bluetooth and other external lyrics through `ReaderLyricScript`. Saving, downloading, editing, LAN sharing and word alignment always use the original text; lyric cards and copied text match what is on screen.
+8. The tables in `modules/lyrics/src/main/resources/chinese-script/` are generated from a pinned OpenCC release by `python3 -B tools_pub/lyrics/chinese_script_tables.py`; do not edit them by hand. A replacement must keep the length of the text, or word timings shift. For Simplified to Traditional, only words that a character-by-character pass gets wrong are kept, plus common words that stop matches across word boundaries (without `思念`, `思念的` becomes `思唸的`).
+9. Japanese and Korean songs also have lines written only in Chinese characters, and those must not be converted. A line with characters that Japanese does not use (你, 这, 们 and so on) is certainly Chinese; other lines written only in Chinese characters depend on their context. Originals and translations keep the same order throughout a song, so the first line of every moment forms one group and the lines after it another, and each group is judged on its own. A group mixed with kana or hangul counts as Chinese only if such characters appear in it and its lines in Chinese characters only number more than half of its foreign lines. A group without kana or hangul counts as Chinese, except that when the other group is foreign and none of those characters appear here, it needs more than half as many lines as the other group has foreign ones, so that Japanese backing vocals sung at the same moment stay untouched.
 
 #### 10. Modify storage usage and cache cleanup
 
@@ -930,8 +962,17 @@ Verification commands:
 ### Debugging & Logs
 
 - Developer Mode: tap the **version number** 7 times in Settings. A standalone `Debug` tab appears in the bottom bar.
-- Regular file logging is enabled only in Developer Mode.
-- Crash logs are written independently by `ExceptionHandler` / `NativeCrashHandler`, regardless of Developer Mode.
+- File logs are written to `Android/data/<package>/files/logs` while Developer Mode or "Always Record Logs" is on:
+  - `log_*.txt`: `NPLogger` entries at DEBUG and above, with time, process/thread, and level.
+  - `logcat_*.txt`: Developer Mode only. Continuously captures logcat for this app's UID, including framework, codec, native, and third-party library output. It reads the existing buffer at start, so the last lines of the previous process are there too. The app has no `READ_LOGS` permission and cannot see other apps or `system_server`.
+  - Each file starts with the version, device, memory, and power state. A file rolls over at 4 MB, and the directory keeps at most 40 files and 64 MB.
+- Logging follows the process, not the UI, so it also works when only a service is started. Entries logged before the switch is read are queued in memory and not lost.
+- Crash logs are written independently by `ExceptionHandler` / `NativeCrashHandler`, regardless of Developer Mode. JVM crash reports include the last 300 log entries before the crash.
+- Adding log points:
+  - A failure must leave its reason. Use `NPLogger.w/e` with the exception when a feature stops working, and `NPLogger.fallback` when there is another path. In a `runCatching` chain use `logFailure` / `logFallback`; both ignore coroutine cancellation.
+  - Include context that locates the problem (song id, platform, state, counts, duration). Summarize loops in one entry, and do not log per frame, per audio buffer, or per progress tick.
+  - Do not log cookies, tokens, passwords, QR keys, or invite secrets. `LogRedactor` masks them before writing as a safety net, not as a replacement for judgement. Use `playbackLogReference` for media URLs.
+  - Attach `logHttpDiagnostics(name)` to every new `OkHttpClient`. It records status, timing, and failure reasons for each request.
 - The Debug tab has YouTube, Bili, NetEase, Search, and Listen Together probes, plus regular log and crash log viewers.
 
 Windows:
@@ -1019,7 +1060,7 @@ Complete at least the following checks before submitting.
    ```
    - The host gate runs one fixed CTest set.
    - The Android build must produce a non-empty `lib_neri.so` for each of `arm64-v8a`, `armeabi-v7a`, `x86`, and `x86_64`.
-7. For DSP changes, run its host tests separately:
+7. After moving the Core submodule or changing the JNI of the DSP, run the host tests separately:
    ```bash
    cmake -S modules/native/src/main/cpp/tests/dsp -B .tmp/dsp-host -DCMAKE_BUILD_TYPE=Release
    cmake --build .tmp/dsp-host --parallel
@@ -1037,8 +1078,9 @@ Complete at least the following checks before submitting.
    - Protocol or room-state changes also need real create / join / ws flow verification.
 9. Where tests go:
    - Unit tests go in `src/test/` of the module under test, and host integration tests in `app/src/test/`.
+   - To show reviewers a page before and after a change, call `PagePictures.save(name, view)` in a test. CI on a pull request compares the pictures with the latest ones from the default branch, lists the pages that look different in the run summary, and puts them side by side in the `page-pictures-changes` artifact. It never fails the build. The page must not change with time or with each build.
    - Device or Compose UI tests go in `src/androidTest/` of the matching module, and app-host integration tests in `app/src/androidTest/`.
-10. When a behavior change touches the README, settings copy, user flows, or sync formats, update the docs too.
+10. When a behavior change touches the README, the user guide, settings copy, user flows, or sync formats, update the docs too.
 
 #### CRAP quality gate
 
@@ -1165,7 +1207,8 @@ Commit messages follow Conventional Commits, for example `feat: ...`, `fix: ...`
 
 - [Issues](https://github.com/cwuom/NeriPlayer/issues): bugs, feature requests, and improvements, one topic per Issue.
 - [Discussions Q&A](https://github.com/cwuom/NeriPlayer/discussions/categories/q-a): usage, settings, and compatibility questions.
-- [README_EN.md](./README_EN.md): features and usage.
+- [README_EN.md](./README_EN.md): installing and common questions.
+- [User guide](./docs/user-guide_EN.md): features and usage.
 - [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md): community code of conduct.
 
 For a large structural change, open an Issue first to align on direction.

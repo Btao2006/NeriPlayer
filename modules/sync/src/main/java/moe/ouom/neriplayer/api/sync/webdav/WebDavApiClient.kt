@@ -6,6 +6,7 @@ import moe.ouom.neriplayer.api.sync.http.SyncFileTransferLimits
 import moe.ouom.neriplayer.api.sync.http.syncTransportResult
 import moe.ouom.neriplayer.api.sync.http.suspendSyncTransportResult
 import okhttp3.Credentials
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -133,7 +134,7 @@ class WebDavApiClient(
                 if (error.statusCode == 404 || error.statusCode == 409) directoryProbe.requireExists(remoteUrl)
                 throw error
             }
-        }
+        }.onFailure { NPLogger.w(TAG, "Acquire WebDAV archive lease failed, knownSupported=$knownSupported", it) }
 
     fun archiveMaintenanceScope(manifestUrl: String): String {
         val resource = manifestUrl.toHttpUrl().newBuilder().fragment(null).build()
@@ -166,8 +167,7 @@ class WebDavApiClient(
                 parseFileContent(response, remoteUrl, cancel)
             }
             try {
-                if (lease != null) lease.executeCancellable(request, parse)
-                else executeWebDavArchiveRead(client.newCall(request.build()), parse)
+                executeCancellable(request, lease, parse)
             } catch (missing: WebDavFileNotFoundException) {
                 directoryProbe.requireExistsCancellable(remoteUrl, lease)
                 throw missing
@@ -235,6 +235,7 @@ class WebDavApiClient(
                     WebDavWriteResponse.parse(response, content, authFailureMessage, accessDeniedMessage)
                 }
             }
+            NPLogger.d(TAG, "WebDAV write answered: status=$statusCode, bytes=${content.size}, createOnly=$createOnly, unconditional=$allowUnconditionalWrite")
             if (statusCode == 404 || statusCode == 409) directoryProbe.requireExists(remoteUrl, lease)
             writeResult.getOrThrow()
         }.onFailure {
@@ -242,12 +243,22 @@ class WebDavApiClient(
         }
     }
 
-    fun listArchiveFiles(lease: WebDavArchiveLease): Result<List<WebDavArchiveEntry>> = syncTransportResult {
-        val request = Request.Builder().url(lease.root).header("Authorization", authorizationHeader).header("Depth", "1")
+    suspend fun listArchiveFiles(lease: WebDavArchiveLease): Result<List<WebDavArchiveEntry>> = suspendSyncTransportResult {
+        executeCancellable(listingRequest(lease.root), lease) { response, _ -> WebDavArchiveListing.read(response, lease.root) }
+    }.onFailure { NPLogger.w(TAG, "List WebDAV archive files failed", it) }
+
+    /** 归档目录里各对象当前的 ETag，不要求服务器支持锁或强 ETag */
+    suspend fun listArchiveETags(manifestUrl: String, lease: WebDavArchiveLease?): Result<Map<String, String>> = suspendSyncTransportResult {
+        val root = lease?.root ?: WebDavArchiveLease.collectionRoot(manifestUrl)
+        // query 可能选择其它资源视图，列出来的不一定是同一批对象
+        if (root.encodedQuery != null) emptyMap()
+        else executeCancellable(listingRequest(root), lease) { response, _ -> WebDavArchiveListing.readETags(response, root) }
+    }.onFailure { NPLogger.w(TAG, "List WebDAV archive ETags failed, objects will be downloaded for verification", it) }
+
+    private fun listingRequest(root: HttpUrl): Request.Builder =
+        Request.Builder().url(root).header("Authorization", authorizationHeader).header("Depth", "1")
             .method("PROPFIND", "<d:propfind xmlns:d=\"DAV:\"><d:prop><d:resourcetype/><d:getetag/></d:prop></d:propfind>"
                 .toRequestBody("application/xml; charset=utf-8".toMediaType()))
-        execute(request, lease) { response, _ -> WebDavArchiveListing.read(response, lease.root) }
-    }
 
     fun deleteArchiveObject(entry: WebDavArchiveEntry, lease: WebDavArchiveLease): Result<Unit> = syncTransportResult {
         require(WebDavArchiveListing.isOwnedPath(entry.path) && WebDavArchiveListing.isStrongETag(entry.etag)) { "Invalid WebDAV archive deletion" }
@@ -261,7 +272,11 @@ class WebDavApiClient(
                 else -> throw WebDavApiException(response.code, "Failed to delete unreferenced WebDAV archive object")
             }
         }
-    }
+    }.onFailure { NPLogger.w(TAG, "Delete WebDAV archive object failed: path=${entry.path}", it) }
+
+    private suspend fun <T> executeCancellable(request: Request.Builder, lease: WebDavArchiveLease?, parse: (Response, () -> Unit) -> T): T =
+        if (lease != null) lease.executeCancellable(request, parse)
+        else executeWebDavArchiveRead(client.newCall(request.build()), parse)
 
     private fun <T> execute(request: Request.Builder, lease: WebDavArchiveLease?, parse: (Response, () -> Unit) -> T): T {
         if (lease != null) return lease.execute(request, parse)

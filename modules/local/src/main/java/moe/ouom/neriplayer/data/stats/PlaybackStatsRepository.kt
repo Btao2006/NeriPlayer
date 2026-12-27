@@ -39,6 +39,7 @@ import moe.ouom.neriplayer.data.sync.github.SyncPlaybackStatMapper
 import moe.ouom.neriplayer.data.sync.github.SyncPlaybackStatProjection
 import moe.ouom.neriplayer.common.locale.LanguageManager
 import moe.ouom.neriplayer.data.model.SongItem
+import moe.ouom.neriplayer.data.model.extension.SongLabels
 import moe.ouom.neriplayer.data.model.stats.TrackStat
 import moe.ouom.neriplayer.data.model.sync.SyncTrackStat
 import moe.ouom.neriplayer.data.model.sync.SyncPlaybackStatBucket
@@ -51,7 +52,11 @@ import moe.ouom.neriplayer.data.sync.runtime.dataset.SyncPlaybackSource
 import java.time.LocalDate
 import java.time.ZoneId
 import moe.ouom.neriplayer.data.local.database.store.stats.readListeningReport
+import moe.ouom.neriplayer.data.stats.history.PlaybackHistoryReader
+import moe.ouom.neriplayer.data.stats.insight.TrackMatches
+import moe.ouom.neriplayer.data.stats.insight.TrackMoodExchange
 import moe.ouom.neriplayer.data.stats.report.ListeningReport
+import moe.ouom.neriplayer.data.stats.report.ListeningReportWindow
 import moe.ouom.neriplayer.data.stats.report.ListeningReportPeriod
 import java.io.IOException
 import java.util.UUID
@@ -79,6 +84,7 @@ class PlaybackStatsRepository internal constructor(
     private val readDeviceId: () -> String = { SecureTokenStorage(app).getOrCreateDeviceId() }
 ) {
     private val gson = Gson()
+    private val moods = TrackMoodExchange { roomStore.database }
     private val mutex = Mutex()
     private val captureCacheMutex = Mutex()
     private var warmCapture: WarmPlaybackCapture? = null
@@ -107,6 +113,7 @@ class PlaybackStatsRepository internal constructor(
             var state = roomStore.readPrimaryState()
             roomStore.cleanupAbandonedSnapshots()
             if (state == null) {
+                NPLogger.i("PlaybackStatsRepo", "No Room playback statistics yet, importing legacy files")
                 PlaybackStatsLegacyImporter(app, gson, roomStore).migrate()
                 state = checkNotNull(roomStore.readPrimaryState())
                 LegacyJsonCleanupRequests.schedule(app, "playback-stats-import")
@@ -114,6 +121,7 @@ class PlaybackStatsRepository internal constructor(
             _clearedAt.value = state.clearedAt
             initialLoadFailure = null
             initialized = true
+            NPLogger.i("PlaybackStatsRepo", "Playback statistics ready: revision=${state.revision}, clearedAt=${state.clearedAt}")
             startClearObservationLocked()
             drainPendingLocked()
             true
@@ -190,7 +198,7 @@ class PlaybackStatsRepository internal constructor(
             requireInitializedLocked()
             val deviceId = readDeviceId()
             check(deviceId.isNotBlank()) { "Playback counter device identity unavailable" }
-            val accepted = roomStore.enqueueDelta(eventId, gson.toJson(song.toStatisticsMetadata()), listenedMs.coerceAtLeast(0), count,
+            val accepted = roomStore.enqueueDelta(eventId, gson.toJson(SongLabels.original(song).toStatisticsMetadata()), listenedMs.coerceAtLeast(0), count,
                 playedAt, deviceId, observedClearedAt, observeCurrentClear = true, playedZone = playedZone)
             // 入队已经是持久确认，应用失败由后续 drain 重试，不能让调用方重复增加计数
             pendingWrites = true
@@ -233,7 +241,7 @@ class PlaybackStatsRepository internal constructor(
             PlaybackStatsRoomExportCapture.open(roomStore)
         }
         try {
-            capture.export(app, sink::appendTracks, sink::appendBuckets, projection)
+            capture.export(app, { sink.appendTracks(moods.attach(it)) }, sink::appendBuckets, projection)
             PlaybackStatsCapturedState(capture.state.revision, capture.state.clearedAt, capture.state.counterEpochStartedAt)
         } finally {
             withContext(NonCancellable) { capture.release() }
@@ -302,7 +310,7 @@ class PlaybackStatsRepository internal constructor(
         }
         val borrowed = try { store.retainValidated(cached.playback) }
         catch (failure: IOException) {
-            NPLogger.w("PlaybackStatsRepo", "Warm playback capture unavailable; recapturing the primary store: ${failure.message}")
+            NPLogger.w("PlaybackStatsRepo", "Warm playback capture unavailable; recapturing the primary store", failure)
             invalidateCaptureLocked()
             return null
         }
@@ -362,7 +370,7 @@ class PlaybackStatsRepository internal constructor(
             writer.name("playbackStats").beginArray()
             var bucketsStarted = false
             capture.export(app, { page ->
-                page.forEach { gson.toJson(it, SyncTrackStat::class.java, writer) }
+                moods.attach(page).forEach { gson.toJson(it, SyncTrackStat::class.java, writer) }
             }, { page ->
                 if (!bucketsStarted) { writer.endArray().name("playbackStatBuckets").beginArray(); bucketsStarted = true }
                 page.forEach { gson.toJson(it, SyncPlaybackStatBucket::class.java, writer) }
@@ -404,6 +412,10 @@ class PlaybackStatsRepository internal constructor(
         }
     }
 
+    /** 记下其他设备认出来的情绪，旧匹配留下的除外 */
+    suspend fun learnMoods(source: SyncPlaybackSource, matches: TrackMatches) =
+        withContext(Dispatchers.IO) { moods.learn(source, matches) }
+
     suspend fun getStatForTrack(identityKey: String): TrackStat? = withContext(Dispatchers.IO) {
         if (!awaitInitialized()) throw IOException("Playback statistics unavailable", initialLoadFailure)
         roomStore.readTrack(identityKey)
@@ -414,10 +426,20 @@ class PlaybackStatsRepository internal constructor(
         roomStore.readTracks(identityKeys)
     }
 
-    suspend fun readListeningReport(period: ListeningReportPeriod): ListeningReport = withContext(Dispatchers.IO) {
-        if (!awaitInitialized()) throw IOException("Playback statistics unavailable", initialLoadFailure)
+    suspend fun readListeningReport(period: ListeningReportPeriod): ListeningReport {
         val zone = ZoneId.systemDefault()
-        roomStore.readListeningReport(period, LocalDate.now(zone), zone)
+        return readListeningReport(period.window(LocalDate.now(zone), zone))
+    }
+
+    suspend fun readListeningReport(window: ListeningReportWindow): ListeningReport = withContext(Dispatchers.IO) {
+        if (!awaitInitialized()) throw IOException("Playback statistics unavailable", initialLoadFailure)
+        roomStore.readListeningReport(window)
+    }
+
+    val history: PlaybackHistoryReader by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        PlaybackHistoryReader(roomStore) {
+            if (!awaitInitialized()) throw IOException("Playback statistics unavailable", initialLoadFailure)
+        }
     }
 
     suspend fun readInsights(query: PlaybackStatsQuery, rankLimit: Int = 10): PlaybackStatsInsights = withContext(Dispatchers.IO) {
@@ -448,6 +470,7 @@ class PlaybackStatsRepository internal constructor(
                 val state = roomStore.clear(System.currentTimeMillis())
                 _clearedAt.value = state.clearedAt
                 pendingWrites = false
+                NPLogger.i("PlaybackStatsRepo", "Playback statistics cleared: clearedAt=${state.clearedAt}")
                 triggerSync()
             }
         }
@@ -461,6 +484,7 @@ class PlaybackStatsRepository internal constructor(
                 requireInitializedLocked()
                 if (!drainPendingLocked()) throw IOException("Playback statistics have pending journal entries")
                 roomStore.removeTracks(keys)
+                NPLogger.i("PlaybackStatsRepo", "Playback statistics removed for ${keys.size} tracks")
                 triggerSync()
             }
         }
@@ -470,11 +494,14 @@ class PlaybackStatsRepository internal constructor(
         mergeBackupStatistics(playbackStatsClearedAt, respectLocalClear) { access, id, barrier ->
             access.mergeLegacyBackup(id, syncStats, syncDailyStats, barrier, respectLocalClear)
         }
+        moods.learn(syncStats, TrackMatches.None)
     }
 
-    suspend fun applyMergedStats(source: SyncPlaybackSource, playbackStatsClearedAt: Long, respectLocalClear: Boolean = true) {
-        mergeBackupStatistics(playbackStatsClearedAt, respectLocalClear) { access, id, barrier ->
-            access.mergeLegacyBackup(id, source, barrier, respectLocalClear, app)
+    suspend fun applyMergedStats(source: SyncPlaybackSource, playbackStatsClearedAt: Long, respectLocalClear: Boolean = true, matches: TrackMatches = TrackMatches.None) {
+        moods.learnAfter(source, matches) { readOnce ->
+            mergeBackupStatistics(playbackStatsClearedAt, respectLocalClear) { access, id, barrier ->
+                access.mergeLegacyBackup(id, readOnce, barrier, respectLocalClear, app)
+            }
         }
     }
 
@@ -515,7 +542,7 @@ class PlaybackStatsRepository internal constructor(
             SecureTokenStorage(app).markSyncMutation()
             GitHubSyncWorker.scheduleDelayedSync(app, triggerByUserAction = false, markMutation = false, initialDelayMs = PLAYBACK_STATS_SYNC_DELAY_MS)
             WebDavSyncWorker.scheduleDelayedSync(app, triggerByUserAction = false, markMutation = false, initialDelayMs = PLAYBACK_STATS_SYNC_DELAY_MS)
-        }
+        }.onFailure { NPLogger.w("PlaybackStatsRepo", "Failed to schedule sync after a playback statistics change", it) }
     }
 
     companion object {

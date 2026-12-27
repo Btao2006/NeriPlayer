@@ -33,7 +33,6 @@ inline constexpr int kCancelDrainDeadlineMs = 3000;
 inline constexpr int kQuarantineDrainLogIntervalMs = 10000;
 inline constexpr int kQuarantineTotalTimeoutMs = 30000;
 inline constexpr size_t kMaximumParkedHandles = 8;
-inline constexpr size_t kMaximumHardRetainedHandles = 4;
 inline constexpr int kFirstTransferCompletionTimeoutMs = 3000;
 inline constexpr int kTransferCompletionStallTimeoutMs = 1500;
 inline constexpr int kInterfaceTransitionCooldownMs = 1500;
@@ -49,6 +48,7 @@ std::shared_ptr<UsbExclusiveHandle> acquireHandle(jlong token);
 jlong registerHandle(const std::shared_ptr<UsbExclusiveHandle>& handle);
 std::shared_ptr<UsbExclusiveHandle> takeHandle(jlong token);
 bool closeHandleInternal(const std::shared_ptr<UsbExclusiveHandle>& handle);
+bool reserveDrainSlot(const std::shared_ptr<UsbExclusiveHandle>& handle);
 void serviceParkedHandlesOnce() noexcept;
 
 const char* libusbErrName(int rc);
@@ -79,6 +79,8 @@ bool shouldStopTransferSubmission(const UsbExclusiveHandle* handle);
 const char* sourceName(StreamSource source);
 bool feedbackTransfersOutstanding(const UsbExclusiveHandle* handle);
 bool streamTransfersOutstanding(const UsbExclusiveHandle* handle);
+// 传输数组、事件线程或反馈传输集任一尚未回收
+bool streamResourcesPending(const UsbExclusiveHandle* handle);
 void freeTransfers(UsbExclusiveHandle* handle);
 bool startStreamingSafely(UsbExclusiveHandle* handle, StreamSource source) noexcept;
 bool stopStreamingInternal(UsbExclusiveHandle* handle);
@@ -131,6 +133,6 @@ void finishClosedUsbResources(UsbExclusiveHandle* handle);
 void applyBitPerfectFeatureUnits(UsbExclusiveHandle* handle);
 void releaseFeatureUnits(UsbExclusiveHandle* handle, bool restoreDevice);
 bool setHardwareVolumeFraction(UsbExclusiveHandle* handle, float fraction);
-bool hasHardwareVolume(UsbExclusiveHandle* handle);
+neri::usb::control::HardwareVolumeMode hardwareVolumeMode(UsbExclusiveHandle* handle);
 
 } // namespace neri::usb::exclusive

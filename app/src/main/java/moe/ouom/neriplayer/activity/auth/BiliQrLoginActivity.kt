@@ -2,6 +2,7 @@ package moe.ouom.neriplayer.activity.auth
 
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
@@ -52,6 +53,7 @@ import org.json.JSONObject
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
 import moe.ouom.neriplayer.R as AppR
+import moe.ouom.neriplayer.ui.i18n.describeFailure
 
 class BiliQrLoginActivity : ComponentActivity() {
 
@@ -59,7 +61,6 @@ class BiliQrLoginActivity : ComponentActivity() {
         const val RESULT_COOKIE = BiliWebLoginActivity.RESULT_COOKIE
         private const val LOG_TAG = "NERI-BiliQrLogin"
         private const val POLL_INTERVAL_MS = 1_500L
-        private const val QR_SIZE_DP = 216
         private const val BILI_PINK = 0xFFFB7299.toInt()
     }
 
@@ -67,6 +68,7 @@ class BiliQrLoginActivity : ComponentActivity() {
     private var foregroundWebLoginToken: AutoCloseable? = null
     private var pollJob: Job? = null
     private var hasReturned = false
+    private var sizes: QrLoginSizes? = null
     private lateinit var qrImage: ImageView
     private lateinit var statusText: TextView
     private lateinit var hintText: TextView
@@ -78,7 +80,7 @@ class BiliQrLoginActivity : ComponentActivity() {
     private val webLoginLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        NPLogger.d(LOG_TAG, "Web fallback resultCode=${result.resultCode}")
+        NPLogger.i(LOG_TAG, "Web fallback resultCode=${result.resultCode}")
         if (result.resultCode == RESULT_OK) {
             hasReturned = true
             setResult(RESULT_OK, result.data)
@@ -105,8 +107,13 @@ class BiliQrLoginActivity : ComponentActivity() {
         pollJob?.cancel()
         foregroundWebLoginToken?.close()
         foregroundWebLoginToken = null
-        NPLogger.d(LOG_TAG, "QR login activity destroyed")
+        NPLogger.i(LOG_TAG, "QR login activity destroyed: returned=$hasReturned, pollRounds=$pollRound")
         super.onDestroy()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        sizes?.fitWindow()
     }
 
     private fun buildLayout() {
@@ -155,9 +162,6 @@ class BiliQrLoginActivity : ComponentActivity() {
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(24.dp(), 22.dp(), 24.dp(), 48.dp())
         }
-        val qrCardSizePx = minOf(240.dp(), resources.displayMetrics.widthPixels - 96.dp()).coerceAtLeast(204.dp())
-        val qrImageSizePx = minOf(QR_SIZE_DP.dp(), qrCardSizePx - 24.dp()).coerceAtLeast(180.dp())
-        val actionWidthPx = minOf(420.dp(), resources.displayMetrics.widthPixels - 48.dp()).coerceAtLeast(228.dp())
 
         val titleText = TextView(this).apply {
             text = getString(AppR.string.bili_qr_login_title)
@@ -181,9 +185,7 @@ class BiliQrLoginActivity : ComponentActivity() {
             setCardBackgroundColor(Color.WHITE)
             useCompatPadding = false
             preventCornerOverlap = true
-            layoutParams = LinearLayout.LayoutParams(qrCardSizePx, qrCardSizePx).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-            }
+            layoutParams = wrapContentCentered()
         }
         qrImage = ImageView(this).apply {
             background = roundedBackground(Color.WHITE, 22.dp())
@@ -191,7 +193,7 @@ class BiliQrLoginActivity : ComponentActivity() {
             scaleType = ImageView.ScaleType.FIT_CENTER
             adjustViewBounds = false
             setPadding(2.dp(), 2.dp(), 2.dp(), 2.dp())
-            layoutParams = FrameLayout.LayoutParams(qrImageSizePx, qrImageSizePx, Gravity.CENTER)
+            layoutParams = FrameLayout.LayoutParams(0, 0, Gravity.CENTER)
         }
         qrCard.addView(qrImage)
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleSmall).apply {
@@ -224,6 +226,7 @@ class BiliQrLoginActivity : ComponentActivity() {
             insetBottom = 0
             backgroundTintList = ColorStateList.valueOf(BILI_PINK)
             setTextColor(onPrimary)
+            outlineWhenFocused(onSurface)
             setOnClickListener { startQrLogin() }
         }
         webFallbackButton = MaterialButton(this).apply {
@@ -232,9 +235,9 @@ class BiliQrLoginActivity : ComponentActivity() {
             minHeight = 50.dp()
             insetTop = 0
             insetBottom = 0
-            strokeWidth = 0
             backgroundTintList = ColorStateList.valueOf(ColorUtils.blendARGB(surface, BILI_PINK, 0.10f))
             setTextColor(BILI_PINK)
+            outlineWhenFocused(onSurface)
             setOnClickListener { openWebFallback() }
         }
 
@@ -246,11 +249,12 @@ class BiliQrLoginActivity : ComponentActivity() {
         content.addVerticalSpace(14)
         content.addView(statusText, wrapContentCentered())
         content.addVerticalSpace(10)
-        content.addView(hintText, fixedWidthWrapHeight(actionWidthPx))
+        content.addView(hintText, wrapContentCentered())
         content.addVerticalSpace(16)
-        content.addView(retryButton, fixedWidthWrapHeight(actionWidthPx))
+        content.addView(retryButton, wrapContentCentered())
         content.addVerticalSpace(10)
-        content.addView(webFallbackButton, fixedWidthWrapHeight(actionWidthPx))
+        content.addView(webFallbackButton, wrapContentCentered())
+        sizes = QrLoginSizes(qrCard, qrImage, listOf(hintText, retryButton, webFallbackButton)).also(QrLoginSizes::fitWindow)
 
         val scrollView = ScrollView(this).apply {
             isFillViewport = true
@@ -282,7 +286,7 @@ class BiliQrLoginActivity : ComponentActivity() {
         pollJob?.cancel()
         qrClient.reset()
         pollRound = 0
-        NPLogger.d(LOG_TAG, "Start QR login")
+        NPLogger.i(LOG_TAG, "Start QR login")
         pollJob = lifecycleScope.launch {
             setLoadingState(true)
             setStatus(getString(AppR.string.bili_qr_login_loading))
@@ -293,14 +297,14 @@ class BiliQrLoginActivity : ComponentActivity() {
                 withContext(Dispatchers.IO) { qrClient.createSession() }
             }.getOrElse { error ->
                 setLoadingState(false)
-                setErrorStatus(getString(AppR.string.bili_qr_login_failed, error.readableMessage()))
+                setErrorStatus(getString(AppR.string.bili_qr_login_failed, resources.describeFailure(error)))
                 NPLogger.w(LOG_TAG, "Create QR login session failed", error)
                 return@launch
             }
-            NPLogger.d(LOG_TAG, "QR session ready key=${session.key.take(4)}...${session.key.takeLast(4)}")
+            NPLogger.i(LOG_TAG, "QR session ready keyLength=${session.key.length}")
 
             val bitmap = withContext(Dispatchers.Default) {
-                createQrBitmap(session.qrContent, QR_SIZE_DP.dp())
+                createQrBitmap(session.qrContent, QR_LOGIN_IMAGE_DP.dp())
             }
             qrImage.setImageBitmap(bitmap)
             setLoadingState(false)
@@ -316,7 +320,7 @@ class BiliQrLoginActivity : ComponentActivity() {
             val check = runCatching {
                 withContext(Dispatchers.IO) { qrClient.checkLogin(session) }
             }.getOrElse { error ->
-                setErrorStatus(getString(AppR.string.bili_qr_login_failed, error.readableMessage()))
+                setErrorStatus(getString(AppR.string.bili_qr_login_failed, resources.describeFailure(error)))
                 NPLogger.w(LOG_TAG, "Check QR login failed", error)
                 return
             }
@@ -359,13 +363,13 @@ class BiliQrLoginActivity : ComponentActivity() {
             cookies.forEach { (key, value) -> put(key, value) }
         }.toString()
         setResult(RESULT_OK, Intent().putExtra(RESULT_COOKIE, json))
-        NPLogger.d(LOG_TAG, "QR login OK, cookie keys=${cookies.keys}")
+        NPLogger.i(LOG_TAG, "QR login OK, cookie keys=${cookies.keys}")
         finish()
     }
 
     private fun openWebFallback() {
         pollJob?.cancel()
-        NPLogger.d(LOG_TAG, "Open web fallback login")
+        NPLogger.i(LOG_TAG, "Open web fallback login")
         webLoginLauncher.launch(loginIntent(this, BiliWebLoginActivity::class.java))
     }
 
@@ -376,8 +380,9 @@ class BiliQrLoginActivity : ComponentActivity() {
     }
 
     private fun setStatus(text: String) {
+        // 轮询每轮都会重设同一句状态，只记变化
+        if (statusText.text?.toString() != text) NPLogger.i(LOG_TAG, "UI status=$text")
         statusText.text = text
-        NPLogger.d(LOG_TAG, "UI status=$text")
         val surface = statusText.materialColor(com.google.android.material.R.attr.colorSurface, Color.WHITE)
         statusText.setTextColor(BILI_PINK)
         statusText.background = roundedBackground(ColorUtils.blendARGB(surface, BILI_PINK, 0.11f), 20.dp())
@@ -414,10 +419,6 @@ class BiliQrLoginActivity : ComponentActivity() {
         }
     }
 
-    private fun Throwable.readableMessage(): String {
-        return message ?: javaClass.simpleName
-    }
-
     private fun LinearLayout.addVerticalSpace(heightDp: Int) {
         addView(
             View(context),
@@ -433,15 +434,6 @@ class BiliQrLoginActivity : ComponentActivity() {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         )
-    }
-
-    private fun fixedWidthWrapHeight(widthPx: Int): LinearLayout.LayoutParams {
-        return LinearLayout.LayoutParams(
-            widthPx,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply {
-            gravity = Gravity.CENTER_HORIZONTAL
-        }
     }
 
     private fun wrapContentCentered(): LinearLayout.LayoutParams {

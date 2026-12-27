@@ -16,6 +16,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -73,6 +74,47 @@ class PlaybackQueueRoomStoreRobolectricTest {
     }
 
     @Test
+    fun `queues longer than one read page keep every song in order`() = runBlocking {
+        val playlist = (1L..200L).map { song(it, null) }
+        val state = PersistedState(
+            playlist = playlist, index = 150,
+            shuffleEnabled = true, shuffleRestorePlaylist = playlist.reversed() + song(201L, null), shuffleRestoreIndex = 49
+        )
+
+        store.replaceSnapshot(state, now = 20L)
+
+        assertEquals(state, store.readIfRoomPrimary())
+    }
+
+    @Test
+    fun `main and shuffle queues share lyric text after a restore`() = runBlocking {
+        val lyric = "[00:01.00]队列里的同一段歌词\n".repeat(20)
+        val edited = song(1L, MusicPlatform.QQ_MUSIC).copy(
+            matchedLyric = lyric, matchedTranslatedLyric = lyric, matchedRomanizedLyric = lyric,
+            originalLyric = lyric, originalTranslatedLyric = lyric, originalRomanizedLyric = lyric
+        )
+        store.replaceSnapshot(
+            PersistedState(
+                playlist = listOf(edited), index = 0,
+                shuffleEnabled = true, shuffleRestorePlaylist = listOf(edited), shuffleRestoreIndex = 0
+            ),
+            now = 20L
+        )
+
+        val state = requireNotNull(store.readSnapshotIfRoomPrimary()).state
+        val restored = state.playlist + requireNotNull(state.shuffleRestorePlaylist)
+
+        val expected = restored.first().matchedLyric
+        assertEquals(lyric, expected)
+        restored.forEach { song ->
+            listOf(
+                song.matchedLyric, song.matchedTranslatedLyric, song.matchedRomanizedLyric,
+                song.originalLyric, song.originalTranslatedLyric, song.originalRomanizedLyric
+            ).forEach { assertSame(expected, it) }
+        }
+    }
+
+    @Test
     fun `room main and shuffle queues retain explicit sources across incremental playback updates`() = runBlocking {
         val reference = "content://media/external/audio/media/7"
         val scanned = SongItem(
@@ -86,7 +128,7 @@ class PlaybackQueueRoomStoreRobolectricTest {
             shuffleRestorePlaylist = listOf(scanned.toPersistedSongItem()), shuffleRestoreIndex = 0
         ), now = 21L)
         store.updatePlaybackState(PersistedPlaybackState(index = 0, positionMs = 1_500L,
-            shouldResumePlayback = true, shuffleEnabled = true), now = 22L)
+            shouldResumePlayback = true, shuffleEnabled = true), shuffleRestoreIndex = 0, now = 22L)
 
         val restored = requireNotNull(store.readIfRoomPrimary())
 
@@ -112,7 +154,7 @@ class PlaybackQueueRoomStoreRobolectricTest {
     }
 
     @Test
-    fun `playback updates keep the shuffle restore index only while shuffle stays on`() = runBlocking {
+    fun `playback updates store the shuffle restore index only while shuffle stays on`() = runBlocking {
         store.replaceSnapshot(
             PersistedState(
                 playlist = listOf(song(1L, null)),
@@ -124,12 +166,12 @@ class PlaybackQueueRoomStoreRobolectricTest {
             now = 30L
         )
 
-        store.updatePlaybackState(PersistedPlaybackState(index = 0, positionMs = 500L, shuffleEnabled = true), now = 31L)
+        store.updatePlaybackState(PersistedPlaybackState(index = 0, positionMs = 500L, shuffleEnabled = true), shuffleRestoreIndex = 2, now = 31L)
         val stillShuffled = store.readIfRoomPrimary()
-        store.updatePlaybackState(PersistedPlaybackState(index = 0, shuffleEnabled = false), now = 32L)
+        store.updatePlaybackState(PersistedPlaybackState(index = 0, shuffleEnabled = false), shuffleRestoreIndex = 2, now = 32L)
         val unshuffled = store.readIfRoomPrimary()
 
-        assertEquals(0, stillShuffled?.shuffleRestoreIndex)
+        assertEquals(2, stillShuffled?.shuffleRestoreIndex)
         assertEquals(500L, stillShuffled?.positionMs)
         assertNull(unshuffled?.shuffleRestoreIndex)
         assertNull(unshuffled?.shuffleRestorePlaylist)
@@ -137,7 +179,7 @@ class PlaybackQueueRoomStoreRobolectricTest {
 
     @Test
     fun `playback update on an empty store creates a fresh state`() = runBlocking {
-        store.updatePlaybackState(PersistedPlaybackState(index = 3, shuffleEnabled = true), now = 40L)
+        store.updatePlaybackState(PersistedPlaybackState(index = 3, shuffleEnabled = true), shuffleRestoreIndex = null, now = 40L)
 
         val state = store.readIfRoomPrimary()
 

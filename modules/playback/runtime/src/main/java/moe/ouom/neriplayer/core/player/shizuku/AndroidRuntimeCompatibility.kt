@@ -1,6 +1,6 @@
 package moe.ouom.neriplayer.core.player.shizuku
 
-import android.util.Log
+import moe.ouom.neriplayer.common.logging.NPLogger
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 
 /** Process-local Android compatibility setup used before any hidden framework API is touched. */
@@ -19,17 +19,20 @@ object AndroidRuntimeCompatibility {
         "Landroid/os/ServiceManager;",
         // 魅族状态栏歌词的私有通知 flag
         "Landroid/app/Notification;",
+        // 竖排歌词小岛的背景模糊图层
+        "Landroid/view/ViewRootImpl;",
+        "Lcom/android/internal/graphics/drawable/BackgroundBlurDrawable;",
     )
 
     fun installHiddenApiExemptions() {
         runCatching { HiddenApiBypass.addHiddenApiExemptions(*HIDDEN_API_SIGNATURE_PREFIXES.toTypedArray()) }
             .onSuccess { installed ->
                 if (installed) {
-                    Log.i(TAG, "Hidden API exemptions installed for process")
+                    NPLogger.i(TAG, "Hidden API exemptions installed for process")
                 } else {
-                    Log.w(TAG, "Hidden API exemptions were rejected by the runtime")
+                    NPLogger.w(TAG, "Hidden API exemptions were rejected by the runtime")
                 }
             }
-            .onFailure { Log.w(TAG, "Unable to install hidden API exemptions", it) }
+            .onFailure { NPLogger.w(TAG, "Unable to install hidden API exemptions", it) }
     }
 }

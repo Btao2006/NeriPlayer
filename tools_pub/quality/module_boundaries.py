@@ -39,7 +39,10 @@ PLAYER_POLICY_FAMILIES = tuple(
     f"core/player/policy/{family}"
     for family in ("audio", "command", "offload", "pending", "progress", "service", "skip", "storage", "wake")
 )
-PLAYER_AUDIO_FAMILIES = ("core/player/audio/processing", "core/player/audio/reactive")
+PLAYER_AUDIO_FAMILIES = (
+    "core/player/audio/processing", "core/player/audio/reactive", "core/player/audio/analysis",
+    "core/player/audio/live",
+)
 DOWNLOAD_RULE_FAMILIES = (
     "core/download/admission",
     "core/download/execution/state",
@@ -81,6 +84,7 @@ ALLOWED_DEPENDENCIES = {
     ":common": set(),
     ":native": set(),
     ":network": {":common"},
+    ":mod": {":common", MODEL_MODULE, ":network"},
     MODEL_MODULE: set(),
     ":database": {MODEL_MODULE},
     ":playback:logic": {":common", MODEL_MODULE},
@@ -157,6 +161,7 @@ PACKAGE_OWNERS = {
     "moe.ouom.neriplayer.platform.youtube.playlist": ":platform",
     "moe.ouom.neriplayer.platform.bilibili": ":platform",
     "moe.ouom.neriplayer.network": ":network",
+    "moe.ouom.neriplayer.mod": ":mod",
     "moe.ouom.neriplayer.lyrics": ":lyrics",
     "moe.ouom.neriplayer.data.local.platform": ":local",
     "moe.ouom.neriplayer.core.player.queue": ":playback:logic",
@@ -214,6 +219,26 @@ PACKAGE_DEPENDENCY_RULES = (
     (("platform.lyrics",), {":common", MODEL_MODULE}, ("platform.lyrics.api", "platform.search.api", "platform.youtube.api"),
      PROVIDER_PARSER_REFERENCES),
 )
+
+INTERFACE_ROOT = "app/src/main/java/moe/ouom/neriplayer"
+INTERFACE_HOST = "ui/AppBigScreenHost.kt"
+DEVICE_INTERFACES = ("ui.tv", "ui.car")
+
+
+def verify_device_interfaces(root, errors):
+    """TV and car pages only share ui.bigscreen; nothing but the host knows a device interface."""
+    source_root = root / INTERFACE_ROOT
+    for source in source_files(source_root) if source_root.is_dir() else ():
+        label = source.relative_to(source_root).as_posix()
+        if label == INTERFACE_HOST:
+            continue
+        own = next((name for name in DEVICE_INTERFACES if label.startswith(name.replace(".", "/") + "/")), None)
+        text = SOURCE_COMMENTS_AND_LITERALS.sub(" ", source.read_text())
+        for reference in sorted(set(PROJECT_SOURCE_REFERENCE.findall(text))):
+            target = next((name for name in DEVICE_INTERFACES
+                           if reference.startswith(f"{PROJECT_PACKAGE}{name}.")), None)
+            if target and target != own:
+                errors.append(f"{INTERFACE_ROOT}/{label}: only {INTERFACE_HOST} and {target} itself may use {reference}")
 
 
 def owned_modules(root, errors):
@@ -380,6 +405,7 @@ def verify(root):
     modules = owned_modules(root, errors)
     if not modules:
         return errors or ["No owned library modules declared"]
+    verify_device_interfaces(root, errors)
     settings = (root / "settings.gradle.kts").read_text()
     declared = set(MODULE_INCLUDE.findall(settings))
     registered_locations = set(OWNED_INCLUDE.findall(settings))

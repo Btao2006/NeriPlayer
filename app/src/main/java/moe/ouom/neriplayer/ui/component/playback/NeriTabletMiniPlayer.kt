@@ -1,7 +1,8 @@
 package moe.ouom.neriplayer.ui.component.playback
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -13,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
@@ -25,12 +25,16 @@ import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Shuffle
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.SkipPrevious
+import androidx.compose.ui.draw.drawBehind
+import moe.ouom.neriplayer.ui.component.common.MorphIcon
+import moe.ouom.neriplayer.ui.component.common.settleOnChange
 import moe.ouom.neriplayer.ui.component.overlay.DropdownMenu
 import moe.ouom.neriplayer.ui.component.overlay.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,6 +44,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -55,11 +61,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
 import moe.ouom.neriplayer.common.R as CoreCommonR
+import moe.ouom.neriplayer.data.model.insight.TrackInsight
+import moe.ouom.neriplayer.ui.component.playback.progress.SeekTrackInk
+import moe.ouom.neriplayer.ui.component.playback.progress.rememberChorusAccent
 import moe.ouom.neriplayer.ui.haptic.HapticIconButton
+import moe.ouom.neriplayer.ui.theme.NeriMotion
+import moe.ouom.neriplayer.util.format.formatDuration
 
 data class MiniPlayerTabletControls(
     val trackKey: String?,
-    val positionMs: Long,
+    val positionMs: () -> Long,
     val durationMs: Long,
     val seekEnabled: Boolean,
     val shuffleEnabled: Boolean,
@@ -69,7 +80,9 @@ data class MiniPlayerTabletControls(
     val onRepeat: () -> Unit,
     val onVolume: () -> Unit,
     val onListenTogether: () -> Unit,
-    val onQueue: () -> Unit
+    val onQueue: () -> Unit,
+    /** 在进度线上给高潮段着色；没有结论时为 null */
+    val insight: TrackInsight? = null
 )
 
 internal enum class TabletMiniPlayerLayout {
@@ -118,7 +131,7 @@ internal fun TabletMiniPlayerContent(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     cover()
-                    metadata(Modifier.weight(1f).testTag("miniPlayerMetadata"))
+                    metadata(Modifier.weight(1f).testTag("miniPlayerMetadata").settleOnChange(controls.trackKey))
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (layout == TabletMiniPlayerLayout.Full) {
@@ -144,8 +157,12 @@ internal fun TabletMiniPlayerContent(
                         enabled = playPauseEnabled,
                         modifier = Modifier.size(48.dp).testTag("miniPlayerPlayPause")
                     ) {
+                        val key by animateColorAsState(
+                            if (playPauseEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = .12f),
+                            NeriMotion.smooth(), label = "mini-play"
+                        )
                         Box(
-                            Modifier.size(40.dp).background(if (playPauseEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = .12f), CircleShape),
+                            Modifier.size(40.dp).drawBehind { drawCircle(key) },
                             contentAlignment = Alignment.Center
                         ) { playPauseIcon() }
                     }
@@ -231,14 +248,11 @@ private fun TabletMiniPlayerAction(
     active: Boolean = false,
     enabled: Boolean = true
 ) {
+    val tint = if (!enabled) MaterialTheme.colorScheme.onSurface.copy(alpha = .38f)
+        else if (active) MaterialTheme.colorScheme.primary
+        else MaterialTheme.colorScheme.onSecondaryContainer
     HapticIconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(48.dp).testTag(tag)) {
-        Icon(
-            imageVector = icon,
-            contentDescription = stringResource(label),
-            tint = if (!enabled) MaterialTheme.colorScheme.onSurface.copy(alpha = .38f)
-                else if (active) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSecondaryContainer
-        )
+        MorphIcon(icon, 24.dp, stringResource(label), animateColorAsState(tint, NeriMotion.smooth(), label = "mini-action").value)
     }
 }
 
@@ -294,20 +308,45 @@ private fun TabletMiniPlayerOverflow(
 }
 
 @Composable
+internal fun TabletMiniPlayerTime(controls: MiniPlayerTabletControls, color: Color) {
+    // 时间只显示到秒，进度线仍跟随每次位置更新
+    val seconds by remember(controls.positionMs) {
+        derivedStateOf { controls.positionMs().coerceAtLeast(0L) / 1_000L }
+    }
+    AutoSizingMiniPlayerText(
+        text = "${formatDuration(seconds * 1_000L)} / " + formatDuration(controls.durationMs.coerceAtLeast(0L)),
+        style = MaterialTheme.typography.labelSmall,
+        color = color,
+        maxLineHeightDp = 12f,
+        minVisualFontSizeSp = 9f,
+        modifier = Modifier.fillMaxWidth()
+    )
+}
+
+@Composable
 private fun TabletMiniPlayerProgress(controls: MiniPlayerTabletControls) {
     val enabled = controls.seekEnabled && controls.durationMs > 0L
     var preview by remember(controls.trackKey, controls.durationMs, enabled) { mutableStateOf<Float?>(null) }
     val latestSeek by rememberUpdatedState(controls.onSeek)
-    val progress = preview ?: miniPlayerProgress(controls.positionMs, controls.durationMs)
+    fun progress() = preview ?: miniPlayerProgress(controls.positionMs(), controls.durationMs)
     val color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = .38f)
     val track = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.18f)
     val description = stringResource(CoreCommonR.string.mini_player_progress)
+    // 拖动时向下加粗代替圆点，加粗和收回都慢慢来
+    val thickness by animateDpAsState(
+        if (preview != null) NeriMiniPlayerDefaults.TabletProgressDragThickness else NeriMiniPlayerDefaults.TabletProgressThickness,
+        NeriMotion.snappy(), label = "mini-progress"
+    )
+    val chorus = rememberChorusAccent(
+        controls.trackKey, controls.durationMs, color, MaterialTheme.colorScheme.onSecondaryContainer, enabled,
+        controls.insight
+    )
     Canvas(
         Modifier.fillMaxWidth().height(NeriMiniPlayerDefaults.TabletProgressHeight)
             .clipToBounds().testTag("miniPlayerProgress")
             .semantics(mergeDescendants = true) {
                 contentDescription = description
-                progressBarRangeInfo = ProgressBarRangeInfo(progress, 0f..1f)
+                progressBarRangeInfo = ProgressBarRangeInfo(progress(), 0f..1f)
                 if (enabled) setProgress { value ->
                     if (!value.isFinite()) false else {
                         latestSeek(miniPlayerSeekPosition(value, controls.durationMs))
@@ -338,16 +377,13 @@ private fun TabletMiniPlayerProgress(controls: MiniPlayerTabletControls) {
                 )
             }
     ) {
-        // 进度线贴住迷你播放器顶边, 下方剩余高度只作触控区; 拖动时向下加粗代替圆点, 避免圆点被顶边裁半
-        val thickness = if (preview != null) {
-            NeriMiniPlayerDefaults.TabletProgressDragThickness
-        } else {
-            NeriMiniPlayerDefaults.TabletProgressThickness
-        }
+        // 进度线贴住迷你播放器顶边, 下方剩余高度只作触控区; 圆点会被顶边裁半, 所以只加粗线
         val strokeWidth = thickness.toPx().coerceAtMost(size.height)
         val y = strokeWidth / 2f
-        val x = progress * size.width
-        drawLine(track, Offset(0f, y), Offset(size.width, y), strokeWidth, StrokeCap.Butt)
-        drawLine(color, Offset(0f, y), Offset(x, y), strokeWidth, StrokeCap.Butt)
+        val x = progress() * size.width
+        // 这条线贴着边缘没有隆起的余地, 高潮段只着色
+        val ink = chorus?.ink(size, this, SeekTrackInk(color, track, color))
+        drawLine(ink?.inactiveBrush ?: SolidColor(track), Offset(0f, y), Offset(size.width, y), strokeWidth, StrokeCap.Butt)
+        drawLine(ink?.activeBrush ?: SolidColor(color), Offset(0f, y), Offset(x, y), strokeWidth, StrokeCap.Butt)
     }
 }

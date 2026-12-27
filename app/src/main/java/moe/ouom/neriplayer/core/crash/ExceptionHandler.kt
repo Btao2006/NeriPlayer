@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
+import moe.ouom.neriplayer.R as AppR
 import moe.ouom.neriplayer.common.R as CoreCommonR
 import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.core.player.audio.focus.StartupAudioFocusController
@@ -19,8 +20,11 @@ import moe.ouom.neriplayer.core.player.usb.system.UsbExclusiveSystemSoundGuard
 import moe.ouom.neriplayer.common.locale.LanguageManager
 import moe.ouom.neriplayer.util.crash.CrashLogFiles
 import moe.ouom.neriplayer.util.crash.CrashReportStore
+import moe.ouom.neriplayer.util.crash.SystemRecordFiles
 import moe.ouom.neriplayer.util.crash.NativeCrashHandler
 import moe.ouom.neriplayer.common.io.clearAllFiles
+import moe.ouom.neriplayer.mod.crash.ModCrashWatch
+import moe.ouom.neriplayer.ui.feedback.AppFeedback
 import java.io.File
 import java.io.FileOutputStream
 import java.io.PrintWriter
@@ -97,7 +101,12 @@ object ExceptionHandler {
         // 设置全局未捕获异常处理器
         previousHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            if (isIsolatedCoroutineFailure(throwable) && containStorageFailure(thread.name, throwable)) {
+                return@setDefaultUncaughtExceptionHandler
+            }
             releaseUsbExclusiveRuntimeBeforeCrash(thread.name)
+            runCatching { ModCrashWatch.crashed(throwable, onMain = thread === Looper.getMainLooper().thread) }
+                .onFailure { NPLogger.e("ExceptionHandler", "Mods in use could not be recorded", it) }
             runCatching {
                 handleException(thread.name, throwable, isUncaught = true)
             }.onFailure { loggingError ->
@@ -111,6 +120,22 @@ object ExceptionHandler {
         crashLogFile?.let {
             NPLogger.i("ExceptionHandler", "Crash logs will be saved to: ${it.absolutePath}")
         }
+    }
+
+    /** 返回 true 表示这次失败已经就地处理，进程可以继续运行 */
+    internal fun containStorageFailure(source: String, throwable: Throwable): Boolean {
+        if (!throwable.isStorageFailure()) return false
+        NPLogger.e("ExceptionHandler", "Background work on $source stopped by a storage failure", throwable)
+        if (throwable.isStorageFull()) {
+            runCatching { showStorageFullNotice() }
+                .onFailure { NPLogger.w("ExceptionHandler", "Storage notice failed", it) }
+        }
+        return true
+    }
+
+    private fun showStorageFullNotice() {
+        val app = applicationRef?.get() ?: return
+        AppFeedback.show(app, LanguageManager.applyLanguage(app).getString(AppR.string.storage_full_not_saved))
     }
 
     private fun releaseUsbExclusiveRuntimeBeforeCrash(source: String) {
@@ -174,10 +199,13 @@ object ExceptionHandler {
         NPLogger.e("ExceptionHandler", exceptionInfo)
 
         // 独立写入崩溃日志文件 (不依赖NPLogger的开关)
+        val report = exceptionInfo + recentLogSection()
         if (isUncaught) {
-            writeCrashLogSync(exceptionInfo)
+            writeCrashLogSync(report)
+            // 写盘协程不会再有机会运行，排队中的日志在这里限时落盘，不阻塞后面的退出流程
+            runCatching { NPLogger.flush() }
         } else {
-            writeCrashLogToFile(exceptionInfo)
+            writeCrashLogToFile(report)
         }
 
         // 在主线程显示错误弹窗 (仅处理可恢复异常)
@@ -186,6 +214,10 @@ object ExceptionHandler {
         }
     }
     
+    private fun recentLogSection(): String = runCatching {
+        "\n=== Recent Logs ===\n${NPLogger.recentLogs()}"
+    }.getOrDefault("")
+
     /**
      * 安全执行代码块, 捕获异常并处理
      * @param source 异常来源标识
@@ -316,6 +348,8 @@ object ExceptionHandler {
 
     fun clearCrashLogs(context: Context): Boolean {
         val appContext = context.applicationContext
+        val systemRecords = SystemRecordFiles.directory(appContext)
+        SystemRecordFiles.clear(systemRecords)
         val crashDir = resolveCrashDirectory(appContext) ?: return false
         synchronized(crashLogLock) {
             crashLogGeneration += 1L
@@ -331,7 +365,7 @@ object ExceptionHandler {
                     NPLogger.e("ExceptionHandler", "Failed to reopen crash log file", error)
                 }
         }
-        return cleared
+        return cleared && SystemRecordFiles.list(systemRecords).isEmpty()
     }
 
     /**
